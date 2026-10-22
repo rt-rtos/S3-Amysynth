@@ -487,7 +487,7 @@ voice_unison_t sequencer_core_get_track_unison(uint8_t layer_idx, uint8_t track)
  * Returns whether any live row's pool shape moved - its EFFECTIVE copy count
  * (count, or 1 under bypass), or the stereo flag while it carries copies
  * (rebuild); `push_mask` gets the live rows that keep their shape, carry
- * copies and changed detune/interval/shift/spread/blend (live push). */
+ * copies and changed detune/stack/phase/shift/spread/blend (live push). */
 static bool seq_unison_store_rows(uint8_t layer_idx, uint8_t first, uint8_t end,
                                   const voice_unison_t *u, uint8_t *push_mask)
 {

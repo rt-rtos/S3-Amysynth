@@ -244,8 +244,8 @@ void drone_set_voice_params(const voice_params_t *vp);
  * drone's patch and built voice count (1 under bypass). The sub stays a
  * single sine. set clamps as drop_set_unison(); a change of the effective
  * count or (while it carries copies) of the stereo flag rebuilds at the next
- * drone_core_service() frame, any other change pushes
- * detune/interval/shift/spread/blend live at the gate's last level. Under
+ * drone_core_service() frame, any other change pushes live
+ * (voice_push_unison_live()) at the gate's last level. Under
  * unison the gate, filter, blip, dist and LFO address every cluster osc
  * (sequencer_core_voice_layout()), and each gate write is the level x
  * voice_unison_osc_level() of its osc, so a stereo pair keeps its balance.

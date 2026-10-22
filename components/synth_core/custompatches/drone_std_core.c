@@ -391,7 +391,7 @@ void drone_std_params_defaults(drone_std_params_t *out)
     out->vp.lfo.rate    = NOTE_DIV_1_1;
     out->vp.lfo.depth   = 50;
     out->vp.lfo.targets = LFO_TGT_BIT(LFO_TARGET_FILTER);
-    /* The row defaults (drone_std_get_unison); count 1 keeps them inert. */
+    /* The row defaults (drone_std_get_unison); bypass keeps them inert. */
     out->unison = voice_unison_defaults();
 }
 

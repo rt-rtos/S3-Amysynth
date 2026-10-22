@@ -250,7 +250,7 @@ uint16_t arp_get_portamento_ms(void);
  * 0..VOICE_UNISON_MAX_STACK, phase_random 0..1, and stores; a moved effective count (bypass
  * included), or a stereo change while the slot carries copies, rebuilds the
  * arp slot (sounding notes stop, like a patch change), an unchanged shape
- * above 1 pushes detune/stack/shift/spread/blend live. unison_max: the highest effective count the
+ * above 1 pushes detune/stack/shift/spread/blend/phase live. unison_max: the highest effective count the
  * current patch allows, 0 = it cannot carry unison. UI task only. Persisted
  * in the project. */
 void    arp_get_unison(voice_unison_t *out);

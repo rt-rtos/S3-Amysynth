@@ -16,14 +16,15 @@
  *
  * Unison (semantics in sequencer_core.h, "Melodic per-track unison"): the
  * voice of the Layer page's entry (layermenu_menu_kind), read and written
- * through ui_voice_target.h - a melodic layer's track, the arp or the live
- * voice. Unison toggles On/Off with one detent (the spec's bypass); every
- * other row keeps its value and stays editable while it is Off. Count runs 1
+ * through ui_voice_target.h - a melodic layer's track, the arp, the live
+ * voice, the ball drop's focused synth or a drone's main synth. Unison
+ * toggles On/Off with one detent (the spec's bypass); every other row keeps
+ * its value and stays editable while it is Off. Count runs 1
  * up to the voice's ceiling (vt_unison_max), "n/a" and not editable when its
  * patch cannot carry unison. A stored count above a since-shrunk ceiling is
  * shown as stored; the next turn clamps it. Detune is cents (1 per detent).
- * Stack picks the notes the copies are dealt over (voice_unison_stack_t:
- * Off, Oct, Sub, Oct+Sub, 5th, Power); Count then steps in multiples of the
+ * Stack picks the notes the copies are dealt over (voice_unison_stack_t,
+ * named in UNISON_STACK_NAMES); Count then steps in multiples of the
  * stack's group count and snaps down to one when the stack changes, so every
  * note gets the same copies. Shift slides each group from -100 % (all copies
  * flat) to +100 % (all sharp), 1 % per detent. Phase toggles Fixed/Random

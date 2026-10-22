@@ -313,8 +313,9 @@ voice_target_kind_t layermenu_menu_kind(void);
  *     ui_screen_layer_sub.c; page state and input routing in
  *     ui_screen_menu.c). Both edit the active layer at the Layer page's track
  *     (layermenu_menu_track); Unison edits the voice entry's synth instead
- *     on the voice entries. Unison: Count/Detune/Spread/Blend, following the layer's
- *     patch scope. PCM: the drum track's PCM playback mode. ─── */
+ *     on the voice entries. Unison: the voice_unison_t rows of
+ *     layer_uni_item_id_t, following the layer's patch scope. PCM: the
+ *     drum track's PCM playback mode. ─── */
 const menu_item_view_t *layer_uni_menu_build_items(void);
 uint8_t  layer_uni_menu_item_count(void);
 bool     layer_uni_menu_item_is_back(uint8_t idx);

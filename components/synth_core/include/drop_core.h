@@ -219,7 +219,7 @@ void     drop_get_unison(drop_which_t w, voice_unison_t *out);
 uint8_t  drop_unison_max(drop_which_t w);
 /* As arp_set_unison(): clamps, stores, rebuilds the slot when the effective
  * count (bypass ? 1 : count) or (while it carries copies) the stereo flag
- * moved, else pushes detune/interval/shift/spread/blend live. */
+ * moved, else pushes the rest live (voice_push_unison_live()). */
 void     drop_set_unison(drop_which_t w, const voice_unison_t *u);
 
 /* ── The shared editors (ADSR, EG1, filter, LFO, LFO2, DIST), per synth,

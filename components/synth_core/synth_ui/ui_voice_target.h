@@ -66,7 +66,8 @@ void     vt_set_glide_ms(voice_target_kind_t kind, uint16_t ms);
  * TRACK scope writes the track (sequencer_core_set_track_unison), LAYER scope
  * every track (sequencer_core_set_layer_unison); get and max read the track.
  * VT_ARP is arp_core's spec (persisted), VT_LIVE live_play's (session-only),
- * VT_DRONE / VT_DRONE_STD the drone main synth's (persisted).
+ * VT_DROP the focused drop synth's (drop_get_focus(), persisted), VT_DRONE /
+ * VT_DRONE_STD the drone main synth's (persisted).
  * max: the highest effective copy count the voice's patch allows, 0 = it
  * cannot carry unison. set clamps and stores; the backend rebuilds or pushes
  * live per its own contract. */
