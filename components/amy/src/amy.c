@@ -2667,7 +2667,7 @@ AMY_IRAM_ATTR void amy_render(uint16_t start, uint16_t end, uint8_t core) {
         fprintf(stderr, "time %" PRIu32 " core %d bus 0 max_max=%.3f post-eq max=%.3f\n", amy_global.total_samples, core, S2F(max_max), S2F(smax));
     }
 
-    // LOCAL EDIT (S3-Amysynth, 2026-06-17): release render lock. See AMY-EDITS.md.
+    // LOCAL EDIT (S3-Amysynth, 2026-06-17): release amy_queue_lock. See AMY-EDITS.md.
     amy_release_lock();
     AMY_PROFILE_STOP(AMY_RENDER)
 

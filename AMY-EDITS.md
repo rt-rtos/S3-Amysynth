@@ -417,7 +417,10 @@ macros still use `exp2f`.
 ### `src/amy.c` — Render lock
 
 `amy_render()` wrapped with `amy_grab_lock()` / `amy_release_lock()` spanning
-the entire function body (the `AMY_IRAM_ATTR` on it is upstream's own).
+the entire function body (the `AMY_IRAM_ATTR` on it is upstream's own). The
+lock is `amy_queue_lock`; upstream's own `amy_render_lock` (recursive, taken
+by `amy_settle_deltas()` and `amy_render_audio()`) is a different lock, taken
+first wherever both are held.
 
 **Why:** `synth[]` / `msynth[]` arrays are structurally mutated by
 `free_osc` / `alloc_osc` / `reset_osc` / patch loads on Core 0, while the

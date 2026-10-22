@@ -74,8 +74,9 @@ static volatile uint32_t s_render_block_count = 0;
 
 static QueueHandle_t s_button_queue = NULL;
 
-// One press yields up to three queued events across five buttons; the queue
-// must absorb a simultaneous burst. Overflow drops (zero-timeout send).
+// One press yields up to three queued events per button (my_button_id_t);
+// the queue must absorb a simultaneous burst. Overflow drops (zero-timeout
+// send).
 #define BUTTON_QUEUE_DEPTH 16
 
 typedef struct {

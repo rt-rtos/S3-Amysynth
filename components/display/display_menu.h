@@ -29,9 +29,9 @@ typedef struct {
     bool    editing;    /* true => value of cursor item is being edited */
 } menu_view_t;
 
-/* Draw the full menu overlay (clears + sends the buffer) under a
- * caller-supplied title, so other screens (e.g. the FM voice editor) can
- * reuse it. */
+/* Draw the full menu overlay (clears and fills the u8g2 buffer; the caller
+ * sends it with display_flush()) under a caller-supplied title, so other
+ * screens can reuse it. */
 void display_menu_draw_frame_titled(u8g2_t *u8g2, const char *title,
                                     const menu_view_t *view);
 

@@ -34,7 +34,8 @@ typedef struct {
                                   name table is compiled out */
 } drone_view_t;
 
-/* Draw the full drone screen (clears + sends the buffer) under a
+/* Draw the full drone screen (clears and fills the u8g2 buffer; the caller
+ * sends it with display_flush()) under a
  * caller-supplied title, so the stutter and normal drone screens share this
  * renderer. */
 void display_drone_draw_frame_titled(u8g2_t *u8g2, const char *title,

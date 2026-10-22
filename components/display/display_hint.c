@@ -2,7 +2,7 @@
 
 /* Bottom strip geometry. ADSR editors already leave a blank margin below their
  * tick marks (graph_popup.c's ADSR bot_pad); the grid-heavy screens
- * (sequencer/arp/drone-vis) do not, so this strip deliberately overwrites
+ * (sequencer/arp) do not, so this strip deliberately overwrites
  * their last content rows rather than shrinking their layouts. */
 #define HINT_Y0       57
 #define HINT_H         7
