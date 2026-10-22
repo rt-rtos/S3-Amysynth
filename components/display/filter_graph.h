@@ -47,9 +47,9 @@ typedef struct {
                               * 4=type, 5=enable */
     bool    editing;         /* cursor is currently being adjusted */
     bool    enabled;         /* false → draw flat line + "OFF" */
-    bool    show_toggles;    /* target exposes the type/enable cursors: true for
-                              * melodic/arp, false for the drone (fixed LPF24,
-                              * always on) */
+    bool    show_toggles;    /* target exposes the type/enable cursors; false
+                              * hides the enable checkbox and the type cursor
+                              * highlight */
     char    label[16];       /* left side of top bar, e.g. "L1 T2" or "ARP" */
 
     /* Liveness (CONFIG_FILTER_SCOPE): when the scope is armed the caller drives
@@ -61,7 +61,8 @@ typedef struct {
      * content there. */
 } filter_graph_t;
 
-/* Draw the full-screen filter editor (clears + sends the buffer).
+/* Draw the full-screen filter editor into the u8g2 buffer (clears it first;
+ * does not send - the frame goes out through display_flush()).
  * Top bar Y 0-15, divider, frequency response plot Y 16-63. */
 void filter_graph_draw(u8g2_t *u8g2, const filter_graph_t *fg);
 

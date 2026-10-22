@@ -36,7 +36,7 @@ static const uint16_t s_patch_catalog[] = {
     263, /* Raw KS */
     264, /* Bass 1: Sub-Heavy Detune (PULSE + detuned SAW, LPF24) */
     265, /* Bass 2: Sine-Reinforced Acid/Pluck (SINE + SAW, LPF24) */
-    266, /* Bass 3: FM DX7-Style (SINE + sub-octave SINE, DX7 env) */
+    266, /* Bass 3: Bright Synth Bass (PULSE + sub-octave SAW, no filter) */
     /* Kconfig-gated ranges are listed unconditionally: a compiled-out feature's
      * numbers are skipped at cycle time by the domains'
      * sequencer_core_patch_compiled_out() exclusion, so no #if here. */

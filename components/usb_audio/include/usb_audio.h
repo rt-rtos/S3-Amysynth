@@ -55,7 +55,7 @@ bool usb_audio_consumer_active(void);
  *
  * Safe from any task/core without touching the SPSC contract: the acquire load
  * guarantees every sample behind the index is committed, and the producer
- * cannot rewrite that region until it wraps the whole ring (~170 ms), far
+ * cannot rewrite that region until it wraps the whole ring (~341 ms), far
  * longer than one scan. Only compiled with CONFIG_OUTPUT_WATCHDOG.
  *
  * @return false if the driver is not initialized (outputs are zeroed).

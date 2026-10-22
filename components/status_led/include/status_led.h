@@ -2,8 +2,8 @@
 // Onboard WS2812 status LED: shows Core-1 (render) load as a color band
 // (green < 50%, yellow >= 50%, orange >= 75%, red >= 90%, hysteresis at the
 // edges) and answers failed heap allocations with a magenta blink burst.
-// Load comes from core_load_sample() (diagnostics), i.e. the IDLE1 run-time
-// counter - nothing in the render path is instrumented.
+// Load comes from core_load_sample() (diagnostics, core_load.h), which counts
+// Core 1's idle-hook passes - nothing in the render path is instrumented.
 // All calls compile to nothing when CONFIG_AMYSYNTH_STATUS_LED is off.
 #include "sdkconfig.h"
 

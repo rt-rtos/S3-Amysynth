@@ -93,7 +93,8 @@ void arp_core_service(void);
  * rebuilt explicitly. */
 void arp_core_mark_dirty(void);
 
-/* ── Parameter setters (each re-emits the sequence) ── */
+/* ── Parameter setters (each marks dirty for a coalesced re-emit unless its
+ * own comment says otherwise) ── */
 void arp_set_enabled(bool enabled);
 
 /* Silence the arp without disturbing arp_set_enabled()'s state: used by the

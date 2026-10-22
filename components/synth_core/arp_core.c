@@ -740,7 +740,8 @@ void arp_set_patch(uint16_t patch_number)
     if (s_arp.patch == patch_number) return;
     s_arp.patch = patch_number;
     arp_rebuild();
-    /* Patch reconfig does not change scheduling; no re-emit needed. */
+    /* arp_rebuild() clears the schedule and marks dirty; the re-emit lands on
+     * the next arp_core_service(). */
 }
 
 void arp_get_unison(voice_unison_t *out)

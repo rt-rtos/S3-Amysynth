@@ -88,7 +88,7 @@ void display_drop_draw_frame(u8g2_t *u8g2, const drop_view_t *view)
     char buf[12];
     u8g2_SetFont(u8g2, u8g2_font_4x6_tr);
 
-    /* ── Header row 1 (yellow): ON | focus | patch | root ── */
+    /* ── Header row 1 (yellow): ON | focus | patch | root | scale ── */
     uint8_t x = 2;
     x = draw_field(u8g2, x, 0, view->enabled ? (view->muted ? "MUTE" : "ON") : "OFF",
                    view->cursor == DROP_CUR_ENABLE, view->editing);
@@ -105,7 +105,7 @@ void display_drop_draw_frame(u8g2_t *u8g2, const drop_view_t *view)
     draw_field(u8g2, x, 0, view->scale_str ? view->scale_str : "?",
                view->cursor == DROP_CUR_SCALE, view->editing);
 
-    /* ── Header row 2 (yellow): bars | seed | rate ── */
+    /* ── Header row 2 (yellow): bars | seed | rate | step | bounce ── */
     x = 2;
     snprintf(buf, sizeof(buf), "%uBAR", (unsigned)view->loop_bars);
     x = draw_field(u8g2, x, 8, buf, view->cursor == DROP_CUR_BARS, view->editing);

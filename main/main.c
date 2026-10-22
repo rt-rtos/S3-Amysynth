@@ -384,9 +384,11 @@ void app_main(void)
     // Configure and start AMY
     amy_config_t amy_cfg = amy_default_config();
     amy_cfg.audio = AMY_AUDIO_IS_NONE;
-    /* Our amy_usb_render_task owns the render loop; multicore/multithread
-     * must be 0 or amy_platform_init spawns its own fill task, which then
-     * notifies app_main instead of our render task - permanent deadlock. */
+    /* Our amy_usb_render_task owns the render loop; both must stay 0.
+     * amy_platform_init (i2s.c) spawns esp_render_task under multicore, which
+     * renders half the oscs on Core 0; under multithread it spawns
+     * esp_fill_audio_buffer_task, which notifies the task that called
+     * amy_start (app_main) instead of our render task - permanent deadlock. */
     amy_cfg.platform.multicore = 0;
     amy_cfg.platform.multithread = 0;
     amy_cfg.amy_external_sequencer_hook = main_sequencer_tick_hook;

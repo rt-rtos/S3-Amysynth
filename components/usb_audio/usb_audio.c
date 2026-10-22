@@ -22,7 +22,7 @@
 
 static const char *TAG = "usb_audio";
 
-// ~170 ms buffer @ 48 kHz stereo 16-bit → very safe for drum prototyping
+// Counted in int16 samples: 32768 = 16384 stereo frames = ~341 ms @ 48 kHz.
 #define RING_BUFFER_SIZE  (32768)   // must be power-of-2 for fast modulo
 // 64 KB, allocated from PSRAM in usb_audio_init(): touched at USB-frame /
 // render-block granularity, never in the per-sample DSP loop, so PSRAM latency
@@ -68,7 +68,7 @@ static int16_t s_peak_abs_sample = 0;
 // Third-party PEEK reader (output-level watchdog, UI task on Core 0). Outside
 // the SPSC protocol: never stores an index, only acquire-loads s_write_idx so
 // everything behind it is committed. The producer cannot rewrite [w - n, w)
-// until the index wraps the whole ring (~170 ms), so a short scan at UI cadence
+// until the index wraps the whole ring (~341 ms), so a short scan at UI cadence
 // cannot see torn data.
 bool usb_audio_peek_levels(size_t n_samples, int32_t *peak_abs,
                            int32_t *mean_abs, size_t *write_idx)
@@ -265,7 +265,7 @@ esp_err_t usb_audio_write_stereo(const int16_t *data, size_t num_frames)
 
     // ALL-OR-NOTHING: a partial write would splice a half-block against the
     // next full block and mangle the waveform. A whole-block gap is absorbed
-    // by the ~170 ms buffer / host resync instead.
+    // by the ~341 ms buffer / host resync instead.
     if (unlikely(samples > free_slots)) {
 #if CONFIG_USB_AUDIO_DIAGNOSTICS
         s_write_drop_events++;

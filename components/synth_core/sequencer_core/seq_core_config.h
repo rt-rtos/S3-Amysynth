@@ -206,7 +206,7 @@
  * one-shot tags only, never a periodic per-step block. Tone 0 reuses the
  * ratchet pair; higher tones get a statically assigned pair per (layer, track,
  * ratchet-slot, tone), plus a second small block for the edit-preview path.
- * Each tag slot (sequence_info_t) is 16 B of internal DRAM in AMY, plus its
+ * Each tag slot (sequence_info_t) is 20 B of internal DRAM in AMY, plus its
  * wire string while occupied, which is why the one-shot scheme (800 tags)
  * beat a periodic per-step chord block (~3.5 K tags). */
 #define SEQ_CHORD_TAG_BASE    (SEQ_RATCHET_TAG_MAX + 1u)                      /* 1580 */

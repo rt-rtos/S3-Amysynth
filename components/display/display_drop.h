@@ -13,10 +13,12 @@ extern "C" {
  * each frame and the renderer draws it.
  *
  * Layout, on the panel's yellow (rows 0..15) / blue (16..63) split:
- *   ON  D  138  C3  CHRD           <- header row 1 (yellow): enable, focus,
- *                                     patch (display only), root, scale
- *   2b  1A2F*  1/4  R+1  B.70      <- header row 2 (yellow): bars, seed, rate,
- *                                     step per row, bounce
+ *   ON  DROP  P138  C3  CHRD       <- header row 1 (yellow, y 0..7): enable
+ *                                     (ON/OFF/MUTE), focus (DROP/SUB), patch
+ *                                     (display only), root, scale
+ *   2BAR  1A2F*  1/4  R+1  B.70    <- header row 2 (yellow, y 8..15): bars,
+ *                                     seed (* = frozen), rate, step per row,
+ *                                     bounce
  *   [15 x 8 cells, 8 x 6 px each]  <- the field (blue), y 16..63: segments as
  *                                     lines at their angle, jackpot cells as
  *                                     hatched boxes, balls as 2 x 2 dots, the

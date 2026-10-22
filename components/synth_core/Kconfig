@@ -412,9 +412,10 @@ config SEQ_DROP_DEFAULT_ENABLED
 		Whether the ball drop engine runs at boot. Balls fall onto the
 		segments of its field; every impact plays a note on the DROP synth
 		and a jackpot crossing one on the SUB synth, as a loop that repeats
-		in sync with the global tempo. The field itself boots empty, so an
-		enabled drop is silent until segments are placed on its screen or
-		a project supplies them.
+		in sync with the global tempo. The field boots with the layout from
+		drop_params_defaults(): a floor segment under the spawner and one
+		jackpot cell above it in the same column, so an enabled drop sounds
+		without any field editing.
 
 config SEQ_DROP_DEFAULT_PATCH
 	int "Ball drop default patch number (DROP synth)"
