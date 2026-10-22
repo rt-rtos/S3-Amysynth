@@ -20,6 +20,14 @@ audio interface required.
   the ring actually holds. A short return is the contract, not a fault - it is
   what lets the endpoint's flow control size packets to the device's true
   sample rate.
+- **Consumer gate and flush-on-resume**: a write while no host has pulled
+  audio for 200 ms returns `ESP_OK` and stores nothing, so the ring stays
+  empty with no listener; the first pull after such a gap discards whatever
+  is buffered, so playback starts fresh instead of late.
+- **Host mute and volume** requests are logged and otherwise ignored.
+- **Output-level watchdog** (`CONFIG_OUTPUT_WATCHDOG`, `usb_audio_watchdog.h`):
+  flags output pinned at clipping level or sustained near full scale, read
+  from the audio already in the ring, for the UI's CLIP/LOUD badge.
 - **Diagnostics counters** behind `CONFIG_USB_AUDIO_DIAGNOSTICS` (fill level,
   peak fill, writes, drop events, peak sample), plus two counters from the
   `diagnostics` component that are live in every build.
@@ -28,6 +36,9 @@ audio interface required.
 
 - `usb_audio.c`: device init, UAC input callback, and the SPSC ring.
 - `include/usb_audio.h`: the public API.
+- `usb_audio_watchdog.c`, `include/usb_audio_watchdog.h`: the output-level
+  watchdog, a third-party reader of the ring through `usb_audio_peek_levels()`
+  (polled by `synth_ui_task` on core 0 every 50 ms).
 - `components/usb_device_uac/` holds the UAC implementation. It is **vendored,
   not a managed dependency** (base v1.3.1, on `espressif/tinyusb` 0.19) - the
   component carries local edits, which a hash-checked managed component cannot;
@@ -50,7 +61,9 @@ sequenceDiagram
     loop every render block (5333 us)
         Producer->>Producer: amy_update() renders 256-sample block
         Producer->>Ring: usb_audio_write_stereo(block, 256) [all-or-nothing]
-        alt space available
+        alt no host pull within 200 ms
+            Ring-->>Producer: ESP_OK, nothing stored
+        else space available
             Ring-->>Producer: write accepted
         else ring full
             Ring-->>Producer: ESP_ERR_NO_MEM
@@ -84,7 +97,7 @@ Two of them are written today:
 
 | Counter | Written by | Meaning |
 | --- | --- | --- |
-| `ring_overrun` | render task, Core 1 | the ring was full, a whole block was dropped |
+| `ring_overrun` | render task, Core 1 | the ring was full while a host was consuming, a whole block was dropped |
 | `render_overrun` | render task, Core 1 | the render clock reported more than one elapsed tick |
 
 `wire_zlp` is meant to count zero-length packets (endpoint FIFO empty at
@@ -100,8 +113,9 @@ counter on a task can see.
 | Function | Purpose |
 | --- | --- |
 | `usb_audio_init()` | Allocate the ring (PSRAM) and start the UAC device |
-| `usb_audio_write_stereo(samples, frames)` | Push one interleaved stereo block; all-or-nothing |
+| `usb_audio_write_stereo(samples, frames)` | Push one interleaved stereo block; all-or-nothing; `ESP_OK` without storing while no host is consuming |
 | `usb_audio_consumer_active()` | True while the host is actually draining the stream |
+| `usb_audio_peek_levels(n, &peak, &mean, &idx)` | Peak and mean \|sample\| behind the write index, lock-free, for a reader outside the SPSC pair; compiled only with `CONFIG_OUTPUT_WATCHDOG` |
 | `usb_audio_diag_get_snapshot()` | Diagnostics snapshot: fill / peak / write / drop counters need `CONFIG_USB_AUDIO_DIAGNOSTICS`; the `dropout_stats` mirrors in the same struct are valid in every build |
 
 ## How the project drives it
@@ -127,7 +141,8 @@ tasks of its own.
 ## Configuration
 
 - **Sample rate**: `CONFIG_UAC_SAMPLE_RATE` must be **48000** and must match
-  `AMY_SAMPLE_RATE` (48000 on the ESP branch). A mismatch does not fail the
+  `AMY_SAMPLE_RATE` (48000 when `ESP_PLATFORM` is defined, a local edit in the
+  vendored `amy.h`). A mismatch does not fail the
   build - it ships detuned, resampled audio. Treat 48 kHz as an invariant.
 - `CONFIG_USB_AUDIO_DIAGNOSTICS` (default off): compiles in the counters and
   the periodic `audio diag:` log line (see the root README's Diagnostics
@@ -136,7 +151,9 @@ tasks of its own.
   full ring with a 1-tick delay instead of dropping. Useful for bench tests;
   leave off for normal use - dropping preserves the render clock's phase,
   blocking can mask real-time problems.
+- `CONFIG_OUTPUT_WATCHDOG` (default on): compiles in the output-level watchdog
+  and `usb_audio_peek_levels()`; off, the watchdog calls compile to stubs.
 
-UAC channel count and task affinity come from the `usb_device_uac` component's
+These options live in `main/Kconfig.projbuild`. UAC channel count and task affinity come from the `usb_device_uac` component's
 own options (`sdkconfig.defaults` pins the UAC tasks to core 0, away from the
 render task on core 1).

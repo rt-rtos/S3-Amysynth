@@ -58,7 +58,10 @@ matrix (EG0/EG1 to cutoff, pitch, drive, mix, and scan on a wavetable), the
 distortion and the LFOs (LFO1, then LFO2 while open; shared LFO synths,
 `lfo_bank.h`). The sub is a fixed
 one-voice sine at SUB INT below the root (-1..-36): level and EG0 only, no
-filter, LFO or distortion.
+filter, LFO or distortion. Unison follows the stutter drone's contract
+([Voice model](#voice-model)) on the main synth, from the Layer page's DRONE
+entry; under unison the level, distortion, LFO and SCAN rails address every
+cluster osc (`drone_std_set_unison()`, `drone_std_core.h`).
 
 Its screen rows: STUTTER (opens the stutter drone), DRONE, PATCH (name),
 ROOT, CHORD, FOLLOW, LEVEL, SUB, SUB INT.
@@ -107,11 +110,19 @@ pulse and sub oscs at 0), so a gate write there would switch silent oscs on,
 and an LPF24 on every chained osc would stack a filter per osc. The gate's
 CONST replaces the head's own level with the drone's LEVEL.
 
-Unison (the Layer page's STUTTER entry, and DRONE on the normal drone) builds
-a raw-wave or wavetable main voice as unison cluster oscs, which the gate,
+A raw-wave or wavetable voice is one osc at the default config
+(`CONFIG_SEQ_LFO_SHARED` reserves no LFO oscs in the voice); a bass preset is
+two. Unison (the Layer page's STUTTER entry, and DRONE on the normal drone)
+builds a raw-wave or wavetable main voice as unison cluster oscs (one with
+Stereo off, a left/right pair with it on), which the gate,
 filter, blip, distortion and LFO all address, each gate edge writing every
 osc its share of the level (`voice_unison_osc_level()`) so a stereo pair keeps
-its balance; the sub stays a single sine.
+its balance; the sub stays a single sine. The copy count is clamped at the
+drone's patch and built voice count (`sequencer_core_unison_copies_for()`). A
+change of the effective count, or of the stereo flag while the voice carries
+copies, rebuilds at the next service frame; any other change pushes live at
+the gate's last level (`drone_set_unison()`, `drone_core.h`). On the Layer
+page the STUTTER and DRONE entries show only the Unison dive and Back.
 
 After every rebuild the drone re-imposes what is authored - the envelopes
 (EG0 at the patch's voice osc, EG1 at osc 0), the filter on the target oscs
@@ -130,8 +141,8 @@ gate, no filter.
 
 ### The stutter gate
 
-`drone_core_service()` schedules the gate as amp CONST writes on the
-sequencer tick grid. Each UI frame it sends every edge between the last frame's
+`drone_core_service()` schedules the gate (`drone_gate_schedule()`,
+`drone_core.c`) as amp CONST writes on the sequencer tick grid. Each UI frame it sends every edge between the last frame's
 horizon and `sequencer_ticks()` plus two frames' worth of ticks (100 ms at the
 current tick length), each stamped with its AMY time
 (`sequencer_core_tick_to_amy_ms()`):
@@ -158,9 +169,16 @@ parses it, and a rebuild frees the old oscs, so queued edges would fire into
 the oscs' next owner. While a rebuild is pending the scheduler sends no new
 edges, and the rebuild waits until the last queued edge's AMY time has passed
 (up to 100 ms of edit latency); then it rebuilds, re-sends the level and
-resumes. Every return to sounding (enable, solo release, transport play) is a
-rebuild, so it starts from the on level; when the drone stops sounding the
-level stays where the queued edges leave it.
+resumes. Every return to sounding (enable, solo release, transport play, the
+end of a silent start's pre-roll) is a rebuild, so it starts from the on level;
+when the drone stops sounding the level stays where the queued edges leave it.
+
+**When it sounds.** Both drones sound only while enabled, while nothing is
+soloed, while the transport plays, and outside a silent start's pre-roll
+(`sequencer_core_in_silent_preroll()`); each condition is its own flag, so the
+user's DRONE switch survives the others. The drones are never part of the solo
+set: `ui_solo_change()` (`synth_ui_task.c`) silences both whenever anything is
+soloed (`drone_set_solo_muted()`, `drone_std_set_solo_muted()`).
 
 ### How the amplitude / stutter math works
 
@@ -181,9 +199,9 @@ CONST back as that linear level (EG0 = 1), so on-beat the drone sits at
 downward only**: `amp_duck = 1.0` is a 40 dB floor, not silence; a level
 below AMY's `AMP_THRESH_PLUS` hard-mutes. LEVEL 0 is written as a tiny
 positive CONST: AMY skips a coefficient that is exactly 0, which would read
-as full level. `drone_get_amp_levels_norm()`
-derives the on-screen meter from the same helpers, so display and engine
-cannot disagree.
+as full level (`DRONE_AMP_MUTE`, `drone_common.h`). The screen shows the
+LEVEL and DUCK knob values (`drone_get_amp_peak()`, `drone_get_amp_duck()`),
+not a derived level meter.
 
 The ADSR (`vp.env`, EG0) rides the same dB sum rather than multiplying the
 result, so it shapes the swell and fade around the chop instead of scaling it.
@@ -329,6 +347,15 @@ most timed via `amy_event.time`, see [Progression follow](#progression-follow)),
 so it consumes no entries in AMY's `sequences[]` table —
 no interaction with the sequencer/arp/ratchet tag windows.
 
+## Persistence
+
+Both drones are saved with the project: the stutter drone in the `DRON`
+section (`ser_drone()` / `parse_drone()`), the normal drone in `DSTD`
+(`ser_drone_std()` / `parse_drone_std()`, both `project/project_snapshot.c`),
+each a record of its `drone_params_t` / `drone_std_params_t` fields with the
+unison spec, then the whole voice-params block with its authored flags. The
+solo, pause and pre-roll silencing is not saved.
+
 ## Concurrency / safety
 
 All AMY interaction goes through the `amy_helpers` ingress seam
@@ -370,7 +397,10 @@ SUB INT   : -12           (-1..-36 semitones below the chord root)
 
 The built-in AMY global effects — **EQ Low/Mid/High (dB), Echo, Chorus,
 Reverb** with their extended parameters (feedback, time, tone, rate, depth,
-liveness, damping, crossover) — are edited on the menu's dedicated **FX**
-page. They are driven by single `amy_event` field sends and cached in the
-firmware for display (AMY exposes no FX getters). They apply globally to
-everything, not just the drone.
+liveness, damping, crossover), plus a bus distortion — are edited per AMY bus
+on the menu's **FX** pages (a hub with one row per bus, then the bus's page;
+`synth_ui/ui_screen_fxmenu.c`). They are driven by single `amy_event` field
+sends and cached in the firmware for display (AMY exposes no FX getters). Both
+drones belong to the DRONES group (`fx_bus.h`): they render on bus 0 ("Main") with every
+group not split off, through its FX, until the DRONES Split flag moves them to their own
+bus, whose FX then apply to the drones alone.

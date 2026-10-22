@@ -8,14 +8,13 @@ Two patches are built on the device instead of chosen from a bank:
 | Open with | Menu -> FM | Menu -> Wavetable |
 | Build option | `CONFIG_SYNTH_CUSTOM_FM` (default off, work in progress) | `CONFIG_SYNTH_CUSTOM_WT` (default on; needs `CONFIG_AMY_WAVETABLE`) |
 | What you author | a 6-operator DX7-style FM voice: routing, levels, frequencies, envelopes, feedback | a 64-frame wavetable morphing through three keyframes, from sixteen parameters |
-| Saved with the project | not yet: resets to its default voice on boot | yes |
+| Saved with the project | yes (operator mute excluded) | yes |
 | Controls | [CONTROLS.md](CONTROLS.md#fm-screen) | [CONTROLS.md](CONTROLS.md#wt-screen) |
 
 Both work the same way from the outside:
 
-- **One voice per builder, shared.** Every sequencer row, the arp (and for
-  the wavetable, the drones) that plays the patch plays the same authored
-  voice. An edit changes all of them at once; it is one instrument, not a
+- **One voice per builder, shared.** Every sequencer row, the arp and the
+  drones that play the patch play the same authored voice. An edit changes all of them at once; it is one instrument, not a
   per-track setting. Per-track sound settings (envelopes, filter, LFO,
   distortion, unison) still apply on top, as for any other patch.
 - **Edits are live.** Changes reach the sounding notes while you edit, so
@@ -30,13 +29,15 @@ Both work the same way from the outside:
 
 Patch **276 (FM Custom)** is one live-editable 6-operator DX7-style voice on
 AMY's ALGO oscillator: a control osc plus six sine operators per note. Every
-sequencer row and the arp that use patch 276 play the same voice, so an edit
+sequencer row, the arp and the drones that use patch 276 play the same voice, so an edit
 on this screen changes all of them at once - it is one authored instrument,
 not a per-track setting. The fixed FM presets 272-275 are not editable here.
 Requires `CONFIG_SYNTH_CUSTOM_FM`; open it with **Menu → FM**.
 
-The voice is not yet stored in project snapshots: it resets to its default
-(algorithm 1, only the OP2 → OP1 pair audible) on boot.
+The voice is saved with the project (the `FMCU` section; operator mute is
+audition state and is left out, so a load clears it). A fresh boot, and a
+project without the section, start from the default voice (algorithm 1, only
+the OP2 → OP1 pair audible).
 
 ### Screen
 
@@ -193,7 +194,7 @@ the voice exactly as it was; the editor never commits half a change.
 
 FM Bass, FM E.Piano, FM Bell and FM Lead (272-275) are fixed voices built in
 code. There is no "copy this preset into Custom": the Custom voice starts
-from its own default and keeps whatever you author until reboot. The one
+from its own default and keeps whatever you author, saved with the project. The one
 bridge is the algorithm: stepping ALG on Custom, or editing a topology,
 starts from the DX7 row you are on.
 
@@ -211,6 +212,7 @@ which is saved with the project.
 | `components/synth_core/custompatches/fm_presets.c` | The four fixed FM presets |
 | `components/synth_core/synth_ui/ui_screen_fm.c` | The screen: cursors, edits, link mode, view building |
 | `components/display/display_fm.c` | The chart, panel and envelope plot |
+| `components/synth_core/project/project_snapshot.c` | The `FMCU` section: the `fm_voice_t` without the operator mute |
 
 Each note of patch 276 is one AMY voice of seven oscillators: osc 0 is the
 ALGO control oscillator (it carries the algorithm, the feedback amount, the
@@ -219,7 +221,7 @@ six sine operators, each with its own DX7-curve envelope.
 
 An edit on the screen changes the one global voice (`s_fm_voice`) and then
 calls `sequencer_core_fm_voice_changed()`, which pushes the change to every
-melodic row on patch 276 and to the arp if it plays it. The push is scoped
+melodic row on patch 276 and to the arp and each drone that plays it. The push is scoped
 to what changed: one operator's event, the routing event on osc 0, or the
 whole voice. Events go through the app's AMY ingest queue like every other
 edit, so the screen never holds AMY's lock.
