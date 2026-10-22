@@ -1640,11 +1640,13 @@ void sequencer_core_drop_configure(uint8_t synth, uint16_t patch_number,
              (unsigned)synth, (unsigned)patch_number, (unsigned)num_voices);
 }
 
-/* The AMY synth slot backing a melodic row. Exposed so UI code addressing the
- * row's real voices (the live filter overlay) need not duplicate the
- * layer/track -> slot mapping, which is assigned at layer build time and is not
- * derivable from the indices. Returns 0 out of range - never a melodic slot,
- * those start at SEQ_MEL_SYNTH_BASE - so 0 means "no such row". */
+/* The AMY synth slot backing a layer's row, melodic or drum: synth_id[track],
+ * SEQ_DRUM_SYNTH_BASE + track on the drum layer, a slot of the layer's
+ * melodic block otherwise. Exposed so UI code addressing the row's real voices
+ * (the live filter overlay) need not duplicate the layer/track -> slot
+ * mapping, which is assigned at layer build time and is not derivable from
+ * the indices. Returns 0 out of range - never a track slot (synth_slots.h) -
+ * so 0 means "no such row". */
 uint8_t sequencer_core_get_track_synth(uint8_t layer_idx, uint8_t track)
 {
     if (layer_idx >= MAX_LAYERS || track >= SEQ_TRACKS) {

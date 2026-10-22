@@ -2,7 +2,8 @@
 
 The application brain of S3-Amysynth: the multi-layer step sequencer engine,
 every UI screen, the scale/chord quantizer, and the standalone instruments
-(arpeggiator, stutter drone, FM voice, resampler). Everything here talks to
+(arpeggiator, ball drop, stutter and normal drones, live-play voice, FM,
+additive and custom wavetable voices, resampler, loop bounce). Everything here talks to
 AMY exclusively through its queued event API and hands flat view structs to
 the `display` component for rendering.
 
@@ -16,9 +17,19 @@ the `display` component for rendering.
 | `amy_fx.c` | per-bus FX caches and post-patch-load reassert (`synth_ui_fx_reassert`) |
 | `fx_bus.c` | synth-group -> AMY bus routing table (the Split toggles) |
 | `quantizer.c` | scale tables and chord math (shared by grid, arp, progression, drone) |
-| `include/chord_types.h` | chord type enum and the type/root name lookup tables (header-only; the engine, the drones and the Prog screen include it) |
+| `include/chord_types.h` | chord type enum, the pickers' display order and steppers (`chord_type_next_real()` skips OFF), and the type/root name lookup tables (header-only; the engine, the drones and the Prog screen include it) |
+| `prog_gen.c` | chord-progression generator: style, key, scale and seed to a list of diatonic chords |
 | `arp_core.c` | arpeggiator engine — see [ARP-ARCHITECTURE.md](ARP-ARCHITECTURE.md) |
-| `voice_config.c` | shared voice-parameter layer: builds 2-osc WAVE voices, wires the native AMY LFO |
+| `drop_core.c` | ball drop engine: an arp-shaped engine whose pattern comes from a ball game (`drop_core.h`) |
+| `live_play.c` | live-play voice played from BLE MIDI (`CONFIG_SYNTH_WIRELESS`) |
+| `note_div.c` | tempo-synced note divisions behind every rate picker |
+| `voice_config.c` | shared voice-config layer: the WAVE voice skeleton and its unison layout, the LFO source pair and its mod-slot wiring (`voice_lfo_wire()`), the canonical LFO depth constants; without `CONFIG_SEQ_LFO_SHARED`, the native-LFO topology |
+| `lfo_bank.c` | shared LFO synths: one refcounted AMY synth per distinct LFO source, slots `LFO_SYNTH_BASE` upward (`lfo_bank.h`) |
+| `lfo_targets.c` | per patch family, which oscs each LFO target reaches on a shared LFO synth |
+| `synth_level.c` | the one writer of each app synth's `synth_level`: LFO cap, mixer, software-LFO AMP and transport factors (`synth_level.h`) |
+| `mixer.c` | a fader and a soft mute per sound source (`mixer.h`) |
+| `transport_stop.c` | transport stop modes: ring, cut, cut on the quarter, fade (`transport_stop.h`) |
+| `filter_scope.c` | live modulated-cutoff tap for the filter editor |
 
 Conventions that span several of these modules (native vs software LFO, voice
 blocks and deferred authority, editor preview/cancel) are written up once in
@@ -30,24 +41,43 @@ scheduling, transport, mute/solo), `seq_core_trig.c` (per-step
 probability/ratchet/conditional trigs), `seq_core_synth.c` (patch loading,
 drum Synth/PCM engines), `seq_core_env.c` / `seq_core_filter.c` / `seq_core_lfo.c` /
 `seq_core_dist.c` (envelope/filter/LFO/distortion commits),
-`seq_core_tempo.c` (BPM), `seq_core_progression.c` (chord progression).
+`seq_core_editors.c` (EG-depth routing pushers, head masks, voice-block source
+selector and peer fan-out), `seq_core_tempo.c` (BPM),
+`seq_core_progression.c` (chord progression), `seq_chords.c` (chord presets),
+`seq_trig_pump.c` (decorated-step trig jobs on the ingest pump),
+`seq_core_snapshot.c` (whole-layer export/import for projects),
+`seq_core_dump.c` (DEV menu state dump), plus `seq_core_config.h` (limits, tag
+layout) and `seq_core_internal.h` (engine-private shared state).
 
-**`synth_ui/`** - the 20 Hz UI task (`synth_ui_task.c`), the per-screen
+**`synth_ui/`** - the UI task (`synth_ui_task.c`: 10 ms slices, 50 ms frame)
+and its state (`synth_ui_state.c`), the per-screen
 handlers (`ui_screen_menu.c`, `ui_screen_arp.c`, `ui_screen_drone.c`,
 `ui_screen_drone_std.c`, `ui_screen_prog.c`, `ui_screen_proggen.c`,
-`ui_screen_chords.c`, `ui_screen_layermenu.c`, `ui_screen_stepedit.c`,
+`ui_screen_chords.c`, `ui_screen_layermenu.c`, `ui_screen_layer_sub.c`,
+`ui_screen_stepedit.c`, `ui_screen_drop.c`,
 `ui_screen_dropseg.c`, `ui_screen_fxmenu.c`, `ui_screen_bounce.c`, `ui_screen_projects.c`,
-`ui_screen_wireless.c`, `ui_screen_fm.c`, `ui_screen_dev.c`), the modal
+`ui_screen_wireless.c`, `ui_screen_fm.c`, `ui_screen_wt.c`, `ui_screen_mixer.c`,
+`ui_screen_settings.c`, `ui_screen_dev.c`), the modal
 editors (`ui_editors.c`: ADSR, filter, LFO, DIST), the screen/overlay
 precedence resolver (`ui_view_resolve.c`), patch cycling
 (`ui_patch_cycle.c`), and the bottom hint strip (`synth_ui_hint.c`). Controls:
 [CONTROLS.md](../../CONTROLS.md).
 
 **`custompatches/`** — instruments and presets built on AMY's event API:
-`drone_core.c` (see [DRONE.md](custompatches/DRONE.md)), `bass_presets.c`
+`drone_core.c` and `drone_std_core.c` with their shared `drone_common.c` (see
+[DRONE.md](custompatches/DRONE.md)), `bass_presets.c`
 (multi-osc bass patches with EG1-driven filter sweeps), `fm_presets.c` /
-`fm_voice.c` (6-op FM presets + the live-editable FM voice, gated by
-`CONFIG_SYNTH_CUSTOM_FM`), `sample_rec.c` (the 1.5 s output resampler).
+`fm_voice.c` / `fm_graph.c` (6-op FM presets + the live-editable FM voice, gated by
+`CONFIG_SYNTH_CUSTOM_FM`), `additive_presets.c` / `additive_voice.c`
+(additive presets and the live-editable additive voice), `wavetable_bank.c`
+(wavetables served to AMY as memory presets), `wt_builder.c` / `wt_synth.c`
+(the custom wavetable builder and its synthesis),
+`drum_cache.c` (PSRAM windows over the drum sample partition),
+`sample_rec.c` (the 1.5 s output resampler), `clip_bounce.c` /
+`clip_player.c` (loop bounce capture and the clip slots).
+
+**`project/`** - the project snapshot serializer and loader
+(`project_snapshot.c`) and the built-in templates (`project_templates.c`).
 
 ## Highlights
 
@@ -56,24 +86,27 @@ precedence resolver (`ui_view_resolve.c`), patch cycling
   of 5 from `SEQ_MEL_SYNTH_BASE` (map in `synth_slots.h`). AMY routes note-on by
   `(synth, pitch)`, so shared slots would collapse same-pitch notes into one
   voice.
-- **Non-blocking UI.** A dedicated FreeRTOS task (`seq_ui`, 20 Hz) services
-  the arp/drone/progression engines, resolves the active view, and draws.
-  Renderers are fill-only; the task issues one `u8g2_SendBuffer` per redraw,
-  and only when a view signature changed.
+- **Non-blocking UI.** A dedicated FreeRTOS task (`seq_ui`, 10 ms slices, a
+  50 ms frame on every fifth) services the arp/drop/drone/progression/LFO
+  engines, resolves the active view, and draws.
+  Renderers are fill-only; the task issues one differential flush per redraw
+  (`display_flush()`), and only when a view signature changed.
 - **AMY owns all musical timing.** Steps are repeating AMY sequencer events;
   decorated steps (probability / ratchet / conditional trigs) are evaluated
   per loop pass in `seq_core_trig.c`. No FreeRTOS timer fires audio.
 - **One shared voice-parameter block.** `voice_params_t` (EG0 + EG1
-  envelopes, filter, LFO, distortion, amp trim, with authored flags for each
-  group) is embedded per melodic row, by the arp, and by the drone; rules in
+  envelopes, filter, LFO, LFO2, distortion, amp trim, with authored flags for
+  each group) is embedded per melodic row and once per layer (`vp_layer`), by
+  the arp, both drones, each ball drop voice and the live voice; rules in
   [ENGINE-SEMANTICS.md](ENGINE-SEMANTICS.md#voice-blocks-and-deferred-authority).
 
 ## Initialization
 
 `synth_ui_init(u8g2)` is the single entry point (called from `app_main` after
-`amy_start()` and `usb_audio_init()`). It initializes the helpers, engine,
-arp, drone and sampler, creates the boot drum + melodic layers, starts
-playback, and spawns the UI task. Input arrives via
+`amy_start()` and `usb_audio_init()`). It initializes the FX caches, helpers,
+synth levels, mixer, engine, arp, ball drop, both drones, sampler and clip
+slots, creates the boot drum + melodic layers, starts playback, and spawns the
+UI task. Input arrives via
 `synth_ui_handle_encoder(delta)` and the gesture dispatcher in `main/input_dispatch.c`.
 
 ## Melodic Envelope System
@@ -107,7 +140,8 @@ Kconfig defaults ──seed──> layer->vp[track].env ──push──> AMY sy
    AMY event (`bp_is_set[0]`, `eg_type[0]`, breakpoint times/values) and sends
    it, gated by `CONFIG_SEQ_MELODIC_ENVELOPE_ENABLED`. Only **authored** rows
    are pushed (see *Deferred authority*) - unauthored rows let the patch's own
-   envelope play.
+   envelope play. Raw waves and wavetables have no envelope of their own, so
+   their rows are always pushed.
 3. **Runtime edit.** The ADSR editor commits through
    `sequencer_core_set_melodic_envelope()`, which overwrites the same
    `vp[track].env` struct, marks the row **authored**, and immediately
@@ -158,7 +192,10 @@ exact same struct. Change them only if you want a different starting shape.
   in LONG (15 s). `adsr_ms_to_x()`/`adsr_x_to_ms()` are inverse mappings used
   on both seed and commit, so round-trips don't drift. The range auto-switches
   with hysteresis based on total envelope length.
-- **Locked sustain X (auto-decay).** The sustain point is **Y-only**: the user
+- **Sustain point.** With `SEQ_ADSR_EXPLICIT_DECAY` (the default) it is
+  draggable on both axes: X sets the decay time, Y the sustain level, and the
+  encoder button switches between the two.
+- **Locked sustain X (auto-decay, `SEQ_ADSR_EXPLICIT_DECAY=n`).** The sustain point is **Y-only**: the user
   sets its *level*, but its *X* (the decay time) is derived, not draggable. The
   widget enforces this via `graph_popup_set_adsr_lock_sx()`; the host
   recomputes S.x in `adsr_recompute_decay()` after seeding and after every
@@ -179,9 +216,11 @@ exact same struct. Change them only if you want a different starting shape.
 Each row synth uses `SEQ_MEL_VOICES` voices (default **1** - a row only
 sounds one pitch at a time). Bump to 2 for note-off/note-on overlap headroom
 at the step boundary, at 2× oscillator cost. AMY's osc budget is **250**
-(the AMY default); worst case (4 layers × 5 rows × 1 voice × ~6
-oscs/DX7-voice) ≈ 120 oscs plus the drum, arp and drone slots - comfortably
-under budget.
+(the AMY default); with DX7 patches (8 oscs per voice) the worst case is 3
+melodic layers (layer 0 is always the drum layer) × 5 rows × 1 voice = 120
+oscs plus the drum, arp, drop, drone and live slots and 2 per live shared LFO
+synth. A patch-string row is held to
+`SEQ_TRACK_OSC_BUDGET` (32) oscs by clamping its voice count.
 
 ## Scale Table
 

@@ -1,6 +1,6 @@
 # Engine semantics - app conventions over AMY
 
-Rules the sequencer, arp, drone and live voice share when they drive AMY, and
+Rules the sequencer, arp, ball drop, drones and live voice share when they drive AMY, and
 that no single header can state alone. AMY's own parameter semantics (control
 coefficients, breakpoint sets, log2 pitch, dB amp combine) are documented in
 `components/amy/docs/synth.md` and `components/amy/docs/api.md`; this file states only what the app
@@ -14,9 +14,9 @@ ways: a shared LFO synth, or the software stepper when none can be had.
 
 ```mermaid
 flowchart TD
-    C["Row / arp / live voice / standard drone"] --> M{"target map?"}
-    M -->|"wave topology: sequencer_core_lfo_wave_layout()<br/>patch string: lfo_targets_of_patch()"| B{"lfo_bank_bind()"}
-    M -->|"no map: piano, additive"| S["Software: 20 Hz stepper<br/>rewrites COEF_CONST"]
+    C["Row / arp / live voice / drones / drop voices"] --> M{"target map?"}
+    M -->|"wave topology: sequencer_core_lfo_wave_layout()<br/>patch family: lfo_targets_of_patch()"| B{"lfo_bank_bind()"}
+    M -->|"no map: piano, drum rows"| S["Software: 20 Hz stepper<br/>rewrites COEF_CONST<br/>(rows, arp, live voice only)"]
     B -->|"BANK"| L["Shared LFO synth on mod slot 1,<br/>COEF_MOD1 rails, no stepping"]
     B -->|"FULL"| S
     B -->|"OFF: disabled, no targets"| O["Unwired, neutrals restored"]
@@ -41,8 +41,9 @@ bar line, so every LFO cycle starts on the grid counted from the bar baseline
 `lfo_bank.h`).
 Which oscs take which rail comes from the voice: a wave-topology voice (raw
 wave, wavetable, bass preset; `sequencer_core_lfo_wave_layout()`, lifted over
-the row's unison layout by `seq_track_voice_layout()`) or a patch-string
-family map (`lfo_targets_of_patch()`, `lfo_targets.h`). Wave voices reserve no
+the row's unison layout by `seq_track_voice_layout()`) or a patch-family map
+(Juno, DX7 and FM, additive; `lfo_targets_of_patch()`, `lfo_targets.h`). Drum
+rows take no shared LFO synth. Wave voices reserve no
 LFO oscs. A depth or target change re-wires; a source change moves the voice
 to another LFO synth, acquiring the new one before releasing the old.
 
@@ -56,18 +57,20 @@ to osc 0's COEF_CONST only, because a synth-wide event would also rewrite the
 patch's internal modulator oscs' freq CONST, which is their rate. AMP is not an
 amp CONST write: it is the stepper-dip factor of the synth's level
 (`synth_level_set_sw_lfo()`, `synth_level.h`), so each osc's authored level
-and the oscs a patch parks at CONST 0 stay as they are. The standard drone has
-no stepper: past a full bank it runs without an LFO.
+and the oscs a patch parks at CONST 0 stay as they are. The drones and the
+ball drop's voices have no stepper: on a full bank or an unmapped patch they
+run without an LFO.
 
 **One state.** Whether a voice is on a shared LFO synth is its bank reference
-(per row `s_lfo_synth`, and one each in the arp, live voice and drone); the
+(per row `s_lfo_synth`, and one each in the arp, the live voice, each drone and
+each drop voice); the
 stepper runs only while that reference is empty, so the two never modulate the
 same voice. The LFO editor's WOBBLE rows follow the same state.
 
 **Two LFOs.** Every voice block carries a second LFO (`voice_params_t.lfo2`).
 AMY has two mod slots per osc: slot 1 is LFO1's (`VOICE_LFO_SLOT_LFO1`), slot 0
 is LFO2's (`VOICE_LFO_SLOT_LFO2`, `voice_config.h`). LFO2 binds through the
-same bank and depth laws, with its own reference per consumer
+same bank and depth laws on the COEF_MOD0 rails, with its own reference per consumer
 (`s_lfo2_synth` per row), and LFO1 and LFO2 of one voice with equal source
 fields share one LFO synth. LFO2 has no stepper: with a full bank it is inert.
 Each target belongs to at most one LFO (`lfo.targets & lfo2.targets` is 0):
@@ -97,7 +100,7 @@ preview copy when one is up, so a reload during a preview keeps what is being
 auditioned.
 
 **Distortion.** DRIVE and MIX are independent target bits. AMY has MOD rails
-for both (`dist_logdrive_coefs`, `dist_mix_coefs`), so on a shared LFO synth
+for both (`dist_drive_coefs`, `dist_mix_coefs`), so on a shared LFO synth
 they ride it like every other target; the stepper drives them only when it
 serves the voice (`voice_push_dist_lfo()`), with the same law. The per-target
 depth law (drive in octaves, mix linear) is stated in the top-level README,
@@ -108,12 +111,13 @@ switches distortion on.
 trailing carrier and wobble osc pair that its audible oscs name as
 `mod_source` on slot 0 (`voice_apply_native_lfo_topo()`), patch strings stay on
 the stepper, and `sequencer_core_lfo_native_layout()` is the one predicate
-every gate uses. LFO2 is stored and saved there but does nothing.
+every gate uses. LFO2 is stored and saved there but does nothing, and the
+ball drop's voices have no LFO.
 
 ## Voice blocks and deferred authority
 
 Each melodic row owns one AMY synth slot and reads its editable voice
-parameters (`voice_params_t`: EG0, EG1, filter, LFO, distortion, trim) from one
+parameters (`voice_params_t`: EG0, EG1, filter, LFO, LFO2, distortion, trim) from one
 of two stored blocks.
 
 - **Source selector.** A row reads its own block or the layer's shared one;
@@ -164,3 +168,4 @@ commit and cancel alike.
 | Send is not apply; lock order; NOTE vs CONFIG route | `amy_helpers.h` |
 | The render task cannot send; trig jobs use the pump's urgent source | `seq_trig_pump.c` |
 | Plain vs decorated step | `seq_core_trig.c` |
+| Unison: the app model (`voice_unison_t`, the Stack modes) and the engine parameters it drives | `components/synth_core/UNISON.md`; engine side `components/amy/docs/synth.md`, `AMY-EDITS.md` |

@@ -17,7 +17,7 @@ main/   ──button events──▶  synth_ui/  ──state changes──▶  s
 
 | Layer | Location | Responsibility |
 |---|---|---|
-| UI / input | `components/synth_core/synth_ui/` | Encoder + button dispatch, per-screen input handlers, cursor navigation, layer cycling, OLED refresh (20 Hz task) |
+| UI / input | `components/synth_core/synth_ui/` | Encoder + button dispatch, per-screen input handlers, cursor navigation, layer cycling, OLED refresh (UI task: 10 ms slices, 50 ms frame) |
 | Audio core | `components/synth_core/sequencer_core/` | Owns all AMY scheduling; edits to grid, note, BPM immediately call `amy_add_event()` |
 | Display | `components/display/display_seq.c` (and siblings) | Pure render functions; read flat view structs and drive U8g2 |
 | Types / state | `sequencer_core/seq_model.h` | Shared data structures (`seq_layer_t` and friends) |
@@ -28,15 +28,20 @@ The engine side is split by concern rather than living in one file:
 |---|---|
 | `seq_model.h` | data model (`seq_layer_t`, per-step decoration fields, LFO/filter/env types) |
 | `seq_core_config.h` | compile-time limits, Kconfig fallbacks, synth-slot and tag layout |
+| `seq_core_internal.h` | engine-private state and helpers shared by the TUs |
 | `seq_core_state.c` | layer table and lifecycle |
-| `seq_core_engine.c` | tag scheduling, transport, mute/solo gating |
+| `seq_core_engine.c` | tag scheduling, transport, bar baseline and loop positions, freeze horizon, mute/solo gating |
 | `seq_core_trig.c` | per-step probability / ratchet / conditional-trig evaluation |
+| `seq_trig_pump.c` | decorated-step trig jobs, drained as the ingest pump's urgent source |
+| `seq_chords.c` | chord preset table |
+| `seq_core_snapshot.c` | whole-layer export / import for project save and load |
+| `seq_core_dump.c` | DEV menu console dump of every layer's state |
 | `seq_core_synth.c` | patch loading, drum Synth/PCM engine switch |
 | `seq_core_editors.c` | EG-depth routing pushers, head masks, voice-block source selector and peer fan-out |
 | `seq_core_env.c` | envelope (EG0 / EG1) and amplitude-trim commits and previews |
 | `seq_core_filter.c` | filter commits and previews, generic filter push |
 | `seq_core_dist.c` | distortion commits and previews |
-| `seq_core_lfo.c` | LFO / LFO2 commits and previews, software LFO service, editor preview slot |
+| `seq_core_lfo.c` | LFO / LFO2 commits and previews, the rows' shared-LFO bank references, software LFO service, editor preview slot |
 | `seq_core_tempo.c` | BPM |
 | `seq_core_progression.c` | chord progression |
 
@@ -61,21 +66,35 @@ typedef struct {
                                                   // survives pitch/bank rewrites
     uint8_t  track_base_note[SEQ_TRACKS];         // base pitch shown on OLED
 
-    voice_params_t vp[SEQ_TRACKS];                // per-row EG0+EG1 envelopes, filter,
-                                                  // LFO, distortion (each with a
-                                                  // deferred-authority flag) + output trim
+    voice_params_t vp[SEQ_TRACKS];                // per-row EG0+EG1 envelopes, filter
+                                                  // (key tracking = Layer page Key),
+                                                  // LFO, LFO2, distortion (each with a
+                                                  // deferred-authority flag) + output
+                                                  // trim (Layer page Level)
+    voice_params_t vp_layer;                      // the layer's shared block
+    uint8_t  vp_src[SEQ_TRACKS];                  // per row: own block or vp_layer
     uint8_t  repeat_rate[SEQ_TRACKS];             // first of every N loops (1/2/4/8)
     bool     mute[SEQ_TRACKS];                    // per-track mute
-    bool     solo[SEQ_TRACKS];                    // per-track solo (overrides mute)
+    bool     solo[SEQ_TRACKS];                    // per-track solo (overrides mute;
+                                                  // silences every other layer too)
+    uint8_t  follow[SEQ_TRACKS];                  // seq_follow_t per row
     bool     chord_mode;                          // progression re-voices this layer
     uint8_t  chord_root;                          // chromatic 0-11
     chord_type_t chord_type;
     uint8_t  swing_pct;                           // odd 16ths delayed by % of a step
+    uint16_t gate_pct;                            // Layer page Gate (see Gate widths)
+    uint16_t portamento_ms;                       // Layer page Glide
+    uint8_t  groove_pct;                          // Layer page Groove
 
     uint8_t  synth_id[SEQ_TRACKS];                // one AMY synth slot per row
-    uint16_t patch;                               // shared melodic timbre
-    uint16_t track_patch[SEQ_TRACKS];             // per-track timbre (drum layer)
+    uint16_t patch;                               // header timbre: every melodic row's
+                                                  // in LAYER scope, else track_patch[0]
+    uint8_t  patch_scope;                         // seq_patch_scope_t: LAYER or TRACK
+    uint16_t track_patch[SEQ_TRACKS];             // per-track timbre, authoritative for
+                                                  // both layer kinds
     uint16_t track_pcm_preset[SEQ_TRACKS];        // per-track PCM preset (drum/PCM)
+    voice_unison_t track_unison[SEQ_TRACKS];      // melodic per-row unison
+    uint8_t  wt_frame[SEQ_TRACKS];                // wavetable rows: frame position
     uint32_t synth_flags;
     uint8_t  num_voices;
     uint8_t  fm_algo_override;                    // melodic FM patches: live algorithm
@@ -87,8 +106,9 @@ typedef struct {
     uint8_t  step_ratchet[SEQ_TRACKS][SEQ_MAX_STEPS];   // 1..SEQ_MAX_RATCHET (4)
     uint8_t  step_every[SEQ_TRACKS][SEQ_MAX_STEPS];     // loop divisor, 1 = every pass
     uint8_t  step_prev[SEQ_TRACKS][SEQ_MAX_STEPS];      // 1 = only if prev attempt fired
-    // further per-step fields: velocity offset, micro-timing nudge, ratchet
-    // taper (edited in the Step Trig popup)
+    // further per-step fields: note transform and its scale-snap bypass,
+    // velocity offset, micro-timing nudge, ratchet taper (edited in the Step
+    // Trig popup), wavetable frame lock
     ...
 } seq_layer_t;
 ```
@@ -99,14 +119,16 @@ Two structural points worth noting:
   own AMY synth slot, which is what keeps same-pitch notes on different rows
   from collapsing into one voice and lets each drum track carry its own patch.
 - **`voice_params_t` is the shared voice-config block.** The same struct is
-  embedded by the arp (`s_arp.vp`) and the drone (`s_d.vp`), so the editors and
-  the deferred-authority rules behave identically across all three engines
+  embedded by the arp (`s_arp.vp`), both drones (`s_d.vp`, `s_ds.vp`), each
+  ball drop voice and the live voice, so the editors and the deferred-authority
+  rules behave identically across the engines. A melodic layer holds one more,
+  `vp_layer`, read by every row whose `vp_src` is LAYER
   (rules: [ENGINE-SEMANTICS.md](components/synth_core/ENGINE-SEMANTICS.md#voice-blocks-and-deferred-authority)).
 
 ### UI state
 
 The UI-facing state (`seq_state`, owned by `synth_ui/synth_ui_state.c`) wraps
-the layer array with cursor / edit-mode / active-layer bookkeeping and is read
+the layer array with cursor / screen-mode / active-layer bookkeeping and is read
 by the pure renderers in `components/display/`. See `display_seq.h`.
 
 ### Compile-time limits (`seq_model.h`)
@@ -125,10 +147,11 @@ classDiagram
         seq_layer_t layers[MAX_LAYERS]
         uint8_t num_layers
         uint8_t active_layer_idx
+        uint8_t current_step
         uint8_t selected_track
         uint8_t selected_step
         bool playing
-        bool edit_mode
+        ui_mode_t ui_mode
     }
     class seq_layer_t {
         seq_layer_type_t type
@@ -138,10 +161,13 @@ classDiagram
         uint8_t step_note[5][32]
         int8_t step_pitch_ofs[5][32]
         voice_params_t vp[5]
+        voice_params_t vp_layer
+        uint8_t vp_src[5]
         uint8_t repeat_rate[5]
         bool mute[5]
         bool solo[5]
         uint8_t synth_id[5]
+        uint8_t patch_scope
         uint16_t track_patch[5]
         uint8_t step_prob[5][32]
         uint8_t step_ratchet[5][32]
@@ -154,16 +180,18 @@ classDiagram
         seq_env_t env1
         seq_filter_t filter
         seq_lfo_t lfo
+        seq_lfo_t lfo2
         seq_dist_t dist
         bool env_authored
         bool env1_authored
         bool filter_authored
         bool lfo_authored
+        bool lfo2_authored
         bool dist_authored
         float amp_trim
     }
     seq_state "1" *-- "0..4" seq_layer_t : layers
-    seq_layer_t "1" *-- "5" voice_params_t : vp per row
+    seq_layer_t "1" *-- "6" voice_params_t : vp per row + vp_layer
 ```
 
 ---
@@ -180,12 +208,14 @@ is owned by the AMY tick engine driven by `amy_update()` in
 does not get a periodic tag at all: `sequencer_core_service_tick()`
 (`seq_core_trig.c`) evaluates it once per loop iteration and schedules one-shot
 events instead, so the probability roll and FILL/PREV conditions are decided
-fresh on every pass.
+fresh on every pass. The service skips its tick while a transport change or a
+layer delete is rewriting the state it reads (contract of
+`sequencer_core_set_playing()`, `sequencer_core.h`).
 
 ```mermaid
 flowchart TD
     Step["step enabled in a layer"] --> Q{"decorated?<br/>prob &lt; 100% / ratchets &gt; 1 / cond-trig"}
-    Q -->|no| Tag["repeating AMY sequencer event<br/>SEQUENCE_TICK / SEQUENCE_PERIOD<br/>fires autonomously every bar"]
+    Q -->|no| Tag["repeating AMY sequencer event<br/>SEQUENCE_TICK / SEQUENCE_PERIOD<br/>fires autonomously every loop"]
     Q -->|yes| Svc["sequencer_core_service_tick()<br/>per 48-PPQ tick, on the render task"]
     Svc --> Roll["probability roll + FILL/PREV check,<br/>fresh every loop pass"]
     Roll --> Shot["one-shot events (+ ratchet sub-hits),<br/>scheduled off the render task<br/>via the amy_ingest pump"]
@@ -211,6 +241,8 @@ OFF tag = ON tag + (SEQ_TRACKS × SEQ_MAX_STEPS)
 
 Preview = MAX_LAYERS × (SEQ_TRACKS × SEQ_MAX_STEPS × 2)
           + layer × SEQ_TRACKS + track
+
+Preview OFF = Preview + MAX_LAYERS × SEQ_TRACKS
 ```
 
 With `MAX_LAYERS=4`, `SEQ_TRACKS=5`, `SEQ_MAX_STEPS=32` the full map
@@ -219,7 +251,7 @@ With `MAX_LAYERS=4`, `SEQ_TRACKS=5`, `SEQ_MAX_STEPS=32` the full map
 | Range | Owner |
 |---|---|
 | 0-1279 | step ON/OFF events, all 4 layers |
-| 1280-1319 | one-shot preview events (one per layer per track) |
+| 1280-1319 | one-shot preview events (an ON/OFF pair per layer per track) |
 | 1320-1415 | arpeggiator (`SEQ_ARP_TAG_BASE` .. `SEQ_ARP_TAG_MAX`) |
 | 1416-1419 | ball drop loops (`SEQ_DROP_TAG_BASE` .. `SEQ_DROP_TAG_MAX`) |
 | 1420-1579 | ratchet one-shots for decorated steps (`SEQ_RATCHET_TAG_BASE` ..) |
@@ -255,6 +287,26 @@ this further: a repeat N row plays its first loop and is silent for N-1 loops
 (a 32-step layer's loop is two bars). Plain steps carry the N-loop period in
 their periodic entries (`sequencer_emit_step`); decorated steps are gated in
 the trig path.
+
+Every periodic source (layer rows, repeat-rate windows, the arp cycle, the
+drop loop) counts its loop from the bar baseline, the first bar line after
+Play (`sequencer_core_loop_pos()`, `sequencer_core.h`). Between Play and that
+bar line the sources play the tail of their loops, or nothing when the
+Settings page's Start row is silent (`sequencer_core_set_silent_start()`: AMY
+holds the periodic entries through the `sequencer_set_periodic_start()` LOCAL
+EDIT in `AMY-EDITS.md`, the trig service holds decorated fires).
+
+### Freeze horizon
+
+`sequencer_core_freeze_set(end_tick)` stops everything periodic on `end_tick`
+exactly: AMY's repeating entries through the `sequencer_set_periodic_horizon()`
+LOCAL EDIT (`AMY-EDITS.md`) and the trig engine's decorated one-shots through
+its own check; one-shots already scheduled still fire. The loop bounce arms it
+at the end of its recording, which starts on the next boundary of the pattern
+period (`sequencer_core_pattern_period_bars()`,
+`sequencer_core_next_period_tick()`); the transport stop machine takes it for
+its armed stops while the bounce is idle (horizon ownership in
+`transport_stop.h`).
 
 ### Gate widths
 
@@ -299,17 +351,22 @@ an open-ended arena on top.
 |---|---|---|---|
 | (sentinel) | **0** - reserved, "no such row" in row lookups | - | - |
 | Arp | **1** | `CONFIG_SEQ_ARP_DEFAULT_PATCH` | 4 |
-| Drone | **2 / 3** (carrier / sub) | build-your-own or AMY preset | 5 / 1 |
-| Drone (free-running mode) | **4 / 5** (carrier / sub) | build-your-own or AMY preset | chord size / 1 |
+| Stutter drone | **2 / 3** (carrier / sub) | build-your-own or AMY preset | up to 5 (`drone_voices_for()`) / 1 |
+| Normal drone (free-running) | **4 / 5** (carrier / sub) | build-your-own or AMY preset | up to 5 (`drone_voices_for()`) / 1 |
 | Drum layer (layer 0) | **6-10** (one per track) | per-track from the curated drum list (defaults 58/245/221/220) or per-track PCM presets in PCM mode | 1 |
 | Live play | **11** | live-play patch | 4 |
 | Clip players | **12-13** (`CLIP_SYNTH_BASE`) | bounce clips (runtime PCM) | 1 |
-| Melodic layers | **14..`SEQ_MAX_SYNTH`**, contiguous blocks of 5 from base 14 | `CONFIG_SEQ_MELODIC_PATCH`, shared across the layer's rows | 1 per row |
+| Ball drop | **14 / 15** (`DROP_SYNTH` impact / `DROP_SUB_SYNTH` jackpot) | `CONFIG_SEQ_DROP_DEFAULT_PATCH` / `CONFIG_SEQ_DROP_SUB_DEFAULT_PATCH` | 6 (DEV menu, up to 8) / 2 |
+| Melodic layers | **16..`SEQ_MAX_SYNTH`**, contiguous blocks of 5 from `SEQ_MEL_SYNTH_BASE` (16) | `CONFIG_SEQ_MELODIC_PATCH` at creation; one patch for every row in LAYER scope, one per row in TRACK scope (`seq_patch_scope_t`) | `CONFIG_SEQ_MEL_VOICES` per row (default 1) |
+| Shared LFO synths | **68..99** at the defaults (`LFO_SYNTH_BASE`, `LFO_SYNTH_MAX` wide; none without `CONFIG_SEQ_LFO_SHARED`) | one per distinct LFO source, refcounted by the LFO bank (`lfo_bank.h`); no consumer's slot | 1 |
 
-`main.c` derives `amy_cfg.max_synths` from `SYNTH_SLOT_COUNT` (66). The
-melodic ceiling is `SYNTH_SLOT_COUNT - 1`: nothing static sits above the
-melodic range, so growing melodic capacity is a single-constant change (the
-real limit is AMY's 250-osc pool).
+`main.c` sets `amy_cfg.max_synths` to `AMY_SYNTH_COUNT`: the app slot map,
+`SYNTH_SLOT_COUNT` (68 with the default `CONFIG_SEQ_MEL_SLOT_COUNT` of 52),
+plus the `LFO_SYNTH_MAX` shared LFO synths above it. The melodic ceiling is
+`SYNTH_SLOT_COUNT - 1`: no app slot sits above the melodic range, so growing
+melodic capacity is a single-constant change (`CONFIG_SEQ_MEL_SLOT_COUNT`; the
+real limit is AMY's 250-osc pool). A melodic layer added past the ceiling
+reuses the last block of 5.
 
 The drum layer is a **per-track patch layer**: each of its 4 or 5 tracks owns a
 dedicated synth slot in the fixed block 6-10 and loads its own patch (row 5 is
@@ -320,7 +377,8 @@ the AUX row). In
 so each patch's own release shapes the tail; the drum gate (above) controls
 choke vs. ring.
 
-Default melodic base notes: **C4 / E4 / G4 / B4** (Cmaj7 voicing). Default
+Default melodic base notes: **C4 / E4 / G4 / B4** (Cmaj7 voicing), D5 on a
+fifth row. Default
 drum pitches: **39 / 45 / 53 / 82** (role-tuned per track). Both editable via
 hold MY_BUTTON_2 + encoder. Drum **patch** selection is the patch-hold gesture
 (MY_BUTTON_1 + encoder), cycling the selected drum track through the curated
@@ -359,14 +417,19 @@ void sequencer_core_set_track_repeat_rate(uint8_t layer_idx, uint8_t track,
 
 /* Per-step decorations */
 void sequencer_core_set_step_prob(uint8_t layer_idx, uint8_t track,
-                                  uint8_t step, uint8_t prob);
+                                  uint8_t step, uint8_t prob_pct);
 /* ...ratchet, step_every, step_prev accessors follow the same shape */
 ```
 
 Mute/solo gating happens in one place - `sequencer_track_audible()`
-(`seq_core_engine.c`): if any track in the layer is soloed, only soloed tracks
+(`seq_core_engine.c`): while anything is soloed (any track of any layer, the
+arp or a ball drop voice; `sequencer_core_any_solo()`), only soloed tracks
 sound; otherwise un-muted tracks sound. Both the plain emit path and the
 decorated-step trig path consult it.
+
+`sequencer_core_set_playing()` is the plain transport start and stop. How Stop
+ends the sequenced sources (ring out, cut, cut on the next quarter, fade) is
+the transport stop machine's, `transport_stop.h`, which calls it.
 
 ---
 
@@ -385,8 +448,8 @@ no UI logic executes in timer-callback context. Precedence, first match wins:
 flowchart TD
     EV["button event (button_task)"] --> P0{"SHOULDER or SHIFT?"}
     P0 -->|yes| A0["per-view step/polarity action,<br/>or arm the SHIFT modifier"]
-    P0 -->|no| P1{"SHIFT chord (1/2/3)?"}
-    P1 -->|yes| A1["editor open/close, Step Trig,<br/>voice-block flip, release to patch - press latched"]
+    P0 -->|no| P1{"SHIFT chord (0/1/2/3)?"}
+    P1 -->|yes| A1["solo, editor open/close, Step Trig,<br/>voice-block flip, release to patch,<br/>Layer page - press latched"]
     P1 -->|no| P2{"editor- or screen-specific<br/>override for this button?"}
     P2 -->|yes| A2["per-editor / per-screen action<br/>(isolation guards keep play/pause live)"]
     P2 -->|no| P3["route by synth_ui_active_view()"]
@@ -402,33 +465,31 @@ encoder input always agree with the draw code about which screen is active.
 
 ```
 [0,0]──────────────────────────────[127,0]
-BPM 108   L0 DRM        ▶         y=8
+BPM 108   L1 DRM        ▶         y=8
 ──────────────────────────────────  y=10
-CHH  □■□□ □■□□ □■□□ □■□□           y=20
-ABD  □□□□ □■□□ □□□□ □■□□           y=30
-Snr  □□□□ □□□□ □□□□ □□□□           y=40
-CBl  □□□□ □□□□ □□□□ □□□□           y=50
+LOW  □■□□ □■□□ □■□□ □■□□           y=20
+MID  □□□□ □■□□ □□□□ □■□□           y=30
+TOP  □□□□ □□□□ □□□□ □□□□           y=40
+PERC □□□□ □□□□ □□□□ □□□□           y=50
 ──────────────────────────────────  y=57
 [hint strip: current button roles]  y=57..63
 ```
 
-- Header: `BPM NNN` | `LN TYP` (layer index + DRM/MEL) | ▶/▮▮ 
-- Track labels: per-track patch number (drum layer) or note name e.g. "C4", "C#4" (melodic layer)
+- Header: `BPM NNN` | `LN TYP` (layer number from 1 + DRM/MEL) | on a melodic layer its patch number (in TRACK scope the cursor row's) | ▶/▮▮ 
+- Track labels: a static role label on the drum layer (LOW, MID, TOP, PERC, AUX), the note name on a melodic layer, e.g. "C4", "C#4", or "CHn" for a chord preset
 - Label inverts (white-on-black) while MY_BUTTON_2 is held for the selected track
-- Step cells: 5×5 px filled = active, outline = inactive
+- Step cells: 5×5 px filled = active, outline = inactive, at a 6 px pitch; a 32-step layer shows all 32 steps at a 3 px pitch, inactive cells as a dash, so there is no paging. Five rows close up to an 8 px pitch from y=16
 - Beat separators: vertical lines every 4 steps
-- Playhead: XOR column over current step (only shown if step is on this page)
-- Cursor: rounded rectangle around selected cell (edit mode only)
+- Playhead: XOR column over current step
+- Cursor: rounded rectangle around selected cell
+- Banners over the grid: the patch name while MY_BUTTON_1 (patch select) is held (with `CONFIG_SEQ_PATCH_SHOW_NAMES`), and a timed ALGO / SOLO banner
 - Hint strip: bottom 7 rows, composited by the UI task after the screen fill
 
-For 32-step layers the 16-cell window shown is `page × 16 .. (page+1) × 16 − 1`.
-Scrolling the cursor past step 15 flips to page 1; past step 31 wraps to step 0
-page 0.
-
-All renderers are **fill-only**; `synth_ui_task` issues the single
-`u8g2_SendBuffer` per redraw after compositing the hint strip, and only when a
-view signature changed (the blocking ~20 ms I2C transfer is the scarce
-resource).
+All renderers are **fill-only**; `synth_ui_task` issues one flush per redraw
+after compositing the hint strip, and only when a view signature changed. The
+flush is differential (`display_flush()`, `display_flush.h`): it sends only the
+tiles that changed since the last one, since the blocking ~20 ms full-frame
+I2C transfer is the scarce resource.
 
 ---
 
@@ -439,7 +500,7 @@ Configured at creation (stack = words passed to `xTaskCreatePinnedToCore`):
 | Task | Priority | Core | Stack | Rate |
 |---|---:|---:|---:|---|
 | `amy_render` | 22 | 1 | 8192 | Deadline-driven (one 256-sample block per GPTimer wake, 5333 µs) |
-| `seq_ui` | 5 | 0 | 8192 | 20 Hz (`vTaskDelayUntil`, 50 ms); sized for AMY patch-string parses during deferred layer adds |
+| `seq_ui` | 5 | 0 | 8192 | 10 ms slices (`vTaskDelayUntil`), every fifth one the 50 ms frame; sized for AMY patch-string parses during deferred layer adds |
 | `button_task` | 5 | 0 | 8192 | Blocks on the button event queue |
 | `amy_ingest` | 5 | 0 | 8192 | AMY event pump (`amy_helpers.c`): drains queued `amy_event`s off the render path, urgent decorated-step trig jobs (`seq_trig_pump.c`) first |
 | `encoder_task` | 5 | 0 | 8192 | 50 Hz poll |
@@ -447,10 +508,13 @@ Configured at creation (stack = words passed to `xTaskCreatePinnedToCore`):
 | TinyUSB / UAC tasks | (component) | 0 | - | USB service, pinned to core 0 via sdkconfig |
 | `esp_timer` | 22 | 0 | - | System timer callbacks (button events originate here, then queue out); the sequencer tick does not run here - it advances per block on the core-1 render task |
 
-The `seq_ui` task owns one call path per frame: service the arp / drone /
-progression / LFO engines, resolve the active view, build its flat view
-struct, draw, composite the hint strip, and flush once. No AMY state is
-touched outside the queued event API.
+The `seq_ui` task owns one call path per frame: service the arp / drop /
+drone / progression / LFO (stepper and bank) / bounce / mixer / FX engines and
+the deferred requests (layer add and delete, project load, save and import),
+resolve the active view, build its flat view struct, draw, composite the hint
+strip, and flush once. The four slices between frames redraw only when the
+playhead step moved; the transport stop machine (`transport_stop_service()`)
+steps on every slice. No AMY state is touched outside the queued event API.
 
 ---
 
@@ -460,21 +524,22 @@ touched outside the queued event API.
 app_main
   ├── i2c_u8g2_init()
   ├── amy_start()              ← multicore=0, multithread=0, AMY_AUDIO_IS_NONE,
-  │                              max_synths=SYNTH_SLOT_COUNT (66),
-  │                              max_sequencer_tags=SEQ_CLIP_TAG_MAX+2 (2349)
+  │                              max_synths=AMY_SYNTH_COUNT (100),
+  │                              max_sequencer_tags=SEQ_AMY_SEQUENCE_SLOTS (2893)
   ├── usb_audio_init()
   ├── synth_ui_init(u8g2)
-  │     ├── amy_helpers_init()          (shared event scratch + mutex)
+  │     ├── amy_fx_init() / amy_helpers_init() / synth_level_init() / mixer_init()
   │     ├── sequencer_core_init()
-  │     ├── arp_core_init() / drone_core_init() / sample_rec_init()
+  │     ├── arp_core_init() / drop_core_init() / drone_core_init() / drone_std_core_init()
+  │     ├── sample_rec_init() / clip_player_init() / clip_bounce_init()
   │     ├── add drum layer        → synth slots 6..10, seeded groove
   │     ├── sequencer_core_set_playing(true)
-  │     ├── add melodic layer     → synth slots 14..18
+  │     ├── add melodic layer     → synth slots 16..20
   │     └── xTaskCreate(seq_ui task)
   ├── xTaskCreatePinnedToCore(amy_usb_render_task, core 1)
   ├── button queue + button_handler_task
   ├── my_buttons_init() + register_cb()
-  └── encoder_init_task (deferred 1 s)
+  └── encoder_init_task (deferred 1 s; starts the status LED)
 ```
 
 The same order expressed as a sequence diagram:
@@ -496,14 +561,15 @@ sequenceDiagram
     app_main->>AMY: amy_start() [multicore=0, multithread=0, AMY_AUDIO_IS_NONE]
     app_main->>USB: usb_audio_init()
     app_main->>UI: synth_ui_init()
-    UI->>Core: sequencer_core_init() + arp/drone/sampler init
+    UI->>Core: FX / helpers / level / mixer init, sequencer_core_init()
+    UI->>Core: arp / drop / drone / sampler / clip init
     UI->>Core: add drum layer (slots 6..10, seeded groove)
     UI->>Core: sequencer_core_set_playing(true)
-    UI->>Core: add melodic layer (slots 14..18)
+    UI->>Core: add melodic layer (slots 16..20)
     UI->>SeqTask: create seq_ui task
     app_main->>Render: xTaskCreatePinnedToCore(amy_usb_render_task, core 1)
     app_main->>Btn: button queue + button_handler_task + my_buttons_init()
-    app_main->>Enc: encoder_init_task (deferred 1 s)
+    app_main->>Enc: encoder_init_task (deferred 1 s, starts the status LED)
 ```
 
 ---
@@ -512,25 +578,31 @@ sequenceDiagram
 
 ### More than 4 layers
 
-Increase `MAX_LAYERS` in `seq_model.h`. The tag formula scales automatically
-(raise `amy_cfg.max_sequencer_tags` to keep the arp and ratchet windows above
-the step window). Memory impact per layer is dominated by the per-step
+Increase `MAX_LAYERS` in `seq_model.h`. The tag formula scales automatically,
+and so does `amy_cfg.max_sequencer_tags` (`SEQ_AMY_SEQUENCE_SLOTS` derives
+from the whole tag map). Memory impact per layer is dominated by the per-step
 decoration arrays; the OLED shows one layer at a time, so display code is
 unaffected. Melodic slot pressure: each layer consumes a block of 5 slots
-between 14 and 65, so the practical ceiling is ~10 melodic layers before the
+between 16 and 67, so the practical ceiling is ~10 melodic layers before the
 slot map, not memory, is the limit.
 
 ### Whole-layer mute / play-stop per layer
 
-Per-track mute/solo (scoped within a layer) is implemented and editable from
-the menu's Layer page. A whole-layer mute, or per-layer transport independent of the
-global `sequencer_core_set_playing(bool)`, remains open.
+Per-track mute and solo (solo silences every other layer too) are implemented
+and editable from the menu's Layer page; the Mixer page adds a fader and a
+soft mute per layer (`mixer.h`). Per-layer transport independent of the
+global `sequencer_core_set_playing(bool)` remains open.
 
 ### Saving patterns
 
-Projects (patterns, voice parameters, arp, drones, progression, FX, tempo)
-are saved to LittleFS slots as a TLV snapshot; see the project-store section
-of [README.md](README.md#project-storage).
+Projects (patterns, voice parameters, arp, ball drop, drones, progression,
+chord presets, bounce clip settings, mixer, custom wavetable and FM voices,
+FX, tempo, transport stop mode) are saved to LittleFS slots as a TLV snapshot;
+see the project-store section of [README.md](README.md#project-storage).
+A load or save from the Projects page, a built-in template load and a file
+import are queued as requests and run on the UI task's next frame
+(`synth_ui_projects_request_template()` and
+`synth_ui_projects_request_import()`, `synth_ui.h`).
 
 ### AMY `write_samples_fn` / future upstream UAC support
 
