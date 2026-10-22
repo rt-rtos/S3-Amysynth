@@ -50,8 +50,8 @@ At boot you get a playing groove: a four-track drum layer playing the
 built-in TR-808 PCM bank (seeded with a four-on-the-floor pattern) and a
 melodic layer, running at 108 BPM. From there:
 
-- **Step sequencer** - up to 4 layers of 4 or 5 tracks x 16 steps, edited live
-  on the grid. Every step carries its own pitch offset (+-24 semitones),
+- **Step sequencer** - up to 4 layers of 4 or 5 tracks x 16 or 32 steps,
+  edited live on the grid. Every step carries its own pitch offset (+-24 semitones),
   probability, 1-4 ratchet sub-hits, a fire-every-N-loops count and an
   only-after-previous condition (the two conditions combine), set from a
   per-step popup. Tracks have mute/solo and per-track repeat rates (play the
@@ -61,44 +61,53 @@ melodic layer, running at 108 BPM. From there:
 - **Arpeggiator** - a standalone instrument on its own screen: 8 note slots
   (with rests), UP/DOWN/SLOT-order directions, 1-4 octaves, eighteen
   tempo-locked rates including triplets and dotted, gate length, portamento
-  glide, and its own scale/root quantizer (or the global one). See
+  glide, a repeat rate, and its own scale/root quantizer (or the global one,
+  or the progression chord). See
   [ARP-ARCHITECTURE.md](components/synth_core/ARP-ARCHITECTURE.md).
-- **Two drones** - a free-running drone (a chord on any entry of the patch
-  list plus a sine sub, with the full envelope / filter / LFO / distortion
-  editor set) and
-  a stutter drone: a chord on any entry of the patch list chopped by a
-  tempo-locked gate with swing, gate length and rhythmic step patterns, a
-  slowly sweeping filter with per-step "blip" zaps, and a sine sub up to
-  three octaves below. See
+- **Two drones** - a free-running drone (a chord on an entry of the patch
+  list plus a sine sub) and a stutter drone: a chord on an entry of the
+  patch list chopped by a tempo-locked gate with swing, gate length and
+  rhythmic step patterns, a slowly sweeping filter with per-step "blip"
+  zaps, and a sine sub up to three octaves below. Both can follow the chord
+  progression and both have the full envelope / filter / LFO / distortion
+  editor set and unison. See
   [DRONE.md](components/synth_core/custompatches/DRONE.md).
 - **Ball drop (very early prototype)** - a 15 x 8 field where balls fall from
   a spawner, bounce off segments you place and play a note on each hit, with
   jackpot cells that play a second synth. Work in progress; see
   [Ball drop](#ball-drop-early-prototype).
+- **Mixer** - a full-screen page with a fader, a soft mute and quick cells
+  per sound source, bar-locked fades of a set length, link groups that fade
+  together, and a bar clock. See [Mixer](#mixer).
 - **BLE MIDI live play** - the device advertises as a BLE-MIDI peripheral
   (`Amysynth`); note on/off from any BLE-MIDI host (DAW, phone app, hardware
   controller) plays a dedicated live voice with its own patch, glide and
   voice editors.
 - **Chord progression and chord presets** - up to 8 chords (root, type,
-  duration in bars) that auto-advance with playback, re-voicing any layer
-  with chord mode on and re-rooting the arpeggiator's quantizer as they go;
-  plus an 8-slot chord preset bank with live audition. Fourteen chord types.
+  duration in bars) that auto-advance with playback, re-voicing the melodic
+  rows (each row by its Follow setting), the arp when its quantizer follows
+  the chord, and the drones set to follow; plus an 8-slot chord preset bank
+  with live audition. Fifteen chord types.
 - **Voice editors** - graphical on-OLED editors for ADSR envelopes (two per
-  voice, each with a choice of four curve types), a biquad filter (LPF24 /
-  LPF / phaser / notch / HPF / BPF) whose response plot follows the
-  *actual* modulated cutoff live while envelopes and LFOs move it, an LFO
-  with filter/amp/pitch/pan/wavetable-scan and distortion targets plus a
-  second-order "wobble" modulator, and a per-voice distortion stage (clip,
-  fold and bitcrush in any combination) - bound to whichever instrument
-  opened them. See
+  voice, each with a choice of four curve types and per-target routing
+  depths), a biquad filter (LPF24 / LPF / phaser / notch / HPF / BPF) whose
+  response plot follows the *actual* modulated cutoff live while envelopes
+  and LFOs move it, two LFOs per voice with filter/amp/pitch/pan/wavetable-scan
+  and distortion targets plus a second-order "wobble" modulator, and a
+  per-voice distortion stage (clip, fold and bitcrush in any combination) -
+  bound to whichever instrument opened them. See
   [Voice editors](#voice-editors).
+- **Unison** - stacked detuned copies per note on wave and wavetable voices,
+  dealt over a Stack of notes (octaves, sub, fifths, chord tones or
+  harmonics), with detune, shift, blend, stereo spread and fixed or random
+  start phases. See [UNISON.md](components/synth_core/UNISON.md).
 - **Voice builders** - two patches authored on the device: a DX7-chart
   editor for a live 6-operator FM voice (custom operator topologies,
   per-operator 4-level envelopes, ratio or fixed frequency, level, mute and
   feedback, with the 32 DX7 algorithms as starting points), and a wavetable
   builder that makes a 64-frame morphing table from nine parameters (sync
   ratio, saw-to-square shape, brightness and a formant peak for two
-  keyframes, plus a harmonic range cap) and saves it with the project. Any
+  keyframes, plus a harmonic range cap); both are saved with the project. Any
   wavetable row can also set its frame per track or lock it per step. See
   [VOICE-BUILDERS.md](VOICE-BUILDERS.md).
 - **Patches** - AMY's Juno (128) and DX7 (128) banks, piano, seven raw
@@ -114,16 +123,20 @@ melodic layer, running at 108 BPM. From there:
   A DX7/Juno synth drum engine is available as a build option.
 - **Resampler** - arm the menu's Sample item and the firmware records 1.5 s
   of its own final mix into a PCM preset, playable from any drum track(due to PCM playback limitations, playback will end up somewhere else when finalized).
-- **Global FX page** - three-band EQ plus echo, chorus and reverb with
-  extended parameters (feedback, time, tone, rate, depth, damping,
-  crossover), a bus distortion stage, and per-layer note FX (gate, glide,
-  groove).
+- **FX buses** - four AMY buses (main, drums, drones, clips), each with
+  three-band EQ plus echo, chorus and reverb with extended parameters
+  (feedback, time, tone, rate, depth, delay, damping, crossover), a
+  distortion stage and a level trim; the drums and the drones get their own
+  bus when split off the main one.
 - **Scale quantizer** - snaps melodic input to one of twelve scales, from
   the church modes to harmonic minor and whole tone; the arp can carry its
   own independent quantizer.
 - **Projects** - full session snapshots in 32 named slots on an 8 MB
   LittleFS partition, with atomic saves and a two-phase loader that refuses
-  a corrupt file without touching the running session.
+  a corrupt file without touching the running session, plus built-in
+  read-only templates.
+- **Transport settings** - stop modes (ring out, cut, cut on the next
+  quarter, or fade over 1/4 to 4 bars) and a silent or tails start.
 
 Audio leaves the device over **USB Audio Class 2.0** (48 kHz stereo,
 16-bit) via TinyUSB - the device enumerates as a USB microphone, so any DAW
@@ -149,8 +162,8 @@ or recorder can capture it without drivers.
 
 - **SDK:** ESP-IDF 6.1; IDF FreeRTOS on both cores with every task pinned
   to a core
-- **Synthesis:** AMY engine, vendored - 21 documented local edits in
-  [AMY-EDITS.md](AMY-EDITS.md), several of them upstreamed
+- **Synthesis:** AMY engine, vendored - every local edit and its upstream
+  status is in [AMY-EDITS.md](AMY-EDITS.md), several of them merged upstream
 - **USB:** TinyUSB 0.19 with Espressif's `usb_device_uac` 1.3.1, vendored
   and patched ([UAC-EDITS.md](UAC-EDITS.md))
 - **BLE MIDI:** NimBLE (`CONFIG_SYNTH_WIRELESS`)
@@ -198,12 +211,13 @@ A few design decisions worth calling out:
   sequencer tick runs once per rendered block on the audio core, slaved to the
   sample clock, so tempo cannot drift against the audio.
 - **Per-row / per-instrument synths.** Each drum track, each melodic row, the
-  arp, and the drones own their own AMY synth slots. Fixed consumers pack the
-  bottom of the slot space (arp 1, stutter drone 2-3, free-running drone 4-5,
-  drums 6-10, live play 11, clip players 12-13) and the melodic rows are an
-  open-ended arena on top (14 up to `max_synths - 1`); the whole map lives in
-  one header, `synth_slots.h`, and growing melodic polyphony is a
-  single-constant change.
+  arp, the drones and the ball drop own their own AMY synth slots. Fixed
+  consumers pack the bottom of the slot space (arp 1, stutter drone 2-3,
+  free-running drone 4-5, drums 6-10, live play 11, clip players 12-13, ball
+  drop 14-15) and the melodic rows are an open-ended arena on top (from 16,
+  `CONFIG_SEQ_MEL_SLOT_COUNT` slots); the shared LFO synths sit above the
+  slot map. The whole map lives in one header, `synth_slots.h`, and growing
+  melodic polyphony is a single-constant change.
   Because AMY routes note-on
   by `(synth, pitch)`, a shared synth would collapse two same-pitch notes into
   one voice; separate slots keep them independent.
@@ -217,15 +231,24 @@ A few design decisions worth calling out:
 - **Two voice blocks per melodic row.** Each row stores its own voice
   settings and the layer stores one shared set; a per-row selector says which
   one the row reads and the editors write (same section of ENGINE-SEMANTICS.md).
-- **A shared voice-parameter layer.** The melodic rows, the arp, both drones
-  and the BLE live voice all embed one `voice_params_t` block and share the
-  code that builds 2-osc WAVE voices and wires the native AMY LFO, so a fix in
-  one instrument's voice model lands in every instrument.
+- **A shared voice-parameter layer.** The melodic rows, the arp, both drones,
+  both ball drop synths and the BLE live voice all embed one `voice_params_t`
+  block and share the code that builds WAVE voices and wires their LFOs, so a
+  fix in one instrument's voice model lands in every instrument.
+- **Shared LFO synths.** Each distinct LFO (wave, rate, wobble) runs once, as
+  a small AMY synth of its own that every voice using it names through a mod
+  slot (LFO1 on slot 1, LFO2 on slot 0). It runs free and, while the
+  transport plays, is re-aligned to the bar grid at each bar line; where the
+  pool is full or the patch has no target map, LFO1 falls back to a 20 Hz
+  software stepper. See
+  [ENGINE-SEMANTICS.md](components/synth_core/ENGINE-SEMANTICS.md#lfo-native-carrier-vs-software-stepper).
 
 ### Project storage
 
-Full session snapshots (patterns, per-row voice params, arp, both drones,
-chord progression, FX, tempo) can be saved to 32 named slots on an 8 MB LittleFS
+Full session snapshots (patterns and per-row voice params, arp, ball drop,
+both drones, chord progression and its generator settings, chord presets,
+mixer, per-bus FX, tempo and transport settings, the custom wavetable and FM
+voice, the bounce and clip settings) can be saved to 32 named slots on an 8 MB LittleFS
 `storage` partition occupying the flash above the app and the 4 MB `drums`
 sample partition, managed from a Projects menu page that also reports
 per-project size and free space:
@@ -255,13 +278,18 @@ flowchart TD
 ```
 
 Design points: the file format is our own parameter model written field by
-field into versioned TLV sections (never AMY patch strings or raw struct
-dumps), so saves survive both struct growth and AMY updates; AMY state is
+field into versioned TLV sections of length-prefixed records (never AMY
+patch strings or raw struct dumps), so saves survive both struct growth and
+AMY updates: a new field is appended at the end of its record, a file
+without it loads the field at its default, and a newer file's unknown
+trailing fields are ignored. An optional section whose layout changed is
+skipped on load (the Projects row reports it); AMY state is
 regenerated on load by replaying the same apply paths a live edit uses. Loads
 are two-phase - everything is parsed, bounds-checked, and staged before any
 live state is touched, so a corrupt file is refused with the session intact.
 Saves write a temp file and rename it (atomic on LittleFS), so power loss
-never corrupts an existing project. Menu clicks only queue the request: the
+never corrupts an existing project. Menu clicks only queue the request (one
+at a time; a click while one is queued is ignored): the
 load/save itself executes on the `synth_ui` task, the one task allowed to
 rebuild sequencer layer topology (single-applier contract), keeping flash
 I/O off the input path. `components/project_store` is
@@ -435,14 +463,13 @@ displayed value is a mean over the sample window; short spikes average out. See
 Adds an `audio diag:` line to the same idle loop:
 
 ```
-audio diag: init=1 fill=U peak_fill=U writes=N drops=N underruns=N peak_abs=N
+audio diag: init=1 fill=U peak_fill=U writes=N drops=N peak_abs=N
 ```
 
 - **`fill`** is the *instantaneous* sample count in the ring at the moment of the dump (a
   spot reading, not an average); **`peak_fill`** is the high-water mark since boot.
-- **`underruns`** counts UAC reads that found less than a full frame (consumer starved);
-  **`drops`** counts producer-side full-buffer drops. Healthy steady state: both deltas ~0
-  with `fill` sitting comfortably between empty and the 32768-sample capacity.
+- **`drops`** counts producer-side full-buffer drops. Healthy steady state: a `drops`
+  delta of ~0 with `fill` sitting comfortably between empty and the 32768-sample capacity.
 - **`peak_abs`** is the largest absolute sample written - useful for spotting clipping
   headroom. The counters are written by single-owner tasks and read lock-free, so a snapshot
   can be off by one update; treat them as advisory.
@@ -518,7 +545,8 @@ and button behavior of every screen, overlay and editor) is in
 | `MY_BUTTON_0` | Tap: cycle active layer. Hold: play / stop. In an editor: tap commits, hold cancels |
 | `MY_BUTTON_1` / `MY_BUTTON_2` (hold + encoder) | Cycle patch / transpose the selected track |
 | `MY_BUTTON_3` | Open / close the menu. In an editor: next editor page |
-| `MY_BUTTON_SHIFT` + `MY_BUTTON_1` / `_2` / `_3` | Open the voice editors / Step Trig popup / flip the voice-block source |
+| `MY_BUTTON_SHIFT` + `MY_BUTTON_0` | Toggle the selected track's solo (on the arp screen, the arp's); held, clear every solo |
+| `MY_BUTTON_SHIFT` + `MY_BUTTON_1` / `_2` / `_3` | Open the voice editors / Step Trig popup / the menu's Layer page (in an editor: flip the voice-block source) |
 
 A one-line **hint strip** along the bottom of the screen shows what the
 buttons do in the current context. `LB` in it is `MY_BUTTON_SHOULDER`, the
@@ -542,8 +570,11 @@ is open, `MY_BUTTON_3` cycles editor pages instead of toggling the menu.
 | Progression | Chord progression editor |
 | FM | 6-op FM operator editor for patch 276 (with `CONFIG_SYNTH_CUSTOM_FM`) - see [VOICE-BUILDERS.md](VOICE-BUILDERS.md#fm-custom-patch-276) |
 | Wavetable | Wavetable builder for patch 288 (with `CONFIG_SYNTH_CUSTOM_WT`, default on) - see [VOICE-BUILDERS.md](VOICE-BUILDERS.md#custom-wavetable-patch-288) |
-| Layer / Chords / Bounce / Prog Gen / FX / Projects / Wireless | Dive pages inside the menu (see below) |
-| DEV | Developer screen (with `CONFIG_SYNTH_DEV_MENU`, default on): heap, per-core load, OOM count, status/drop bars |
+| Layer / Chords / Bounce / Prog Gen / FX / Settings / Projects / Wireless | Dive pages inside the menu (see below) |
+| DEV | Developer screen (with `CONFIG_SYNTH_DEV_MENU`, default on): heap, per-core load, OOM count, status/drop bars, KS and ball drop tuning pages, a sequencer dump |
+
+The first row of the menu, **Play** / **Stop**, is the transport toggle (the
+same as `MY_BUTTON_0` hold); the menu stays open.
 
 Overlay and screen precedence: [CONTROLS.md](CONTROLS.md#screen-and-overlay-precedence).
 
@@ -560,10 +591,12 @@ Controls: [CONTROLS.md](CONTROLS.md#sequencer-screen-seq).
 
 - Up to 4 layers; layer 0 is always the drum layer (cannot be deleted).
 - Add / remove melodic layers via menu items **Add Layer** / **Del Layer**.
-- Each layer is 4 or 5 tracks x 16 steps. (The engine and the project format
-  carry up to 32 steps per layer, and a 16-step and a 32-step layer stay
-  in phase; the UI does not create 32-step layers yet.)
-- Melodic layers share one patch across all their tracks; drum tracks each carry their own patch.
+- Each layer is 4 or 5 tracks x 16 or 32 steps. The Layer page's **Steps**
+  row switches between the two; going to 32 copies the 16 steps into the
+  second half. A 16-step and a 32-step layer stay in phase.
+- A melodic layer plays one patch on all its tracks, or one per track with
+  the Layer page's **Patch** scope set to TRACK; drum tracks each carry their
+  own patch.
 
 **Per-step popup** (`MY_BUTTON_SHIFT` + `MY_BUTTON_2` on a step): pitch
 offset, probability, ratchet, every-Nth-loop and previous-step conditions,
@@ -576,14 +609,21 @@ Fields, ranges and inputs:
 The Layer page carries the track selector, **Mute**, **Solo** (solo
 overrides mute; a **ClrSolo** row appears while anything is soloed and
 clears all solos), and for melodic
-layers **Chord / Root / Type** (read-only while the global progression is
+layers **Follow** (how the row follows the chord progression, see
+[Chord progression](#chord-progression-prog-screen)), **Chord / Root / Type**
+(the layer's manual chord, read-only while the global progression is
 enabled) and, on a wavetable track, **Frame** (the frame its notes start on;
 see [VOICE-BUILDERS.md](VOICE-BUILDERS.md#frame-position-frame-and-frm)).
+On the drum layer with the PCM engine a **PCM** dive sets the track's sample
+playback mode (one-shot or a loop mode).
 `MY_BUTTON_SHIFT` + `MY_BUTTON_3` also opens the page on an **ARP** entry from
 the arp screen (Level, Key, Mute, Solo, Unison, Gate, Glide; a soloed arp
-plays alongside soloed rows) and on a **LIVE** entry from the Wireless page
-(Level, Key, Unison, Glide for the BLE live-play voice). Their Unison page
-stacks detuned copies on the arp or live voice the way a melodic track's
+plays alongside soloed rows), on a **DROP** or **SUB** entry from the ball
+drop screen (the same rows, for the focused drop synth), on a **LIVE** entry
+from the Wireless page (Level, Key, Unison, Glide for the BLE live-play
+voice), and on a **STUTTER** or **DRONE** entry from a drone screen (the
+Unison dive alone). Their Unison page
+stacks detuned copies on that voice the way a melodic track's
 does: Count copies dealt over the notes of a **Stack** (octave, sub, fifth,
 power chord, chord tones or harmonics), each note spread by **Detune**,
 with **Stereo**, **Spread**, **Shift**, **Blend** and a **Phase** row
@@ -594,12 +634,14 @@ RPT quick cell.
 
 **Patch selection:**
 
-`MY_BUTTON_1` hold + encoder cycles a curated catalog by default: four DX7 voices (E.Piano 1, Piano 1, Syn-Lead 1, Flute 1), two
+`MY_BUTTON_1` hold + encoder cycles the patch list. This repo's
+`sdkconfig.defaults` sets `CONFIG_SEQ_PATCH_BROWSE_FULL_RANGE=y`, which
+walks the full numeric range below. With it off (the Kconfig default) the
+list is a curated catalog: four DX7 voices (E.Piano 1, Piano 1, Syn-Lead 1, Flute 1), two
 Junos (A18 Piano, B61 E.Piano with tremolo), the built-in piano, the seven
 raw waves, the three bass presets, the five wavetables, the five FM voices,
-the three additive voices, the app's wavetables and the custom wavetable (entries for build options that are off are
-skipped). Set `CONFIG_SEQ_PATCH_BROWSE_FULL_RANGE=y` to walk the full
-numeric range instead:
+the three additive voices, the app's wavetables and the custom wavetable.
+Either way, entries for build options that are off are skipped:
 
 | Range | Patches |
 |---|---|
@@ -629,10 +671,15 @@ chord.
 
 ### Mixer
 
-One row per sound source: master, the drum layer, each melodic layer, the
+The first row is the transport row (**PLAY** while stopped, **STOP**
+while playing; a click is the transport toggle), and the page opens on the
+row below it. Then one row per sound source: master, the drum layer, each
+melodic layer, the
 arp, both drones, and the live voice and the clip slots while they exist,
 then a **FADE** row that sets the fade length (1, 2, 4, 8, 16 or 32 bars,
-default 4). A layer row dives into its track rows. The bar is the fader position, 0-100;
+default 4) and a **LINK** row that picks the active link group (A, B or
+C). A layer row dives into its track rows. The ball drop synths have no
+row. The bar is the fader position, 0-100;
 the gain is the position squared (50 = -12 dB), and a track's gain is its
 layer's times its own. MAST is the menu's **Volume** seen as a fader (100 =
 unity; a volume above unity shows as 100).
@@ -650,9 +697,11 @@ switches the cursor row to PARAM mode (on a row with quick cells): the turn
 then selects one of that row's cells, the click starts or stops editing it,
 and the turn steps it while editing. PARAM mode stays inside the row until
 Button 2 returns to LIST mode. In either mode SHIFT + turn sets the cursor
-row's fader in 5 % steps (on the FADE row, the fade length), Button 1
-toggles the mute and SHIFT + Button 2 fades the row. SHOULDER opens the
-menu's main list from anywhere on the page.
+row's fader in 5 % steps (on the FADE row, the fade length; on the LINK
+row, the active group), Button 1 toggles the mute, SHIFT + Button 1 puts
+the row in the active link group or takes it out, and SHIFT + Button 2
+fades the row. SHOULDER opens the menu's main list from anywhere on the
+page.
 
 Each source row also carries up to three **quick cells**, fixed settings
 of the source per row kind, edited in PARAM mode; the title shows the
@@ -686,6 +735,16 @@ turning the fader cancels the fade. On MAST it fades everything, clips and
 effect tails included. The FADE length is saved with the project; a fade in
 progress is not (the position is saved as it stands).
 
+A fade on a row in a link group fades every member of the group the same
+way from the same bar line, each from its own level; a member already at
+that end, or already heading there, is left alone. The group letter shows
+at the right end of a member's bar. Mute, solo and the fader stay per row.
+Links are saved with the project; a click on the LINK row clears them all.
+
+While the transport plays, the header shows a `bar.16th` clock (`1.1` is
+the first bar line after Play, the count-in before it reads `0.x`); with
+the Settings page's **Phrase** set, it reads `phrase:bar.16th`.
+
 Hint strip: `1:Mute 2:Param 3:Menu LB:Main`; `2:List` in PARAM mode and
 `3:Back` in a layer's track rows. Controls: [CONTROLS.md](CONTROLS.md#mixer-screen).
 
@@ -695,9 +754,10 @@ Hint strip: `1:Mute 2:Param 3:Menu LB:Main`; `2:List` in PARAM mode and
 
 | Item | Range |
 |---|---|
+| Play / Stop | the transport toggle, as `MY_BUTTON_0` hold; `Stop..` while a stop waits or fades (a click cancels it) |
 | DEV | Developer screen (with `CONFIG_SYNTH_DEV_MENU`) |
-| Layer | opens the active layer's page: first **Track**, the grid's selected track (turning it moves the cursor's row too), and the per-track level/key/mute/solo it drives, then the layer-wide steps, swing, patch scope, gate/glide/groove and chord. **Level** is the row's volume, 0-100 % in 5 % steps (50 % = -6 dB); the arp, live voice and drones set theirs with the envelope editor's AMP stop instead. **Key** (filter key tracking, 0-100 %, pivot = main menu Root in octave 4) moves the row's cutoff with the played note, 100 % one octave per octave; the filter's cutoff is then the cutoff at the pivot note. Melodic layers only. **Gate** from 10 to 100 % is a share of one step (drum layers start at 50 %, melodic at 92 %). Above that it is whole steps, `2 st` to `8 st`. `Hold` keeps the note until the row's next trig. At any setting a note ends at least one tick before the next active step on its row fires, even when that step's conditions keep it silent this loop. **Glide** (ms, AMY-native portamento) and **Groove** (0-100 % accent / humanize) are melodic only |
-| Sequencer / Mixer / Arpeggiator / Drones / Progression / FM / Wavetable | Switch mode screen |
+| Layer | opens the active layer's page: first **Track**, the grid's selected track (turning it moves the cursor's row too), and the per-track level/key/follow/mute/solo it drives, then the layer-wide steps, swing, patch scope, gate/glide/groove and chord. **Level** is the row's volume, 0-100 % in 5 % steps (50 % = -6 dB); the arp, the ball drop synths and the live voice have a Level row on their own entry of the page, the drones set theirs with the envelope editor's AMP stop. **Key** (filter key tracking, 0-100 %, pivot = main menu Root in octave 4) moves the row's cutoff with the played note, 100 % one octave per octave; the filter's cutoff is then the cutoff at the pivot note. Melodic layers only. **Gate** from 10 to 100 % is a share of one step (drum layers start at 50 %, melodic at 92 %). Above that it is whole steps, `2 st` to `8 st`. `Hold` keeps the note until the row's next trig. At any setting a note ends at least one tick before the next active step on its row fires, even when that step's conditions keep it silent this loop. **Glide** (ms, AMY-native portamento) and **Groove** (0-100 % accent / humanize) are melodic only |
+| Sequencer / Mixer / Arpeggiator / Ball Drop / Drones / Progression / FM / Wavetable | Switch mode screen |
 | BPM | 40-300 |
 | Quant | ON / OFF |
 | Scale | Chromatic, Major (Ionian), Natural Minor, Dorian, Phrygian, Lydian, Mixolydian, Minor Pentatonic, Major Pentatonic, Harmonic Minor, Locrian, Whole Tone |
@@ -710,7 +770,8 @@ Hint strip: `1:Mute 2:Param 3:Menu LB:Main`; `2:List` in PARAM mode and
 | Chords | opens the chord preset bank (see below) |
 | Bounce | opens the loop-bounce recorder, the clip players and the resampler |
 | Prog Gen | opens the chord-progression generator |
-| FX | opens the effects page (see below) |
+| FX | opens the effects hub, one page per bus (see below) |
+| Settings | opens the instrument-wide settings: Preset FX and the transport's stop and start behaviour (see below) |
 | Projects | opens the project slots (see below) |
 | Wireless | opens the BLE MIDI page (with `CONFIG_SYNTH_WIRELESS`) |
 | Volume | 0-200 % (unity = 100 %) |
@@ -719,19 +780,54 @@ Hint strip: `1:Mute 2:Param 3:Menu LB:Main`; `2:List` in PARAM mode and
 
 ### Effects page (menu → FX)
 
-All effects are global - they apply to the entire mix. Levels step in 5 %
-increments; extended parameters keep AMY's factory defaults until first
-edited.
+The FX page is a hub with one row per AMY bus: **Bus 1 Main** (the melodic
+rows, the arp, the live voice and the ball drop), **Bus 2 Drums**, **Bus 3
+Drones** and **Bus 4 Clips** (the bounce clip players). The drums and the
+drones render on bus 1 until their bus's **Split** row is ON; the clips
+always have their own bus, so a bounce, which records every bus below it,
+never records a clip. The hub shows ON or OFF for whether anything renders
+on buses 2-4. A bus row opens that bus's page, with the rows in the order
+of its effect chain. Levels step in 5 % increments; extended parameters
+keep AMY's factory defaults until first edited.
 
 | Item | Range |
 |---|---|
-| EQ Low / Mid / High | -15 to +15 dB (1 dB steps) |
-| Echo | 0-100 % level, plus Fbk 0-99 %, Mode Sync/Free, Note 4BAR to 1/32 incl. triplets (T) and dotted (D) in Sync (a note longer than 1365 ms shows `*` and plays at 1365 ms), Time 0-1365 ms in Free, Tone -99 to +99 |
-| Chorus | 0-100 % level, plus Rate 0.05-10 Hz, Depth 0-100 % |
-| Reverb | 0-100 % level, plus Live 0-100 %, Damp 0-100 %, Xover 500-8000 Hz |
+| Split | ON / OFF on Bus 2 and Bus 3; read-only `home` on Bus 1 and `clips` on Bus 4 |
 | Dist | stage set: OFF / CLIP / FOLD / C+F / CRSH / C+H / F+H / ALL (clip, fold, bitcrush and their combinations) |
 | Dst Drive / Bits / Rate / Mix | pre-gain 1-16, bit depth 1-24, sample-rate divisor 1-64, wet/dry 0-100 % |
+| EQ Low / Mid / High | -15 to +15 dB (1 dB steps) |
+| Chorus | 0-100 % level, plus Rate 0.05-10 Hz, Depth 0-100 %, Delay 16-512 samples |
+| Echo | 0-100 % level, plus Fbk 0-99 %, Mode Sync/Free, Note 4BAR to 1/32 incl. triplets (T) and dotted (D) in Sync (a note longer than 1365 ms shows `*` and plays at 1365 ms), Time 0-1365 ms in Free, Tone -99 to +99 |
+| Reverb | 0-100 % level, plus Live 0-100 %, Damp 0-100 %, Xover 500-8000 Hz |
+| Level | the bus's trim, 0-200 % |
+
+The Preset FX guard is one setting for every bus, on the Settings page.
+
+---
+
+### Settings (menu → Settings)
+
+| Item | Range |
+|---|---|
 | Preset FX | ON / OFF - see [Quirks](#non-obvious-quirks) |
+| Stop | RING / CUT / CUT 1/4 / FADE - what Stop does (below) |
+| Fade | 1/4, 1 BAR, 2 BAR, 4 BAR - the FADE stop's length |
+| Start | TAILS / SILENT - what plays between Play and the first bar line |
+| Phrase | OFF, 2, 4, 8, 16, 32 BAR - bars per phrase of the Mixer's header clock, display only |
+
+**RING** is the plain stop: note-offs, and the tails ring out. **CUT**
+stops at once, **CUT 1/4** on the next quarter note, and **FADE** fades the
+sequenced sources out over the Fade length from the next quarter note. A
+cut or a fade ends with every note on the sequenced synths silenced without
+a release and the echo and reverb of their buses drained; the live voice is
+left alone. Pressing Play/Stop again while a stop is waiting or fading
+cancels it. While a loop bounce is armed or recording, Stop behaves as
+RING.
+
+Play starts the loops counted from the next bar line. With **TAILS** the
+pre-roll before that bar line plays the end of every loop; with **SILENT**
+nothing periodic sounds before it. All five settings are saved with the
+project.
 
 ---
 
@@ -750,10 +846,13 @@ One row per slot (32 by default, `CONFIG_SYNTH_PROJECT_MAX_SLOTS`) under a
 storage-usage line. Each slot offers **Load**, **Save**, **Ren**, **Del** and
 **Exit**; Save on a used slot needs a second click, so a stray click never
 overwrites. Inputs: [CONTROLS.md](CONTROLS.md#projects-page). Results are
-written into the row itself. Load and save run on the UI task, never on the
-input path; a second click while one is in flight is ignored.
-The snapshot covers patterns, per-row voice parameters, arp, both drones,
-the chord progression, FX and tempo - see
+written into the row itself; a load that skipped a section saved in a
+layout this build does not read reports `RESET <section>` (or
+`RESET <n> SECT`), and that section comes back at its defaults. Load and
+save run on the UI task, never on the input path; a click while one is
+queued is ignored. A **Templates..** row above the slots lists the built-in
+templates; loading one replaces the current project, and saving it into a
+slot keeps your edits. The snapshot covers the whole session - see
 [Project storage](#project-storage).
 
 ---
@@ -778,6 +877,39 @@ pitch bend and aftertouch are parsed but not yet routed.
 While the page is open, `MY_BUTTON_SHIFT` + `MY_BUTTON_1` opens the voice
 editors bound to the live voice, so its envelopes, filter, LFO and
 distortion are edited the same way as any track's.
+
+---
+
+### Loop bounce and clips (menu → Bounce)
+
+The Bounce page records every bus but the clip bus, after its effects, into
+one of two clip slots, which then loops in sync on its own synth so the
+sources can be muted and their voices reused. The first rows set the next
+bounce's shape: **Slot** (1 or 2, `used` or `empty`), **Max** (1, 2, 4, 8
+or 16 bars), **Fmt** (Mono / Stereo), **Tail** (Off / Beat / Bar: the
+ring-out folded into the loop head), **After** (Mute the source tracks, or
+Clear their patterns for the next part) and a read-only **Mem** row with
+the bounce's size and whether it fits.
+
+A click on **Rec** arms the bounce while the transport plays and the slot is
+empty (otherwise the row says `play first` or `slot used`): it reads
+`Waiting` until the next boundary of the pattern period (the progression's
+length while it is on, else the longest track loop, counted from the bar
+line Play started on), so the clip begins on the pattern's first step; a
+click while waiting cancels it. Recording shows `Rec <bars>/<max>`; a
+click stops it at the next pattern-period boundary (`End`), so a clip is
+always a whole number of periods. Then `Tail` while the ring-out is folded
+in, and `Done`. The commit turns the arp and the drones off and mutes or
+clears the tracks per After. **Cancel** aborts a bounce in progress, and
+**Undo bounce** brings back what the last commit replaced and drops its
+clip (one level).
+
+Each clip slot has four rows: **Clip n** (Play / Mute), **Clip n Lvl**
+(0-100 %, the slot's, kept across a clear), **Clip n Tempo** (Stretch keeps
+the pitch at another tempo, Vari lets it follow the rate) and **Clip n Clr**.
+A loaded clip also gets a row on the Mixer. The shape and the slot settings
+are saved with the project; the clip audio is not, so a power cycle or a
+project load leaves the slots empty.
 
 ---
 
@@ -817,15 +949,20 @@ the arp's scale/root happens at playback, so editing a slot never
 permanently absorbs a quantized pitch.
 
 The arp is a normal patch voice like a sequencer row (any catalog patch,
-`MY_BUTTON_1` hold to cycle); the filter and LFO editors apply on top of it.
+`MY_BUTTON_1` hold to cycle); the voice editors apply on top of it. Its
+Level, Key, Mute, Solo, Unison, Gate and Glide are on the Layer page's ARP
+entry (`MY_BUTTON_SHIFT` + `MY_BUTTON_3`), `MY_BUTTON_SHIFT` + `MY_BUTTON_0`
+toggles its solo, and its repeat rate (the first bar of every 1, 2, 4 or 8)
+is the RPT quick cell on the Mixer's ARP row.
 
 **Quantization source (Arp screen -> Q, also Prog Gen -> Arp Q).** The
 field sits between Porta and the note slots, shows `Q:OWN`, `Q:GLOB` or
 `Q:CHRD`, and cycles in that order. **OWN** uses the arp's private scale,
-which is Chromatic by default - so OWN is the "no snapping" setting: slots
-play exactly the pitches you wrote, whatever the global quantizer or the
-chord progression does. The private scale has no editor on the device
-(`CONFIG_SEQ_ARP_DEFAULT_SCALE` sets it; a loaded project restores its own).
+whatever the global quantizer or the chord progression does. At the Kconfig
+default it is Chromatic, which makes OWN the "no snapping" setting: slots
+play exactly the pitches you wrote. The private scale has no editor on the
+device (`CONFIG_SEQ_ARP_DEFAULT_SCALE` sets it; a loaded project restores
+its own).
 **GLOB** snaps the arp to the menu's Quant / Scale / Root like the grid; with
 Quant off the slots play unsnapped. **CHRD** snaps to the progression chord
 the melodic rows are playing (its root, with the chord type mapped to a
@@ -833,8 +970,9 @@ scale), and behaves as GLOB while no progression chord is applied. CHRD is
 the boot default.
 
 Kconfig defaults at boot: disabled, chromatic, root E2, gate 75 %, 1 octave,
-patch 138 (DX7 E.Piano 1); the scale source starts on CHRD, which is fixed
-in code and has no Kconfig option. The arp produces no sound until enabled **and**
+patch 138 (DX7 E.Piano 1); this repo's `sdkconfig.defaults` overrides them to
+gate 50 %, 2 octaves, patch 1 and private scale 5 (Lydian). The scale source
+starts on CHRD, which is fixed in code and has no Kconfig option. The arp produces no sound until enabled **and**
 at least one slot is filled.
 
 ---
@@ -843,9 +981,9 @@ at least one slot is filled.
 
 Two independent drone instruments, each on its own pair of synth slots
 (chord carrier + sine sub), each with its own ON/OFF row in the menu
-(**Drone** and **Stutter**). Both are fully independent of the sequencer
-grid and the chord progression; timing derives from the same AMY musical
-clock. `Drones` in the menu opens the free-running drone; its **STUTTER** row
+(**Drone** and **Stutter**). Both are independent of the sequencer grid;
+each follows the chord progression only as its FOLLOW row says, and timing
+derives from the same AMY musical clock. `Drones` in the menu opens the free-running drone; its **STUTTER** row
 dives into the stutter drone's screen.
 
 **Free-running drone** - a sustained chord, no gating. Rows:
@@ -856,15 +994,17 @@ dives into the stutter drone's screen.
 | DRONE | ON / OFF |
 | PATCH | patch-list entry by name (raw waves, wavetables, Juno, DX7, piano, bass, FM, additive; no noise or KS); the chord keeps as many tones as the patch's voices fit |
 | ROOT | C1-C5 |
-| CHORD | one of the fourteen chord types |
+| CHORD | one of the fifteen chord types, or OFF (the root alone, the default) |
 | FOLLOW | OFF / ROOT / CHORD - chord progression follow |
 | LEVEL | 0.0-1.0 |
 | SUB | ON / OFF - sine voice below the root |
 | SUB INT | -1 to -36 semitones below chord root |
 
-Its envelope, filter, LFO and distortion are edited with the shared voice
-editors (`MY_BUTTON_SHIFT` + `MY_BUTTON_1`); it is the drone with the full
-editor set.
+Its envelope, filter, LFOs and distortion are edited with the shared voice
+editors (`MY_BUTTON_SHIFT` + `MY_BUTTON_1`), as on the stutter drone. On
+either drone `MY_BUTTON_SHIFT` + `MY_BUTTON_3` opens the Layer page's entry
+for it, whose Unison dive stacks copies on the chord (the sub stays a single
+sine).
 
 **Stutter drone** - a chord carrier chopped by a tempo-locked gate.
 Controls: [CONTROLS.md](CONTROLS.md#drone-screens); `MY_BUTTON_SHIFT` +
@@ -874,7 +1014,7 @@ Controls: [CONTROLS.md](CONTROLS.md#drone-screens); `MY_BUTTON_SHIFT` +
 |---|---|
 | PATCH | patch-list entry by name (raw waves, wavetables, Juno, DX7, bass, FM, additive; no piano, noise or KS); the chord keeps as many tones as the patch's voices fit |
 | ROOT | C1-C5 (chromatic; shifts the entire voicing) |
-| CHORD | one of the fourteen chord types; carrier capped at 5 voices |
+| CHORD | one of the fifteen chord types, or OFF (the root alone, the default); carrier capped at 5 voices |
 | FOLLOW | OFF / ROOT / CHORD - chord progression follow |
 | LEVEL | 0.0-1.0 - gate on level |
 | DUCK | 0.0-1.0 - gate off level, 0 to 40 dB below LEVEL |
@@ -902,17 +1042,21 @@ by a 4-bar sine, and the LFO editor shows the swept range in Hz.
 
 Menu → Ball Drop opens a field of 15 x 8 cells. A spawner at the top of
 column 7, the center, releases a ball once per rate step. Balls fall, bounce off the
-segments you place and play the DROP synth on each hit, at a pitch set by
-the segment's row. A ball that crosses a jackpot cell plays the SUB synth
-instead. The loop is simulated from a seed and repeats until an edit or a
-reroll changes it.
+segments you place (up to 16) and play the DROP synth on each hit, at a
+pitch set by the segment's row and a velocity set by the impact speed. A
+ball that crosses a jackpot cell plays the SUB synth at its own root. The
+loop is simulated from a seed and repeats until an edit or a reroll changes
+it; a frozen seed ignores rerolls.
 
 Segments are plain, split (a share of the balls leaves left, the rest
 right) or damp (the ball ends there). Each segment can carry a pitch offset
 and a velocity adjustment, set in a popup on SHIFT + Button 2. The header
-sets on/off, the focused synth with its patch and root, the scale, loop
-length, seed, rate, step and bounce. The gestures are in
-[CONTROLS.md](CONTROLS.md#ball-drop-screen).
+sets on/off, the focused synth with its patch and root, the scale (the
+global one, the progression chord's, or one of the drop's own), loop
+length, seed, rate, step (scale degrees per row) and bounce (how much speed
+a ball keeps per bounce). Each synth has its own patch, voice editors and
+Layer page entry (Level, Key, Mute, Solo, Unison, Gate, Glide). The
+gestures are in [CONTROLS.md](CONTROLS.md#ball-drop-screen).
 
 Unfinished:
 
@@ -928,9 +1072,14 @@ Unfinished:
 
 The Prog screen (menu → Progression) holds a list of up to 8 chord entries.
 When the progression is enabled it auto-advances through them as the
-sequencer plays, re-voicing any layers that have chord mode on and re-rooting
-the **arpeggiator's** quantizer to match. The drones do not follow it - their
-ROOT/CHORD rows stay fully manual.
+sequencer plays and puts every melodic layer in chord mode; each melodic row
+then follows it by its Layer page **Follow** setting: CHORD (the default)
+voices the row onto the live chord, ROOT keeps the row's scale line and
+moves it by the nearest interval to each chord's root, OFF ignores the
+progression. The arp follows
+it while its Q field is on CHRD, and each drone as its FOLLOW row says. The
+row after the entries, **INST** / **BAR**, sets whether a chord change from
+an edit applies at once or waits for the next bar line while playing.
 
 Each entry has three fields, cycled by the encoder click while editing:
 
@@ -942,12 +1091,11 @@ Each entry has three fields, cycled by the encoder click while editing:
 
 Controls: [CONTROLS.md](CONTROLS.md#prog-screen).
 
-**Per-layer chord mode** is set on the Layer page (menu -> Layer).
-When a melodic layer has chord mode on, the progression overwrites its notes
-to the nearest chord tone on each bar change. Without chord mode on a layer,
-the progression advances visually but doesn't transpose that layer's steps.
-While the progression is enabled, the per-layer chord rows on the Layer page are
-locked out. The progression is part of the project snapshot.
+**Manual chord.** With the progression off, a melodic layer's **Chord /
+Root / Type** rows on the Layer page (menu -> Layer) put that layer in chord
+mode on a chord set by hand. While the progression is enabled those rows are
+locked out and read `(prog)`. The progression is part of the project
+snapshot.
 
 ---
 
@@ -958,7 +1106,8 @@ Juno patch strings encode global `eq` and `chorus` commands that fire every time
 a patch is loaded. With **Preset FX = OFF** (default), the firmware immediately
 reasserts your cached FX settings after each load, so patches are "timbre only."
 With **Preset FX = ON**, each patch load re-applies whatever FX settings that
-preset embeds - across all layers and instruments simultaneously.
+preset embeds - across all layers and instruments simultaneously. The
+setting is on the Settings page.
 
 **Scale changes are live and non-destructive only on the grid.** Changing the
 global scale or root in the menu re-snaps all active melodic step pitches on the
@@ -966,32 +1115,28 @@ next sequencer tick. The stored pitches are updated in place - there is no undo.
 
 **The arp and drones can ignore the global quantizer.** With the Arp
 screen's Q field on OWN the arp snaps its slots to its private scale
-(chromatic by default) whatever the menu's Quant / Scale / Root or the chord
+(Chromatic at the Kconfig default) whatever the menu's Quant / Scale / Root or the chord
 progression say; on CHRD it follows the progression chord in place of the
-global scale. The drones' chords follow their own ROOT and CHORD rows, always.
-
-**Stutter drone PATCH mode disables the stutter.** In PATCH mode the PEAK /
-DUCK / STUTTER / GATE rows are hidden and the LFO gate is inactive. The
-patch's own AMY oscillators drive the amplitude. Filter sweep and resonance
-still apply.
-
-**PEAK (stutter drone) should stay above 0.** AMY skips zero amplitude
-coefficients entirely: at exactly 0 the always-on carrier level drops out of
-the amplitude combine and the level jumps. The row allows 0; keep it above.
+global scale. The drones play their own ROOT and CHORD unless their FOLLOW
+row (OFF by default) takes the progression's.
 
 **`MY_BUTTON_1` and `MY_BUTTON_2` change role per context.** Outside editors
 they are hold-gesture triggers (patch / pitch). In the envelope editor they
 become curve-type cycle (`MY_BUTTON_1`) and sub-mode cycle (`MY_BUTTON_2`); in
-the filter editor `MY_BUTTON_1` is the enable toggle; on the Prog screen they
-are entry delete / entry append; in a project rename they are save / discard.
+the filter editor `MY_BUTTON_1` is the enable toggle; in the LFO editor they
+turn the shown LFO on or off and open or collapse LFO2; on the Prog screen they
+are entry delete / entry append; on the Mixer they are mute and LIST / PARAM
+mode; on the ball drop screen their taps switch the focused synth and place a
+jackpot cell; on the FM screen they are link and operator mute; on the WT
+screen keyframe copy and reset; in a project rename they are save / discard.
 
 **All oscillators share a fixed pool of 250.** Melodic layers, the arp, drum
-tracks, the drones and the live voice all draw from a single pool. Heavy
+tracks, the drones, the ball drop and the live voice all draw from a single pool. Heavy
 polyphonic patches across many layers can exhaust it and cause voice-stealing.
 
 **Layer cycling resets the grid cursor.** `MY_BUTTON_0` single-click cycles
-layers but always resets to track 0, step 0, edit mode on. An in-progress
-patch-hold or pitch-hold gesture does not survive the switch.
+layers but always resets the cursor to track 0, step 0, and closes an open
+Step Trig popup.
 
 ---
 
@@ -1000,8 +1145,8 @@ patch-hold or pitch-hold gesture does not survive the switch.
 Four modal editors - envelope, filter, LFO, distortion - reachable from any
 instrument screen with `MY_BUTTON_SHIFT` + `MY_BUTTON_1` and cycled with
 `MY_BUTTON_3` (EG0, EG1, Filter, LFO1, LFO2 while open, DIST). They bind to whichever
-instrument opened them (a melodic row, the arp, either drone, or the BLE
-live voice) and audition every change live. Inputs:
+instrument opened them (a melodic row, the arp, either drone, either ball
+drop synth, or the BLE live voice) and audition every change live. Inputs:
 [CONTROLS.md](CONTROLS.md#adsr-graph-editor).
 
 On a melodic row the editors read and write either the row's own voice
@@ -1016,18 +1161,22 @@ cycling through untouched tabs commits nothing. Semantics:
 
 ### Envelope (ADSR) editor
 
-Press `MY_BUTTON_SHIFT` + `MY_BUTTON_1` from the sequencer, arp, drone or
-wireless screen to open the graphical envelope editor, bound to whichever
-instrument opened it.
+Press `MY_BUTTON_SHIFT` + `MY_BUTTON_1` from the sequencer, arp, ball drop,
+drone or wireless screen to open the graphical envelope editor, bound to
+whichever instrument opened it.
 
 Controls: [CONTROLS.md](CONTROLS.md#adsr-graph-editor).
 
 Each voice carries **two envelopes**: EG0 shapes amplitude; EG1 is free for
 modulation and is what the custom bass presets use to sweep their filter.
 Both are edited on the same graph; the first `MY_BUTTON_3` from EG0 opens
-the EG1 page (the free-running drone has none and goes straight to the
-filter). On EG1 the editor also carries the sweep
-**depth** in octaves, and `MY_BUTTON_SHOULDER` flips its sign.
+the EG1 page. `MY_BUTTON_2` steps through the page's sub-modes: the
+amplitude trim (live voice and drones), the layer swing (a melodic row's EG0
+page, while the row reads the layer block), then one routing depth per
+target - **PIT**, **CUT**, **DRV**, **MIX**, and **SCN** on a wavetable
+patch - for how far the shown envelope moves pitch, cutoff, distortion drive
+and mix, or the wavetable position. The EG1 page starts on the targets, and
+`MY_BUTTON_SHOULDER` flips the sign of the depth on screen.
 
 **Curve types.** Every envelope has one of four shapes, cycled with
 `MY_BUTTON_1` and previewed live: **NORMAL** (AMY's default), **LINEAR**,
@@ -1051,13 +1200,14 @@ log-squashed) based on total envelope length. The transition has hysteresis
 
 ### Filter editor
 
-`MY_BUTTON_3` from the EG1 page (or from EG0 on targets without one).
+`MY_BUTTON_3` from the EG1 page.
 
-**Parameters:** cutoff (20 Hz-8 kHz, log-scaled, one semitone per detent),
+**Parameters:** cutoff (20 Hz-16 kHz, log-scaled, one semitone per detent),
 resonance (Q 0.51-8.0), type (LPF24 / LPF / PHASR / NOTCH / HPF / BPF, in
 encoder order), enable (`MY_BUTTON_1` is an instant enable toggle). On a
-Karplus-Strong patch a **FB** field appears between Q and type: the string's
-feedback (decay), 0-100 %, independent of the biquad.
+Karplus-Strong patch two fields appear between Q and type: **FB**, the
+string's feedback (decay), 0-100 %, independent of the biquad, and **DT**,
+the pluck's duty, 0-1.
 
 **The response plot is live.** The screen plots the frequency response of
 the current settings, and while the editor is open the render task taps
@@ -1067,18 +1217,28 @@ filter is doing, not just what was typed. The band holds its last value for
 about two seconds through silences (slow sweeps advance mostly between
 notes) and freezes while a value is being typed. This is
 `CONFIG_FILTER_SCOPE` (default on) and costs the render loop one load and
-one branch per block when the editor is closed. It is not armed for the
-stutter drone, whose editor shows the sweep midpoint rather than a cutoff.
+one branch per block when the editor is closed.
 
 ---
 
 ### LFO editor
 
-`MY_BUTTON_3` from the filter editor. The LFO rides AMY's native
-modulation oscillator on wave-based patches, so it is evaluated per audio
-block; on patch strings (Juno / DX7) and PCM it is re-sent as a 20 Hz
-staircase - same numbers and law, coarser stepping
+`MY_BUTTON_3` from the filter editor. The LFO runs on a shared AMY LFO
+synth (see [Architecture notes](#architecture-notes)), so it is evaluated
+per audio block on every patch family with a target map; where none can be
+had (the pool is full, or the piano and additive voices, which have no map)
+LFO1 is re-sent as a 20 Hz staircase - same numbers and law, coarser
+stepping
 ([ENGINE-SEMANTICS.md](components/synth_core/ENGINE-SEMANTICS.md#lfo-native-carrier-vs-software-stepper)).
+
+**Two LFOs.** Every voice has a second LFO. It starts collapsed:
+`MY_BUTTON_2` on the LFO1 page opens it as an LFO2 page after LFO1, with the
+same rows, and collapses it again; `MY_BUTTON_1` turns the shown LFO on or
+off. Each target belongs to one of the two LFOs, and checking a target the
+other one drives moves it. On a Juno or DX7 patch an open LFO2 takes the
+slot the patch's own LFO uses, also while it is off; collapsing it gives
+the patch LFO back. LFO2 has no staircase fallback, and both LFOs are saved
+with the project. Inputs: [CONTROLS.md](CONTROLS.md#lfo-editor).
 
 **Fields:** target checklist, wave (Sine / Triangle / Saw up / Saw down /
 Square / Random sample-and-hold), rate, depth (0-100 %), filter octave
@@ -1104,7 +1264,9 @@ stage set). **Scan** sweeps the wavetable cycle position on wavetable patches
 - **Amp dips only.** Depth sets how far the tremolo falls below the note's
   own level: 100 % is a 30 dB dip, 25 % about 7.5 dB. The loud half of the
   cycle sits at the unmodulated level, so an Amp LFO never makes a row louder
-  than it is without one.
+  than it is without one. On the staircase the dip is linear, from the
+  note's level down to 1 - depth of it, applied as a factor on the synth's
+  level so each osc keeps its own authored level.
 - **Offset targets (additive) - Pan, Scan, Mix.** Depth swings a fixed
   *absolute* amount that does not scale with the current value, then clamps to
   the legal range. Mix at full depth swings +-0.5 of the 0-1 wet/dry range; set
@@ -1119,22 +1281,21 @@ stage set). **Scan** sweeps the wavetable cycle position on wavetable patches
 rate from the same tempo-locked list, **WDp** its depth (OFF, 1-9 dB; shown
 in octaves of rate swing in RATE mode), **WMd** what it reaches: Dep+Rt,
 Dep or Rate. The rows are struck through on voices whose LFO is the 20 Hz
-software stepper - wobble needs the native carrier.
+staircase, which has no wobble.
 
 ---
 
 ### Distortion editor
 
 `MY_BUTTON_3` from the LFO editor. A per-voice distortion stage in front of
-the filter, with the same parameter set as the global bus stage on the FX
+the filter, with the same parameter set as the bus stage on each FX bus
 page: stage set (OFF / CLIP / FOLD / C+F / CRSH / C+H / F+H / ALL), drive
 1-16, bits 1-24, rate 1-64, mix 0-100 %. The screen sketches the shaping
 curve for the current stage set and drive as a visual hint - at 128x64 it
 shows the character of the setting (soft clip, fold-back, step size), not an
 accurate transfer function, and extreme settings turn it into noise; trust
 your ears here. Every change auditions live on the bound instrument. Commit, cancel and the
-voice-block source flip work as in the other editors. The stutter drone
-has no distortion page; the free-running drone does.
+voice-block source flip work as in the other editors.
 
 ## Voice builders
 
@@ -1142,7 +1303,7 @@ Two patches are authored on the device rather than picked from a bank: the
 6-operator FM Custom voice (patch 276, **Menu -> FM**) and the
 custom wavetable (patch 288, **Menu -> Wavetable**). Each is one voice
 shared by every row and the arp that plays it, and edits are heard live.
-The wavetable is saved with the project; the FM voice is not yet. User guide
+Both are saved with the project (the FM operator mutes excepted). User guide
 and implementation: [VOICE-BUILDERS.md](VOICE-BUILDERS.md). Controls:
 [CONTROLS.md](CONTROLS.md#fm-screen) and [CONTROLS.md](CONTROLS.md#wt-screen).
 
@@ -1153,6 +1314,7 @@ and implementation: [VOICE-BUILDERS.md](VOICE-BUILDERS.md). Controls:
 - [RUNTIME-ARCHITECTURE.md](RUNTIME-ARCHITECTURE.md) - tasks, cores, clocks: the render loop, per-block sequencer tick, USB ring
 - [CONTROLS.md](CONTROLS.md) - the control scheme of every screen, overlay and editor
 - [ENGINE-SEMANTICS.md](components/synth_core/ENGINE-SEMANTICS.md) - app conventions over AMY: native vs software LFO, voice blocks, editor preview
+- [UNISON.md](components/synth_core/UNISON.md) - unison: the Stack modes, detune, phase and stereo on top of the engine's per-osc cluster
 - [SEQUENCER-ARCHITECTURE.md](SEQUENCER-ARCHITECTURE.md) - sequencer core, layers, tags, timing
 - [ARP-ARCHITECTURE.md](components/synth_core/ARP-ARCHITECTURE.md) - the standalone arpeggiator
 - [DRONE.md](components/synth_core/custompatches/DRONE.md) - the stutter drone (voice model, chords, tempo sync)

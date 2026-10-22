@@ -45,7 +45,7 @@ Screens are changed only through the Menu.
 | SHIFT + Button 0 (press) | Sequencer screen, no menu: toggle solo on the selected track. Arpeggiator screen, no menu: toggle the arp's solo. A SOLO / SOLO OFF banner shows the result. Ball drop screen: reroll the seed on the release, unless a turn set a splitter's ratio during the press. Elsewhere: nothing |
 | SHIFT + Button 0 (hold) | Sequencer or Arpeggiator screen, no menu: clear every solo, the arp's included (SOLO CLR banner). Ball drop screen: freeze / unfreeze the seed on the release, unless a turn set a splitter's ratio during the hold. Elsewhere: nothing |
 | SHIFT + Button 1 | Open the ADSR editor on the current instrument (Seq, Arp, Ball drop, Drone screens, or the Wireless menu page; on the Ball drop screen the focused synth, DROP or SUB). With an editor open: commit and close it. Mixer screen: link or unlink the cursor row to the active link group |
-| SHIFT + Button 2 | Sequencer screen, no menu: open the Step Trig popup. Ball drop screen, cursor on a segment: open its segment popup. Popup open: close it. Filter/LFO/DIST/ADSR editor open: release the open tab to the patch |
+| SHIFT + Button 2 | Sequencer screen, no menu: open the Step Trig popup. Ball drop screen, cursor on a segment: open its segment popup. Popup open: close it. Filter/LFO/DIST/ADSR editor open: release the open tab to the patch. Mixer screen: fade the cursor row and its link group (see Mixer screen) |
 | SHIFT + Button 3 | Sequencer screen, no menu: open the menu on the Layer page, on the row it was left on if the menu was closed on that page's layer entry, else on Gate. Arpeggiator screen, no menu: the same on the page's ARP entry, else on Level. Ball drop screen: the same on the entry of the focused synth (DROP or SUB). Drone screens: the same on the drone's entry (STUTTER or DRONE), else on Unison. Menu open on the Wireless page: switch to the Layer page's LIVE entry, on Level. Menu open on the Layer page: close it. Filter/LFO/DIST/ADSR editor open on a melodic row: flip the row between its own voice block and the layer's shared block |
 | Button 3 (tap) | Toggle the menu; it reopens on the page and row it was closed on. With an editor open: next editor. With the Step Trig or segment popup open: close it |
 
@@ -59,7 +59,8 @@ The bottom line shows `1:<b1> 2:<b2> 3:<b3>` and, in the menu on a sub-page,
 ` LB:Main`; on the FM screen ` LB:Pg2` or ` LB:Pg1` (the page SHOULDER flips
 to); on the WT screen ` LB:Key`; on the Mixer screen ` LB:Main`. It is read from `ui_view_table[]` (`ui_view_resolve.c`) for the
 active view. SHIFT chords are not shown. The strip is hidden on the Prog
-screen; a DEV status bar replaces it on every screen while on.
+and Ball drop screens, which draw into its rows (a menu or editor opened
+from either shows it); a DEV status bar replaces it on every screen while on.
 
 | View | 1 | 2 | 3 |
 |---|---|---|---|
@@ -72,7 +73,7 @@ screen; a DEV status bar replaces it on every screen while on.
 | Menu | - (Save while naming) | - (Disc while naming) | Menu |
 | Prog | Del | +Add | Menu |
 | DEV | - | - | Menu |
-| ADSR editor | Type | Amp / Swg / Pit / Cut / Drv / Mix / Off (the next stop) | Next |
+| ADSR editor | Type | Amp / Swg / Pit / Cut / Drv / Mix / Scn / Off (the next stop) | Next |
 | Filter editor | On/Off | - | Next |
 | LFO editor | On/Off | +LFO2 while LFO2 is collapsed, -LFO2 while it is open (- where LFO2 is unavailable) | Next |
 | DIST editor | - | - | Next |
@@ -140,7 +141,7 @@ Main list rows:
 | Kind | Rows |
 |---|---|
 | Transport (runs, the menu stays open) | Play / Stop, the first row: the transport toggle (as Button 0 hold). `Stop..` while a stop is armed or fading, when a click cancels it |
-| Screen (runs and closes the menu) | Sequencer, Arpeggiator, Ball Drop, Drones (the normal drone, with the stutter drone behind its STUTTER row), Progression, FM (`CONFIG_SYNTH_CUSTOM_FM`), Wavetable (`CONFIG_SYNTH_CUSTOM_WT`), DEV (`CONFIG_SYNTH_DEV_MENU`) |
+| Screen (runs and closes the menu) | Sequencer, Mixer, Arpeggiator, Ball Drop, Drones (the normal drone, with the stutter drone behind its STUTTER row), Progression, FM (`CONFIG_SYNTH_CUSTOM_FM`), Wavetable (`CONFIG_SYNTH_CUSTOM_WT`), DEV (`CONFIG_SYNTH_DEV_MENU`) |
 | Action (runs and closes the menu) | Add Layer, Del Layer |
 | Value (click to edit) | BPM, Quant, Scale, Root, Arp, Drone, Stutter, Drum Bank, Volume (5 % steps) |
 | Dive (open a sub-page) | Layer, Chords, Bounce, Prog Gen, FX, Settings, Projects (`CONFIG_SYNTH_PROJECT_STORE`), Wireless (`CONFIG_SYNTH_WIRELESS`) |
@@ -162,10 +163,11 @@ FRM between 1 and 62 also narrows the LFO square into a pulse of that width
 |---|---|
 | Layer | Title `LAYER L<layer>/<layers> T<track>`. Track (the grid's selected track: turning it moves the cursor's row, and the rows below it edit that row), Level (the Track row's volume, 0-100 % in 5 % steps), Key (filter key tracking, 0-100 %, pivot = main menu Root in octave 4; melodic layers), Follow, Mute, Solo, ClrSolo (action, present only while something is soloed), Frame (wavetable tracks, see above), Unison (dive, melodic), PCM (dive, drum layer on the PCM engine), then the layer-wide rows Steps, Swing, Patch scope, Gate, Glide, Groove, Chord, Root, Type. Drum layers show `--` for melodic-only rows. The page has more entries, reached with SHIFT + Button 3. ARP (from the arp screen): Level, Key, Mute, Solo, ClrSolo, Unison (dive), Gate (10-100 %, 5 % steps), Glide. Mute silences the arp without switching it off; Solo makes the arp a member of the solo set, so it plays alongside soloed rows and mutes everything unsoloed. DROP or SUB (from the Ball drop screen, the focused synth): the same rows, each that synth's own. LIVE (from the Wireless page): Level, Key, Unison (dive), Glide; `< Back` returns to the Wireless page. STUTTER or DRONE (from the stutter or normal drone screen): Unison (dive) alone; the sub drone stays a single sine. Their Unison page edits that voice's own unison, with the same rows and limits as a track's (the arp's, the drop's and the drones' are saved with the project, the live voice's lasts the session) |
 | Unison (dive from the Layer page's Unison row; LAYER scope writes every track, TRACK scope one; the ARP, LIVE, DROP/SUB and drone entries open the same page on their own voice) | Unison (On/Off, one detent; Off keeps every other row), Count (copies per voice, up to the patch's ceiling, steps in multiples of the Stack's note count), Detune (0-99 cents, 1 per detent: the spread of each note's copies; at 0 with more than one copy per note the copies sit at one pitch and comb, so one copy per note is the clean setting there), Stack (the notes the copies are dealt over, one detent each: Off, Oct, Sub, Oct+Sub, 5th, Power (root, fifth, octave), 2xOct, 4th, Major, Minor, Harm3 (1:2:3), Harm4 (1:2:3:4); changing it snaps Count down to a multiple of its note count), Shift (-100..+100 %, 1 % per detent: each note's copies from all flat through centred to all sharp), Spread (0-100 %, stereo width; n/a while Stereo is Off), Blend (0-100 %: level of a note's outer copies, 100 = equal), Stereo (On: each note's copies alternate between a left and a right cluster osc; Off: one centred osc), Phase (Fixed: every note restarts the copies the same way; Random: new start phases for every copy but the first on each note-on, so a note's level and image vary note to note; no effect where an osc carries a single copy, Stack Off at Count 2 with Stereo On). A fresh row reads Off, Oct+Sub, Count 3, Detune 0, so one detent On gives sub, note and octave |
+| PCM (dive from the Layer page's PCM row) | Mode: DFLT (the engine default, one-shot), PLAY, LOOP, LOOPST, FRVR, for the Track row's drum track |
 | Chords | Slot list CH1..CH8; a slot opens Root, Type, Clear. Every edit commits at once and auditions |
-| Bounce | Shape rows (slot, bars, format, tail, after), Rec, Cancel, Undo, four rows per clip slot (play/mute, level, tempo, clear), Sample and its cancel |
-| Prog Gen | Root, Scale, Arp Q, Style, Length, Bars, Ext, Var, Seed, Generate, Undo |
-| FX | Hub: one dive row per AMY bus, plus the Preset FX guard. A bus row opens that bus's page: EQ, echo, chorus, reverb, distortion, Split, trim |
+| Bounce | Shape rows Slot, Max (1, 2, 4, 8, 16 bars), Fmt, Tail, After, then Mem (read-only: the bounce's size, `ok` or `full`). Rec: `Start`; a click arms it (`Waiting` until the next pattern-period boundary), a click while waiting cancels, a click while recording (`Rec <n>/<max>`) stops it at the next boundary (`End`), then `Tail` and `Done`; a refused arm names why (`play first`, `slot used`). Cancel, Undo bounce. Four rows per clip slot: Clip n (play/mute), Clip n Lvl (5 % per detent), Clip n Tempo (Stretch / Vari), Clip n Clr. Sample (`Arm T<track>`, `Rec!`, `Rec <pct>%`, `Assign?`, one click per stage) and Smp Cancel |
+| Prog Gen | Root, Scale, Arp Q, Style, Len, Bars, Ext, Var, Seed, Generate, Undo |
+| FX | Hub: one dive row per AMY bus (Bus 1 Main, Bus 2 Drums, Bus 3 Drones, Bus 4 Clips; buses 2-4 show ON / OFF for whether anything renders there). A bus row opens that bus's page, in effect-chain order: Split (a toggle on buses 2 and 3, read-only on 1 and 4), the distortion rows, EQ, chorus, echo, reverb, Level (the bus trim, 0..200 %) |
 | Settings | Preset FX, Stop (RING / CUT / CUT 1/4 / FADE), Fade (1/4, 1 BAR, 2 BAR, 4 BAR), Start (TAILS / SILENT), Phrase (OFF, 2, 4, 8, 16, 32 BAR: the bars per phrase of the Mixer header clock, display only; saved with the project) |
 | Projects | Storage line, Templates.., then one row per slot (see below) |
 | Wireless | BLE MIDI on/off (click), Status (read-only), Source (click toggles WAVE / PATCH), Patch (click to edit, turn cycles), Glide (click to edit, 1 ms per detent) |
@@ -196,9 +198,9 @@ selected and adjusted with the encoder.
 | Encoder click | Enter / leave adjusting the selected point. The sustain point cycles level, then time (when explicit decay is on), then back to selecting. In a sub-mode (below): leave the sub-mode |
 | Encoder turn, adjusting | Change the point's value. Time steps scale with the segment length. The axis switches between a 2 s and a 15 s range on its own |
 | Button 1 (press) | Cycle the shown envelope's curve type: Normal, Linear, DX7, TrueExp |
-| Button 2 (press) | Cycle the sub-mode: off, AMP (amplitude trim, 5 % steps; live voice and drones only - a sequencer row sets its level on the Layer page's Level row, the arp on the ARP entry's Level row), SWG (layer swing; melodic rows reading the layer block, EG0 page only), then one stop per routing target PIT / CUT / DRV / MIX on rows carrying the depth matrix. The EG1 page starts straight on the target stops |
+| Button 2 (press) | Cycle the sub-mode: off, AMP (amplitude trim, 5 % steps; live voice and drones only - a sequencer row sets its level on the Layer page's Level row, the arp and the drop synths on their entry's Level row), SWG (layer swing; melodic rows reading the layer block, EG0 page only), then one stop per routing target PIT / CUT / DRV / MIX, plus SCN on a wavetable patch, on every target. The EG1 page starts straight on the target stops |
 | SHOULDER (press) | Target stop up: flip the sign of that depth |
-| Button 3 (tap) | Next editor: EG0, EG1, Filter, LFO1, LFO2 (while open), DIST, back to EG0. Targets without an EG1 page skip it |
+| Button 3 (tap) | Next editor: EG0, EG1, Filter, LFO1, LFO2 (while open), DIST, back to EG0 |
 | Button 0 (tap) | Commit and close |
 | Button 0 (hold) | Cancel (restores the stored state) and close |
 | SHIFT + Button 1 | Commit and close |
@@ -374,7 +376,7 @@ spawner and a jackpot cell above it, so ON plays at once.
 | SHIFT + Button 0 hold + turn | On a split segment: its ratio, 5 % steps; the rod moves with it, its distance from the bar's left end (top end when vertical) being the share sent left (the release then leaves the seed alone) |
 | Button 1 (tap) | Focus the other synth (DROP / SUB): what the patch gesture, the root field and the Layer entry address |
 | Button 1 hold + turn | Cycle the focused synth's patch |
-| Button 2 (tap) | Place a jackpot cell on the cursor, or remove the one there |
+| Button 2 (tap) | Place a jackpot cell on the cursor, or remove the one there (on the release; a long hold, or a turn while it is held, cancels the tap, and the turn does nothing else) |
 | Button 0 (hold) | Play / stop, unless the hold turned something |
 | Button 3 (tap) | Menu |
 | SHIFT + Button 0 (press / hold) | Reroll the seed / freeze or unfreeze it, on the release |
