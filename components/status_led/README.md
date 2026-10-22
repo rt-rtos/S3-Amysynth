@@ -37,7 +37,7 @@ the updater task.
 
 ```mermaid
 flowchart TD
-    IDLE["IDLE0 / IDLE1 run-time counters<br/>(FreeRTOS kernel)"]
+    IDLE["IDLE0 / IDLE1 idle-hook counters<br/>(one increment per idle-loop pass)"]
     SAMP["core_load_sample()<br/>components/diagnostics"]
     TASK["status_led task (Core 0, prio 2)<br/>100 ms tick, sample once per period"]
     BAND["band select + hysteresis"]
@@ -51,27 +51,32 @@ flowchart TD
 
 ### Load measurement
 
-The displayed figure is the **per-core busy share derived from the IDLE task
-run-time counters** - the delta of IDLE1's counter against wall time between
-two samples. Nothing in the render path is instrumented: the audio task, the
-DSP inner loops, and the USB write path are untouched by this component, so
-turning the indicator on cannot perturb what it measures. Because the counters
-attribute ISR time to the interrupted task, the figure is the whole core's
-load (render task, timers, driver ISRs), not one task's slice.
+The displayed figure is **core 1's busy share from `core_load_sample()`**,
+which counts each core's idle-hook invocations against wall time between two
+samples and measures that idle rate against the highest one seen on the core
+(method, accuracy and obligations in `core_load.h`). Nothing in the render
+path is instrumented: the audio task, the DSP inner loops, and the USB write
+path are untouched by this component, so turning the indicator on cannot
+perturb what it measures. Because interrupts steal cycles from the idle loop,
+the figure is the whole core's load (render task, timers, driver ISRs), not
+one task's slice.
 
 Consequences worth knowing:
 
 - The value is a **mean over the sample window**. Spikes shorter than the
   window average out; per-block spike analysis is what the `render_stats`
   diagnostic is for.
-- It depends on the kernel's run-time-stats facility. Enabling the LED selects
-  `FREERTOS_GENERATE_RUN_TIME_STATS` (which in turn selects
-  `FREERTOS_USE_TRACE_FACILITY`), and that facility carries a small always-on
-  scheduler cost. The clock source must stay the default
-  `FREERTOS_RUN_TIME_STATS_USING_ESP_TIMER`, so counter time and wall time
-  share one 1 MHz base.
-- The first sample only captures a baseline and reports nothing; the LED holds
-  the green band until the second one lands.
+- It needs no FreeRTOS run-time-stats facility and takes no kernel critical
+  section: the hook body is one counter increment, and enabling the LED
+  selects no FreeRTOS option.
+- The figure is band-indicator grade and reads low until core 1 has had one
+  mostly-idle window since boot to calibrate against (`core_load.h`).
+- The first sample only captures a baseline (and registers the idle hooks)
+  and reports nothing; the LED holds the green band until the second one
+  lands.
+- This task is the only `core_load_sample()` caller. It republishes each
+  result through `core_load_last()`, which the DEV-menu CPU readout reads;
+  with the LED disabled no sampler runs and that readout shows `--`.
 
 ### Contract
 
@@ -96,7 +101,7 @@ Under **Component config -> Status LED**:
 
 | Config | Default | Meaning |
 | --- | --- | --- |
-| `AMYSYNTH_STATUS_LED` | `y` | Master gate. Selects `FREERTOS_GENERATE_RUN_TIME_STATS`. |
+| `AMYSYNTH_STATUS_LED` | `y` | Master gate. Selects nothing. |
 | `AMYSYNTH_STATUS_LED_GPIO` | `48` | LED data line. ESP32-S3-DevKitC-1 v1.0 boards route it to GPIO48, v1.1 boards to GPIO38. |
 | `AMYSYNTH_STATUS_LED_BRIGHTNESS` | `12` | Full-scale colors are scaled by `BRIGHTNESS/255`. Keep it low - the onboard LED is bright, and below ~8 the yellow/orange distinction is lost to 8-bit channel quantization. |
 | `AMYSYNTH_STATUS_LED_PERIOD_MS` | `1000` | Load sample interval (200-5000 ms), i.e. the window the displayed load averages over. |

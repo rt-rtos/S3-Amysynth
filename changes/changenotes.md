@@ -10,6 +10,8 @@ File changed: `components/amy/src/i2s.c`
 
 In the ESP multithread path (`amy_render_audio`), we now re-bind `amy_update_handle` to the task that is actually calling `amy_update` at runtime.
 
+Current state: this re-bind is no longer in the vendored `i2s.c`. The project runs with `platform.multicore = 0` and `platform.multithread = 0` (`main/main.c`), so the multithread path of `amy_render_audio` is not used, and upstream [#1135](https://github.com/shorepine/amy/pull/1135) registers `amy_update_handle` in `amy_platform_init()` whenever the audio output is not I2S (see `AMY-EDITS.md`).
+
 Why this was needed:
 - `amy_platform_init` originally captures `amy_update_handle` during `amy_start` (inside `app_main`).
 - In this project, `amy_update` is called from a separate FreeRTOS task (`amy_usb_render_task`).
@@ -22,7 +24,7 @@ This change is safe for I2S mode and should not require removal.
 
 - In hardware I2S mode, AMY typically owns the audio pipeline and this re-bind is effectively a no-op unless task ownership changes.
 - If you move back to AMY-managed I2S output, keep using normal AMY startup config and verify logs show stable audio task startup.
-- If you later run `amy_update` from a different task again, this patch remains necessary and correct.
+- If you later run `amy_update` with `platform.multithread = 1`, call `amy_start()` from the task that calls `amy_update` (the contract upstream #1135 introduced).
 
 ### Quick regression check
 
@@ -130,7 +132,7 @@ The crash happens inside `amy_platform_init` → `xTaskCreatePinnedToCore` in `s
 
 ## Root Cause
 
-In `src/amy.h`, the non-Arduino ESP-IDF path defines:
+In `src/amy.h`, the non-Arduino ESP-IDF path defined (current state: upstream now defines both as `ESP_TASK_PRIO_MAX - 1`, the fix proposed below, behind `#ifndef` guards a host can override; see `AMY-EDITS.md`):
 
 ```c
 // src/amy.h (non-Arduino path)
@@ -204,7 +206,7 @@ The ESP-IDF SDK itself has not changed — `ESP_TASK_PRIO_MAX = configMAX_PRIORI
 
 ## Additional Notes
 
-The Arduino path already hard-codes priority 20 as an apparent workaround:
+The Arduino path hard-coded priority 20 as an apparent workaround (upstream now writes it as `ESP_TASK_PRIO_MAX - 5`, which is 20 at the default 25 priorities):
 
 ```c
 #ifdef ARDUINO
@@ -239,6 +241,8 @@ I (11626) main: Main loop idle... seq_tick=0 tick_hook_calls=0 render_blocks=0 r
 No assertion, no panic — the firmware boots successfully but produces no audio and no sequencer motion. Play/pause and BPM changes appear to work (callbacks fire, logs emit) but nothing plays.
 
 ## Root Cause
+
+Current state: the AMY code quoted below has changed since. There is no sequencer timer (the sequencer advances once per block from `amy_execute_deltas()`), and the vendored `amy_platform_init()` registers `amy_update_handle` only when the audio output is not I2S (upstream #1135) and no longer kicks the fill task at init. The fix in this section (`multicore = multithread = 0` in `main/main.c`) is still the project's configuration.
 
 ### The call graph
 
@@ -344,12 +348,12 @@ With both flags cleared:
 - `amy_platform_init()` creates neither FABT nor the secondary render task.
 - `amy_render_audio()` takes the synchronous `else` branch: renders all oscillators in-task.
 - `amy_update()` returns a valid block every call. `total_blocks` increments. `amy_sysclock()` advances.
-- The sequencer hardware timer (500 µs) drives `sequencer_check_and_fill()` correctly.
+- `amy_update()` runs `sequencer_check_and_fill()` once per block (through `amy_update_tasks()` -> `amy_execute_deltas()`), so the sequencer advances with `total_blocks`.
 - `amy_usb_render_task` pushes each block to `usb_audio_write_stereo()` as designed.
 
 ## Performance Impact
 
-Without multicore AMY rendering, all oscillator rendering runs on whichever core `amy_usb_render_task` is pinned to (core 1). At 160 MHz and 48 kHz / 256-sample blocks, this leaves ~5.3 ms per block for synthesis. The project uses 4 sequencer tracks with a percussion synth — well within single-core budget. If the osc count is raised significantly in future, re-enabling `multicore=1` (but still keeping `multithread=0`) can split rendering across both cores without reintroducing the deadlock, as long as `amy_update_handle` is set to the render task's handle before calling `amy_start()`.
+Without multicore AMY rendering, all oscillator rendering runs on whichever core `amy_usb_render_task` is pinned to (core 1). At 240 MHz and 48 kHz / 256-sample blocks, this leaves ~5.3 ms per block for synthesis. At the time the project used 4 sequencer tracks with a percussion synth — well within single-core budget. If the osc count is raised significantly in future, re-enabling `multicore=1` (but still keeping `multithread=0`) can split rendering across both cores without reintroducing the deadlock: that path syncs the second core through `esp_render_done_sem` and does not use `amy_update_handle`. Its render task is pinned to core 0 (`AMY_RENDER_TASK_COREID`) at `AMY_RENDER_TASK_PRIORITY`, above the USB tasks there.
 
 ## Upstream Note
 
