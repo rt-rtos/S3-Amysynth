@@ -318,6 +318,8 @@ typedef struct {
     SAMPLE amp;
     const LUT *lut;
     uint8_t idx;  // the copy's place in the deal, which names its phase
+    // LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate.
+    float pos;  // the copy's place in its group, -0.5..0.5 centred, 0 alone; WAVETABLE fans the frame over it
 } unison_copy;
 
 static inline PHASOR *unison_phase(uint16_t osc, uint8_t i) {
@@ -427,6 +429,7 @@ static uint8_t unison_prepare(uint16_t osc, unison_copy *c, float freq, SAMPLE l
         c[0].amp = amp;
         c[0].lut = synth[osc]->lut;
         c[0].idx = 0;
+        c[0].pos = 0;  // LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate.
         return 1;
     }
     uint8_t n = synth[osc]->unison_count;
@@ -455,6 +458,7 @@ static uint8_t unison_prepare(uint16_t osc, unison_copy *c, float freq, SAMPLE l
             c[i].step = F2P(freq_of_logfreq(msynth[osc]->logfreq + d) / (float)AMY_SAMPLE_RATE);
             c[i].lut = lut;
             c[i].idx = i;
+            c[i].pos = (m > 1) ? (float)j / (float)(m - 1) - 0.5f : 0;  // LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate.
             w[i] = 1.0f - taper * fabsf(d - interval);
             sum += w[i] * w[i];
         }
@@ -1329,26 +1333,34 @@ SAMPLE render_wavetable(SAMPLE* buf, uint16_t osc) {
     float interp = MAX(0,
                        MIN(cycles_this_table - 1,
                            (cycles_this_table - 1) * msynth[osc]->duty));
-    // always need both this wavetable and the next one.
-    int cycle = MIN((int)floorf(interp),  // LOCAL EDIT: float, not double
-                    cycles_this_table - 2);
-    // fractional part, normally < 1.0, but == 1.0 for very end of table.
-    interp = interp - cycle;
+    // LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate. The per-copy
+    // frame below; floorf stays float (the earlier local edit).
+    // A cluster's copies fan over unison_frame_spread of the table around the
+    // osc's position, each at its place in its group (pos -0.5..0.5); the fan
+    // is clamped to the table, so at either end the outer copies pile up.
+    float frame_fan = synth[osc]->unison_frame_spread * (float)(cycles_this_table - 1);
     LUT wavetable_lut = {
-        wavetable_samples + cycle * WAVETABLE_SAMPLES_PER_CYCLE,
+        wavetable_samples,
         WAVETABLE_SAMPLES_PER_CYCLE,
         WAVETABLE_LOG2_SAMPLES_PER_CYCLE,
         0,  /* highest harmonic, for choosing tables in set. */
         1.0f,  /* scale factor, for denormalizing. */
     };
-    // don't update phase in the first call to render_lut, so second call uses the same phase
-    SAMPLE interp_b = F2S(interp);
-    SAMPLE interp_a = F2S(1.0f) - interp_b;
-    // Point to next cycle.
     LUT next_lut = wavetable_lut;
-    next_lut.table += WAVETABLE_SAMPLES_PER_CYCLE;
     // If we used last_duty, we could actually smoothly interpolate the waveshape crossfade too (except across table boundaries).
     for (uint8_t i = 0; i < n; ++i) {
+        float copy_interp = MAX(0, MIN(cycles_this_table - 1, interp + frame_fan * copies[i].pos));
+        // always need both this wavetable and the next one.
+        int cycle = MIN((int)floorf(copy_interp),
+                        cycles_this_table - 2);
+        // fractional part, normally < 1.0, but == 1.0 for very end of table.
+        copy_interp = copy_interp - cycle;
+        wavetable_lut.table = wavetable_samples + cycle * WAVETABLE_SAMPLES_PER_CYCLE;
+        // Point to next cycle.
+        next_lut.table = wavetable_lut.table + WAVETABLE_SAMPLES_PER_CYCLE;
+        // don't update phase in the first call to render_lut, so second call uses the same phase
+        SAMPLE interp_b = F2S(copy_interp);
+        SAMPLE interp_a = F2S(1.0f) - interp_b;
         PHASOR *phase = unison_phase(osc, copies[i].idx);
         render_lut(buf, *phase, copies[i].step, SMULR7(copies[i].last_amp, interp_a), SMULR7(copies[i].amp, interp_a), &wavetable_lut, &max_value);
         *phase = render_lut(buf, *phase, copies[i].step, SMULR7(copies[i].last_amp, interp_b), SMULR7(copies[i].amp, interp_b), &next_lut, &max_value);

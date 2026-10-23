@@ -46,6 +46,7 @@ mindmap
     c3{{"`**Render path**`"}}
       Oscillator arithmetic
       Unison cluster, merged upstream
+      Unison frame spread, upstream PR candidate
     c4{{"`**Karplus-Strong**`"}}
       Excitation shaping
     c5{{"`**Accessors and API**`"}}
@@ -180,6 +181,22 @@ for bus 0) and a drum row on every PCM preset or mode change. A `BUS` delta
 allocates its osc at play time, so a reset aimed at a never-allocated osc of
 a bus > 0 synth now allocates it. Not posted upstream; upstream
 `patches_event_has_voices()` (v1.2.200) still leaves the reset osc on bus 0.
+
+### `amy.h` + `amy.c` + `oscillators.c` + `parse.c` + `patches.c` + `api.c` + `midi_mappings.c` — unison frame spread (upstream PR candidate)
+
+A tenth `C` value, `unison_frame_spread` (0..1, default 0, delta
+`UNISON_FRAME_SPREAD` after `UNISON_RANDOM`): on a WAVETABLE osc the copies
+of a group fan over that fraction of the table around the osc's own position
+(`duty`), copy j of m at (j / (m - 1) - 0.5) of the fan, clamped to the
+table's ends. `unison_copy` gains `pos`, set in `unison_prepare()`;
+`render_wavetable()` picks each copy's cycle pair and crossfade from its own
+position instead of once per block, so a copy still costs its two table
+passes and the osc's own position still follows `duty` and its modulation.
+Other waves ignore the field. Parsed, printed (`_EPRINT_VALS_10`), unset,
+clamped, read back and MIDI-mappable like the other nine. Each hunk carries
+the marker `unison frame spread`; the branch for upstream is
+`feat/unison-frame-spread` on 1.2.204 with its `tests/test_unison` cases.
+The local `MOD_SYNTH_START..PHASE_WARP` ids move up by one again.
 
 ### `amy.h` + `amy.c` + `oscillators.c` + `parse.c` + `patches.c` + `api.c` + `midi_mappings.c` — per-osc unison cluster (upstream PR #1239, merged in v1.2.204)
 
@@ -804,6 +821,13 @@ component files). Besides the Kconfig flags in the entries above it:
 # AMY Local Edits
 
 Track local, project-specific changes made against the upstream AMY component here.
+
+## 2026-10-23 — Unison frame spread
+
+- **`src/amy.h`, `amy.c`, `oscillators.c`, `parse.c`, `patches.c`, `api.c`,
+  `midi_mappings.c`, `docs/synth.md`, `docs/api.md`**: `unison_frame_spread`,
+  the tenth `C` value, fans a WAVETABLE cluster's copies over the table. See
+  the active entry. **Upstream PR candidate** (`feat/unison-frame-spread`).
 
 ## 2026-10-20 — Unison cluster: upstream PR shape
 
