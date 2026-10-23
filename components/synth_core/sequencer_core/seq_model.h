@@ -398,8 +398,9 @@ typedef struct {
 } voice_unison_t;
 
 #define VOICE_UNISON_MAX_COPIES  8u
-/* Juno strings: a mono cluster on each main DCO osc, so the cap is per osc. */
-#define VOICE_UNISON_JUNO_MAX_COPIES 3u
+/* Juno strings: a mono cluster on each main DCO osc, so the cap is per osc;
+ * 6 gives every two- and three-note Stack a detuned pair per note. */
+#define VOICE_UNISON_JUNO_MAX_COPIES 6u
 #define VOICE_UNISON_MAX_DETUNE  99u
 #define VOICE_UNISON_MAX_SHIFT   200u
 #define VOICE_UNISON_MAX_STACK   ((uint8_t)(VOICE_UNISON_STACK_COUNT - 1u))

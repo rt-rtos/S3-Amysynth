@@ -81,7 +81,7 @@ m = count / G copies. A remainder is not rendered.
 `sequencer_core_unison_copies_for()` (`sequencer_core/seq_core_synth.c`,
 contract in `include/sequencer_core.h`) is the one clamp every owner calls
 before a build. It returns 1 under bypass or count 1. A Juno patch string
-(`sequencer_core_is_juno_patch()`) gets the count capped at 3
+(`sequencer_core_is_juno_patch()`) gets the count capped at 6
 (`VOICE_UNISON_JUNO_MAX_COPIES`) on every build, whatever its voices and
 stereo flag. Otherwise it returns 1 for any patch that is not a raw
 wave or wavetable (`sequencer_core_is_wave_patch()`), for KS, without
@@ -185,7 +185,7 @@ KS excepted. The engine renders the cluster on all of them but NOISE.
   stereo on with two or more copies per note builds the pair as two noise
   oscs panned apart. The drones exclude NOISE as a patch.
 - The Juno patch strings (ids 0..127) carry a mono cluster on their pulse
-  and saw oscs (voice-relative oscs 2 and 3), Count up to 3; Stereo and
+  and saw oscs (voice-relative oscs 2 and 3), Count up to 6; Stereo and
   Spread read n/a. The sub osc and the noise osc are left as the patch sets
   them, and no osc is added. The Juno patches whose names end in "(unison)"
   are factory names; their patch strings carry no `C` command.

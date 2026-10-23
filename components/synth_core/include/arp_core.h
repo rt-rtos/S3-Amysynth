@@ -243,7 +243,7 @@ uint16_t arp_get_portamento_ms(void);
 /* ── Unison (Layer menu ARP entry, Unison sub-page) ──
  * One voice_unison_t for the arp slot, row semantics (sequencer_core.h
  * "Melodic per-track unison"): raw-wave/wavetable patches (KS excluded), plus
- * the Juno patch strings as a mono cluster of up to 3, effective count (bypass ? 1 : count) clamped by
+ * the Juno patch strings as a mono cluster of up to 6, effective count (bypass ? 1 : count) clamped by
  * sequencer_core_unison_copies_for() at the arp's patch and voice count. get
  * serves voice_unison_defaults() until first set. set clamps count
  * 1..VOICE_UNISON_MAX_COPIES, detune 0..VOICE_UNISON_MAX_DETUNE, spread/blend
