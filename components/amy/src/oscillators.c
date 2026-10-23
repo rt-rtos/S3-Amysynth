@@ -319,7 +319,7 @@ typedef struct {
     const LUT *lut;
     uint8_t idx;  // the copy's place in the deal, which names its phase
     // LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate.
-    float pos;  // the copy's place in its group, -0.5..0.5 centred, 0 alone; WAVETABLE fans the frame over it
+    float pos;  // the copy's place in its group, -0.5..0.5; WAVETABLE fans the frame over it
 } unison_copy;
 
 static inline PHASOR *unison_phase(uint16_t osc, uint8_t i) {
@@ -453,12 +453,13 @@ static uint8_t unison_prepare(uint16_t osc, unison_copy *c, float freq, SAMPLE l
             lut = choose_from_lutset((float)AMY_SAMPLE_RATE / freq_of_logfreq(msynth[osc]->logfreq + top), lutset);
             if (g == 0) synth[osc]->lut = lut;
         }
+        float grid = (m > 1) ? 1.0f / (float)(m - 1) : 0;  // LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate.
         for (uint8_t j = 0; j < m; ++j, ++i) {
             float d = unison_clamp_offset(offset + (float)j * spacing + interval);
             c[i].step = F2P(freq_of_logfreq(msynth[osc]->logfreq + d) / (float)AMY_SAMPLE_RATE);
             c[i].lut = lut;
             c[i].idx = i;
-            c[i].pos = (m > 1) ? (float)j / (float)(m - 1) - 0.5f : 0;  // LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate.
+            c[i].pos = (m > 1) ? (float)j * grid - 0.5f : 0;  // LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate.
             w[i] = 1.0f - taper * fabsf(d - interval);
             sum += w[i] * w[i];
         }

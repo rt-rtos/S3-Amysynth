@@ -1910,8 +1910,7 @@ void play_delta(struct delta *d) {
     // LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate.
     DELTA_TO_SYNTH_F_CLAMPED(UNISON_FRAME_SPREAD, unison_frame_spread, 0.0f, 1.0f)
     DELTA_TO_SYNTH_I_CLAMPED(UNISON_RANDOM, unison_random, 0, 1)
-    // LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate. (range end)
-    if (d->param >= UNISON_COUNT && d->param <= UNISON_FRAME_SPREAD) unison_claim_kind(d->osc);
+    if (d->param >= UNISON_COUNT && d->param <= UNISON_RANDOM) unison_claim_kind(d->osc);
     // A mid-note change of count, groups or an interval respreads the copies
     // from copy 0, as at note-on, not from where they were left.
     if ((d->param == UNISON_COUNT || (d->param >= UNISON_GROUPS && d->param <= UNISON_INTERVAL3))
