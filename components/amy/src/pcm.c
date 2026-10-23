@@ -981,7 +981,19 @@ int16_t * pcm_load(uint16_t preset_number, uint32_t length, uint32_t samplerate,
     return memory_preset->sample_ram;
 }
 
+// LOCAL EDIT (S3-Amysynth): wavetable pitch ladder store (contract in amy.h).
+#define WAVETABLE_LADDER_CYCLE 256        // WAVETABLE_SAMPLES_PER_CYCLE, oscillators.c
+#define WAVETABLE_LADDER_MAX_LIMIT 63
+typedef struct {
+    uint16_t preset;
+    uint8_t used;
+    int16_t *rung[AMY_WAVETABLE_LADDER_RUNGS];
+} wavetable_ladder_t;
+static wavetable_ladder_t wavetable_ladders[AMY_WAVETABLE_LADDERS];
+static void wavetable_ladder_drop(wavetable_ladder_t *ladder);
+
 void pcm_unload_preset(uint16_t preset_number) {
+    pcm_wavetable_ladder_free(preset_number);   // LOCAL EDIT (S3-Amysynth): wavetable pitch ladder
     // run through the LL looking for the preset
     memorypcm_ll_t **preset_pointer = &memorypcm_ll_start;
     while(*preset_pointer != NULL) {
@@ -1046,4 +1058,107 @@ void pcm_unload_all_presets() {
         preset_pointer = next_pointer;
     }
     memorypcm_ll_start = NULL;
+    for (int i = 0; i < AMY_WAVETABLE_LADDERS; ++i)   // LOCAL EDIT (S3-Amysynth): wavetable pitch ladder
+        if (wavetable_ladders[i].used) wavetable_ladder_drop(&wavetable_ladders[i]);
+}
+
+// LOCAL EDIT (S3-Amysynth): wavetable pitch ladder, upstream PR candidate.
+// Contract in amy.h. One store entry per preset with a ladder; a rung is a
+// table of the preset's length, built frame by frame as the frame's Fourier
+// series cut at the rung's limit (the mean kept, so a rung differs from the
+// base only in the overtones it drops). A first build publishes the rung
+// pointer after the table is complete; a rebuild writes in place, the torn
+// block an osc might read being one frame of the old and the new.
+const uint8_t AMY_WAVETABLE_LADDER_LIMITS[AMY_WAVETABLE_LADDER_RUNGS] = { 63, 31, 15, 7 };
+
+static float wavetable_ladder_cos[WAVETABLE_LADDER_CYCLE];   // cos(2 pi n / 256), n 0..255
+
+static wavetable_ladder_t *wavetable_ladder_find(uint16_t preset_number) {
+    for (int i = 0; i < AMY_WAVETABLE_LADDERS; ++i)
+        if (wavetable_ladders[i].used && wavetable_ladders[i].preset == preset_number)
+            return &wavetable_ladders[i];
+    return NULL;
+}
+
+// One frame: coefficients of harmonics 0..limit, then the series back at 256
+// points. 2 * limit * 256 multiply-adds; the table is shared by analysis and
+// synthesis through the index wrap.
+static void wavetable_ladder_frame(const int16_t *in, int16_t *out, uint8_t limit) {
+    const int N = WAVETABLE_LADDER_CYCLE;
+    float a[WAVETABLE_LADDER_MAX_LIMIT + 1], b[WAVETABLE_LADDER_MAX_LIMIT + 1];
+    for (int k = 0; k <= limit; ++k) {
+        float ca = 0, sb = 0;
+        int idx = 0;
+        for (int n = 0; n < N; ++n) {
+            ca += (float)in[n] * wavetable_ladder_cos[idx];
+            sb += (float)in[n] * wavetable_ladder_cos[(idx + 3 * N / 4) & (N - 1)];  // sin = cos shifted a quarter turn back
+            idx = (idx + k) & (N - 1);
+        }
+        a[k] = ca; b[k] = sb;
+    }
+    for (int n = 0; n < N; ++n) {
+        float y = a[0] / (float)N;
+        int idx = 0;
+        for (int k = 1; k <= limit; ++k) {
+            idx = (idx + n) & (N - 1);
+            y += (2.0f / (float)N) * (a[k] * wavetable_ladder_cos[idx] + b[k] * wavetable_ladder_cos[(idx + 3 * N / 4) & (N - 1)]);
+        }
+        int v = (int)lroundf(y);
+        out[n] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+    }
+}
+
+int pcm_wavetable_ladder_build(uint16_t preset_number, uint8_t rung) {
+    if (rung >= AMY_WAVETABLE_LADDER_RUNGS) return 0;
+    uint32_t length = 0;
+    const int16_t *base = pcm_get_sample_ram_for_preset(preset_number, &length);
+    if (base == NULL || length < 2 * WAVETABLE_LADDER_CYCLE) return 0;
+    if (wavetable_ladder_cos[1] == 0) {
+        for (int n = 0; n < WAVETABLE_LADDER_CYCLE; ++n)
+            wavetable_ladder_cos[n] = cosf(2.0f * (float)M_PI * (float)n / (float)WAVETABLE_LADDER_CYCLE);
+    }
+    wavetable_ladder_t *ladder = wavetable_ladder_find(preset_number);
+    if (ladder == NULL) {
+        for (int i = 0; i < AMY_WAVETABLE_LADDERS && ladder == NULL; ++i)
+            if (!wavetable_ladders[i].used) ladder = &wavetable_ladders[i];
+        if (ladder == NULL) return 0;
+        memset(ladder, 0, sizeof(*ladder));
+        ladder->used = 1;
+        ladder->preset = preset_number;
+    }
+    uint32_t cycles = length / WAVETABLE_LADDER_CYCLE;
+    int16_t *table = ladder->rung[rung];
+    int fresh = (table == NULL);
+    if (fresh) {
+        table = (int16_t *)malloc_caps(cycles * WAVETABLE_LADDER_CYCLE * sizeof(int16_t), amy_global.config.ram_caps_sample);
+        if (table == NULL) {
+            if (ladder->rung[0] == NULL && ladder->rung[1] == NULL && ladder->rung[2] == NULL && ladder->rung[3] == NULL)
+                ladder->used = 0;
+            return 0;
+        }
+    }
+    for (uint32_t c = 0; c < cycles; ++c)
+        wavetable_ladder_frame(base + c * WAVETABLE_LADDER_CYCLE, table + c * WAVETABLE_LADDER_CYCLE,
+                               AMY_WAVETABLE_LADDER_LIMITS[rung]);
+    if (fresh) ladder->rung[rung] = table;   // complete before any osc can see it
+    return 1;
+}
+
+static void wavetable_ladder_drop(wavetable_ladder_t *ladder) {
+    for (int r = 0; r < AMY_WAVETABLE_LADDER_RUNGS; ++r) {
+        int16_t *t = ladder->rung[r];
+        ladder->rung[r] = NULL;
+        if (t) free(t);
+    }
+    ladder->used = 0;
+}
+
+void pcm_wavetable_ladder_free(uint16_t preset_number) {
+    wavetable_ladder_t *ladder = wavetable_ladder_find(preset_number);
+    if (ladder) wavetable_ladder_drop(ladder);
+}
+
+const int16_t *const *pcm_wavetable_ladder_rungs(uint16_t preset_number) {
+    wavetable_ladder_t *ladder = wavetable_ladder_find(preset_number);
+    return ladder ? (const int16_t *const *)ladder->rung : NULL;
 }

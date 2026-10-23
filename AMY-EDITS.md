@@ -182,6 +182,25 @@ allocates its osc at play time, so a reset aimed at a never-allocated osc of
 a bus > 0 synth now allocates it. Not posted upstream; upstream
 `patches_event_has_voices()` (v1.2.200) still leaves the reset osc on bus 0.
 
+### `amy.h` + `pcm.c` + `oscillators.c` — wavetable pitch ladder (upstream PR candidate)
+
+Band-limited copies of a wavetable preset, picked by pitch the way the saw
+path picks from its LUT set. `pcm.c` keeps a store of up to
+`AMY_WAVETABLE_LADDERS` (8) ladders keyed by preset number, each with
+`AMY_WAVETABLE_LADDER_RUNGS` (4) rungs at harmonic limits 63, 31, 15 and 7,
+built one rung per `pcm_wavetable_ladder_build()` call from the preset's
+current table (per frame: the Fourier series cut at the limit, mean kept,
+2 x limit x 256 multiply-adds; a first build publishes the pointer after the
+table is complete, a rebuild writes in place), freed by
+`pcm_wavetable_ladder_free()` and by the preset's unload. `render_wavetable`
+reads each copy from the finest rung whose limit x cycles-per-sample stays
+under 0.45 (0.9 of Nyquist, the saw path's margin), falling through missing
+rungs to the base. With no ladder built, or at any pitch where the base
+table passes, the output is unchanged. Neither build nor free may run on
+the render task; a free is the caller's to order after the oscs that played
+the preset are reset or rebuilt (the app's wavetable bank owns that). Each
+hunk carries the marker `wavetable pitch ladder`.
+
 ### `amy.h` + `amy.c` + `oscillators.c` + `parse.c` + `patches.c` + `api.c` + `midi_mappings.c` — unison frame spread (upstream PR candidate)
 
 A tenth `C` value, `unison_frame_spread` (0..1, default 0, delta
@@ -823,6 +842,12 @@ component files). Besides the Kconfig flags in the entries above it:
 # AMY Local Edits
 
 Track local, project-specific changes made against the upstream AMY component here.
+
+## 2026-10-23 — Wavetable pitch ladder
+
+- **`src/amy.h`, `pcm.c`, `oscillators.c`**: band-limited rungs per wavetable
+  preset, built on demand and picked per copy by pitch. See the active entry.
+  **Upstream PR candidate**, app-first (plan `wavetable-pitch-ladder`).
 
 ## 2026-10-23 — Unison frame spread
 

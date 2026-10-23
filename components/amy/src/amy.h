@@ -1739,6 +1739,22 @@ extern void pulse_mod_trigger(uint16_t osc);
 extern void pcm_mod_trigger(uint16_t osc);
 extern void custom_mod_trigger(uint16_t osc);
 extern int16_t * pcm_load(uint16_t preset_number, uint32_t length, uint32_t samplerate, uint8_t channels, float midinote, uint32_t loopstart, uint32_t loopend);
+// LOCAL EDIT (S3-Amysynth): wavetable pitch ladder, upstream PR candidate.
+// Band-limited copies of a wavetable preset, rung r holding harmonics up to
+// AMY_WAVETABLE_LADDER_LIMITS[r] (63, 31, 15, 7); render_wavetable reads each
+// copy from the finest rung that does not fold at the copy's pitch, the base
+// table where none is built. build (re)computes one rung in place from the
+// preset's current table, allocating it on first use; returns 0 when the
+// preset has no table, the ladder store is full or RAM runs out, leaving the
+// preset playable from its base. free releases a preset's rungs; the caller
+// frees only after every osc that played the preset has been reset or
+// rebuilt. Neither runs on the render task.
+#define AMY_WAVETABLE_LADDER_RUNGS 4
+#define AMY_WAVETABLE_LADDERS 8
+extern const uint8_t AMY_WAVETABLE_LADDER_LIMITS[AMY_WAVETABLE_LADDER_RUNGS];
+extern int pcm_wavetable_ladder_build(uint16_t preset_number, uint8_t rung);
+extern void pcm_wavetable_ladder_free(uint16_t preset_number);
+extern const int16_t *const *pcm_wavetable_ladder_rungs(uint16_t preset_number);
 extern const int16_t *pcm_get_sample_ram_for_preset(uint16_t preset_number, uint32_t *length);
 extern const int16_t *pcm_get_memory_preset(uint16_t preset_number, uint32_t *frames, uint8_t *channels, uint32_t *samplerate, float *midinote);
 extern int pcm_load_file();
