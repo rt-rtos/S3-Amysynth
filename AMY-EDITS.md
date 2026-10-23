@@ -45,7 +45,7 @@ mindmap
       Voice-list clamp
     c3{{"`**Render path**`"}}
       Oscillator arithmetic
-      Unison cluster, upstream PR
+      Unison cluster, merged upstream
     c4{{"`**Karplus-Strong**`"}}
       Excitation shaping
     c5{{"`**Accessors and API**`"}}
@@ -60,7 +60,7 @@ mindmap
       Periodic-entry horizon
       Periodic-entry start
       Synth-scoped note cut
-      Sequencer edit cost
+      Sequencer edit cost, merged upstream
       reset_osc keeps the bus
       Zero-level FM operator is off
     c7{{"`**Build and diagnostics**`"}}
@@ -105,6 +105,9 @@ mindmap
 | [#1204](https://github.com/shorepine/amy/pull/1204) (v1.2.191, 2026-10-06) | Karplus-Strong string, our own PR (oscillators.c, amy.h, amy.c): `ks_note_on()` zeroes `phase`, which `render_ks` reads as the ring index; `MAX_KS_BUFFER_LEN` derives from `AMY_SAMPLE_RATE`; the ring belongs to the osc (`synth[osc]->ks_ring`, allocated at its first KS note-on from `ram_caps_oscs`, freed with the osc); a first-order tuning allpass completes the loop period, its state in `synth[osc]->ks_tune_state`; pluck position from `duty` (`ks_pluck()`); gain ramp from `last_amp`; KS note-off takes the default release path. The vendored copy was an earlier shape of the same work (a ring pool with an owner table) and is retired with this base, see below. |
 | [#1217](https://github.com/shorepine/amy/pull/1217) (v1.2.193, 2026-10-13) | Shelving bus EQ: low shelf, Q 1 peak and high shelf in series replace the 800 Hz LPF + 2500 Hz BPF + 7000 Hz HPF sum, which had a 15-21 dB notch near 1 kHz at any non-zero setting (`parametric_eq_update()`, three `AMY_NOINLINE` kernels in filters.c; amy.c, amy.h). Our own PR. |
 | [#1223](https://github.com/shorepine/amy/pull/1223) (v1.2.199, 2026-10-14) | PCM retrigger crossfade: the old note fades out over `PCM_RETRIG_FADE_FRAMES` (64) frames under the new one, in `pcm_note_on()` / `render_pcm()` (pcm.c). Before it, a retrigger into a sounding PCM osc waited for the next zero crossing of the old tail (0..512 frames of latency, varying per hit); the crossfade has constant latency. Replaces the local fade-restart and its `AMY_PCM_RETRIG_ZERO_CROSS` gate. |
+| [#1237](https://github.com/shorepine/amy/pull/1237) (v1.2.202, 2026-10-22) | Sequencer clear and alloc cost follows what is scheduled: `sequencer_clear_tag()` walks the active list, `alloc_tagged_slot()` starts at `free_hint`, and the tick walk re-checks `slot_due()` under the lock before firing (sequencer.c). Our own PR; the vendored copy is the PR's two commits plus the local periodic-horizon term, see the active entry. |
+| [#1238](https://github.com/shorepine/amy/pull/1238) (v1.2.203, 2026-10-22) | Init leaks: the bus EQ arrays are allocated once instead of on every `bus_reset()` (filters.c), and `patches_deinit()` frees the patch tables (patches.c). Our own PR, not vendored; lands with the next sync. |
+| [#1239](https://github.com/shorepine/amy/pull/1239) (v1.2.204, 2026-10-22) | Per-osc unison cluster with groups (amy.h, amy.c, oscillators.c, parse.c, patches.c, api.c, midi_mappings.c). Our own PR, vendored ahead of merge as its three commits; the merge adds a fourth by dpwe that moves `unison_count` and `unison_groups` into the padding after `fit_search` in `amy_event` (amy.h only). The vendored layout stays until the next sync, when the active entry below retires. |
 
 ### Retired without an upstream equivalent
 
@@ -178,13 +181,16 @@ allocates its osc at play time, so a reset aimed at a never-allocated osc of
 a bus > 0 synth now allocates it. Not posted upstream; upstream
 `patches_event_has_voices()` (v1.2.200) still leaves the reset osc on bus 0.
 
-### `amy.h` + `amy.c` + `oscillators.c` + `parse.c` + `patches.c` + `api.c` + `midi_mappings.c` — per-osc unison cluster (upstream PR, `feat/unison-cluster`)
+### `amy.h` + `amy.c` + `oscillators.c` + `parse.c` + `patches.c` + `api.c` + `midi_mappings.c` — per-osc unison cluster (upstream PR #1239, merged in v1.2.204)
 
 Vendored ahead of merge: upstream PR shorepine/amy#1239, "unison: one osc
 renders a cluster of detuned copies of its LUT wave" (branch
 `feat/unison-cluster`, three commits on v1.2.200: the cluster, a docs commit
 for the stereo pair on interleaved grids, and the groups), merged into the
-vendor base unchanged. Posted upstream; not merged.
+vendor base unchanged. Merged upstream 2026-10-22 (v1.2.204) with a fourth
+commit by dpwe, `amy_event` field packing (amy.h only): `unison_count` and
+`unison_groups` move into the padding after `fit_search`. The vendored tree
+keeps the three-commit layout until the next sync retires this entry.
 
 - A LUT-wave osc (sine, saw, pulse, triangle, wavetable) renders `unison_count` copies at its pitch + `unison_offset` + `i * unison_spacing` octaves, tapered by `unison_blend` and power-normalized; wire letter `C<count>,<spacing>,<offset>,<blend>`.
 - Copies 1..n-1 keep their phases in the `WAVE_KIND_LUT` union member (`unison_phase[]`) and spread evenly over one cycle from copy 0 at note-on; copy 0 keeps the cubic kernel, the others render through the generic `render_lut`.
@@ -557,7 +563,7 @@ DEV-menu sequencer dump (`seq_core_dump.c`) calls it to flag tags holding more
 than one event, which names a re-send path that skipped the clear. Local
 diagnostic, not proposed upstream.
 
-### `src/sequencer.c` — clear and alloc cost follows what is scheduled (upstream PR candidate)
+### `src/sequencer.c` — clear and alloc cost follows what is scheduled (upstream PR #1237, merged in v1.2.202)
 
 Since #1156 (v1.2.166) an edit is "clear the tag, re-add its events", and
 both halves scanned the tagged pool: `sequencer_clear_tag()` tested every
@@ -590,7 +596,8 @@ Host test (upstream `tests/` style, built against this tree with ASan and
 UBSan): the same edit with the same 20 events scheduled costs 24x more in a
 16384-slot pool than in a 256-slot one before, 0.99x after; upstream's
 `test_sequencer_active`, `test_sequencer_bounds` and
-`test_sequencer_cumulate` pass on both. Not posted upstream.
+`test_sequencer_cumulate` pass on both. Merged upstream as #1237
+(v1.2.202); the PR hunks retire at the next sync, the horizon term stays.
 
 ### `pcm.c` + `amy.h` — `pcm_osc_frame()` read accessor (upstream PR candidate)
 
