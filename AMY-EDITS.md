@@ -185,21 +185,25 @@ a bus > 0 synth now allocates it. Not posted upstream; upstream
 ### `amy.h` + `pcm.c` + `oscillators.c` — wavetable pitch ladder (upstream PR candidate)
 
 Band-limited copies of a wavetable preset, picked by pitch the way the saw
-path picks from its LUT set. `pcm.c` keeps a store of up to
-`AMY_WAVETABLE_LADDERS` (8) ladders keyed by preset number, each with
-`AMY_WAVETABLE_LADDER_RUNGS` (4) rungs at harmonic limits 63, 31, 15 and 7,
-built one rung per `pcm_wavetable_ladder_build()` call from the preset's
-current table (per frame: the Fourier series cut at the limit, mean kept,
-2 x limit x 256 multiply-adds; a first build publishes the pointer after the
-table is complete, a rebuild writes in place), freed by
-`pcm_wavetable_ladder_free()` and by the preset's unload. `render_wavetable`
-reads each copy from the finest rung whose limit x cycles-per-sample stays
-under 0.45 (0.9 of Nyquist, the saw path's margin), falling through missing
-rungs to the base. With no ladder built, or at any pitch where the base
-table passes, the output is unchanged. Neither build nor free may run on
-the render task; a free is the caller's to order after the oscs that played
-the preset are reset or rebuilt (the app's wavetable bank owns that). Each
-hunk carries the marker `wavetable pitch ladder`.
+path picks from its LUT set. `pcm_wavetable_ladder_build(preset, rung)`
+computes one rung (harmonic limits 63, 31, 15, 7 by rung; per frame the
+Fourier series cut at the limit, mean kept, 2 x limit x 256 multiply-adds,
+overshoot clamped) from the preset's current table, allocating it on first
+use with `malloc_caps(ram_caps_sample)` and rebuilding in place after. The
+rungs live on `memorypcm_preset_t` (`wt_rung[]`, `wt_set[]`) and go with the
+preset; the ROM wavetables keep theirs in a static table in `pcm.c`. The set
+is base at 127 then one slot per rung, an unbuilt slot duplicating the
+nearest finer built entry, so `choose_from_lutset` walks a full set and a
+missing rung reads the next coarser built one, or the finest built. `render_wavetable`
+picks per block for the osc's sharpest copy and hands the set to
+`unison_prepare`, which picks per group; each copy reads
+`copies[i].lut->table`. `pcm_wavetable_ladder_free()` and the preset's unload
+drop the rungs. Build and free never run on the render task; the set is read
+unlocked, so a free waits until the oscs that played the preset are reset or
+rebuilt (the app's wavetable bank owns that order). The cosine table fills in
+`pcm_init`. Each hunk carries the marker `wavetable pitch ladder`; the branch
+for upstream is `feat/wavetable-ladder` on 1.2.204 with
+`tests/test_wavetable_ladder`.
 
 ### `amy.h` + `amy.c` + `oscillators.c` + `parse.c` + `patches.c` + `api.c` + `midi_mappings.c` — unison frame spread (upstream PR candidate)
 

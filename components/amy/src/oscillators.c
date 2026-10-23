@@ -1318,13 +1318,21 @@ SAMPLE render_wavetable(SAMPLE* buf, uint16_t osc) {
     float freq = freq_of_logfreq(msynth[osc]->logfreq);
     SAMPLE amp = F2S(msynth[osc]->amp);
     SAMPLE last_amp = F2S(msynth[osc]->last_amp);
-    unison_copy copies[AMY_UNISON_MAX];
-    uint8_t n = unison_prepare(osc, copies, freq, last_amp, amp, NULL);
     int16_t wavetable_preset = synth[osc]->preset;
     if (AMY_IS_UNSET(wavetable_preset))
         wavetable_preset = PCM_WAVETABLE_BASE;
     uint32_t sample_length;
     const int16_t *wavetable_samples = pcm_get_sample_ram_for_preset(wavetable_preset, &sample_length);
+    // LOCAL EDIT (S3-Amysynth): wavetable pitch ladder, upstream PR candidate.
+    // A preset with rungs built is a lutset: pick the table for the osc's own
+    // sharpest copy every block (pitch may move), and let unison_prepare pick
+    // per group from the same set, as the saw does.
+    const LUT *lutset = pcm_wavetable_lutset(wavetable_preset);
+    synth[osc]->lut = (lutset != NULL)
+        ? choose_from_lutset((float)AMY_SAMPLE_RATE / freq_of_logfreq(msynth[osc]->logfreq + unison_top_offset(osc)), lutset)
+        : NULL;
+    unison_copy copies[AMY_UNISON_MAX];
+    uint8_t n = unison_prepare(osc, copies, freq, last_amp, amp, lutset);
     if (wavetable_samples == NULL || sample_length < (2 * WAVETABLE_SAMPLES_PER_CYCLE)) {
         // We need at least two cycles to have something to crossfade.
         return 0;
@@ -1349,26 +1357,8 @@ SAMPLE render_wavetable(SAMPLE* buf, uint16_t osc) {
         1.0f,  /* scale factor, for denormalizing. */
     };
     LUT next_lut = wavetable_lut;
-    // LOCAL EDIT (S3-Amysynth): wavetable pitch ladder, upstream PR candidate.
-    // Each copy reads the finest rung whose limit stays under 0.9 of Nyquist
-    // at the copy's own pitch (the saw path's margin); a rung not built falls
-    // through to the coarser ones, then the base table.
-    const int16_t *const *rungs = pcm_wavetable_ladder_rungs(wavetable_preset);
     // If we used last_duty, we could actually smoothly interpolate the waveshape crossfade too (except across table boundaries).
     for (uint8_t i = 0; i < n; ++i) {
-        const int16_t *table = wavetable_samples;
-        if (rungs != NULL) {
-            float cps = P2F(copies[i].step);   // cycles per sample; limit * cps < 0.45 keeps the top harmonic under 0.9 Nyquist
-            if (127.0f * cps >= 0.45f) {
-                for (int r = 0; r < AMY_WAVETABLE_LADDER_RUNGS; ++r) {
-                    if ((float)AMY_WAVETABLE_LADDER_LIMITS[r] * cps < 0.45f || r == AMY_WAVETABLE_LADDER_RUNGS - 1) {
-                        for (; r < AMY_WAVETABLE_LADDER_RUNGS; ++r)
-                            if (rungs[r] != NULL) { table = rungs[r]; break; }
-                        break;
-                    }
-                }
-            }
-        }
         // The clamp is against rounding: it keeps the crossfade below in 0..1.
         float copy_interp = MAX(0, MIN(cycles_this_table - 1, interp + frame_fan * copies[i].pos));
         // always need both this wavetable and the next one.
@@ -1376,7 +1366,8 @@ SAMPLE render_wavetable(SAMPLE* buf, uint16_t osc) {
                         cycles_this_table - 2);
         // fractional part, normally < 1.0, but == 1.0 for very end of table.
         copy_interp = copy_interp - cycle;
-        wavetable_lut.table = table + cycle * WAVETABLE_SAMPLES_PER_CYCLE;
+        wavetable_lut.table = (copies[i].lut != NULL ? copies[i].lut->table : wavetable_samples)   // LOCAL EDIT (S3-Amysynth): wavetable pitch ladder, the copy's rung
+                              + cycle * WAVETABLE_SAMPLES_PER_CYCLE;
         // Point to next cycle.
         next_lut.table = wavetable_lut.table + WAVETABLE_SAMPLES_PER_CYCLE;
         // don't update phase in the first call to render_lut, so second call uses the same phase
