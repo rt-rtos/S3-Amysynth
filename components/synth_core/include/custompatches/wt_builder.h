@@ -23,6 +23,13 @@ extern "C" {
  * scratch, copies it into the live buffer outside amy_queue_lock, publishes
  * the previews and bumps the generation. A flag raised mid-build lets the
  * build finish and starts the next one. A full table takes five calls.
+ * Every publish (the init build included) marks the preset's four pitch-
+ * ladder rungs (amy.h, pcm_wavetable_ladder_build) stale; the next four idle
+ * calls rebuild one each, lowest first, before a pending build starts, the
+ * first time allocating them and in place after that. A publish while rungs
+ * are pending restarts the set from rung 0. A note played between a publish
+ * and the last rung reads the fresh base through a stale rung for at most
+ * four wakes.
  *
  * Torn block: the S3 caches are shared by both cores, the preset's sample
  * pointer is fixed after pcm_load() and the copy never touches the preset

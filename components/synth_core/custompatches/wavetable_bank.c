@@ -3,6 +3,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "amy.h"
 #include "sequencer_core.h"
 #include "sdkconfig.h"
@@ -107,11 +108,96 @@ const char *wavetable_bank_patch_name(uint16_t patch)
     return s_names[i];
 }
 
+/* One entry per preset number wavetable_bank_preset_for_patch() can return
+ * (vendored, bank, builder), so every user is counted; the engine's store
+ * (AMY_WAVETABLE_LADDERS) bounds how many of them hold rungs. An entry is
+ * free when it has no users and is not retiring. */
+#define WT_LADDER_USES ((SEQ_PATCH_WAVETABLE_MAX - SEQ_PATCH_WAVETABLE_BASE + 1) \
+                        + SEQ_PATCH_WAVETABLE_APP_SLOTS + 1)
+#define WT_LADDER_RETIRE_US 200000
+
+typedef struct {
+    uint16_t preset;
+    uint8_t  users;
+    bool     retiring;
+    int64_t  retired_at;   /* esp_timer_get_time() at the last release */
+} wt_ladder_use_t;
+
+static wt_ladder_use_t s_uses[WT_LADDER_USES];
+static bool s_uses_full_logged;
+
+static wt_ladder_use_t *ladder_use_find(uint16_t preset)
+{
+    for (int i = 0; i < WT_LADDER_USES; i++) {
+        wt_ladder_use_t *e = &s_uses[i];
+        if ((e->users > 0 || e->retiring) && e->preset == preset) return e;
+    }
+    return NULL;
+}
+
+void wavetable_bank_ladder_acquire(uint16_t preset)
+{
+    wt_ladder_use_t *e = ladder_use_find(preset);
+    if (e == NULL) {
+        for (int i = 0; i < WT_LADDER_USES && e == NULL; i++) {
+            if (s_uses[i].users == 0 && !s_uses[i].retiring) e = &s_uses[i];
+        }
+        if (e == NULL) {
+            if (!s_uses_full_logged) {
+                ESP_LOGW(TAG, "ladder table full, preset %u plays from its base",
+                         (unsigned)preset);
+                s_uses_full_logged = true;
+            }
+            return;
+        }
+        e->preset = preset;
+    }
+    if (e->users++ > 0) return;
+    if (e->retiring) {
+        e->retiring = false;   /* back before the free: the rungs stay */
+        return;
+    }
+    bool built = true;
+    for (uint8_t r = 0; r < AMY_WAVETABLE_LADDER_RUNGS; r++) {
+        if (pcm_wavetable_ladder_build(preset, r) == 0) built = false;
+    }
+    if (!built) {
+        ESP_LOGW(TAG, "preset %u: ladder incomplete, plays from its base",
+                 (unsigned)preset);
+    }
+}
+
+void wavetable_bank_ladder_release(uint16_t preset)
+{
+    wt_ladder_use_t *e = ladder_use_find(preset);
+    if (e == NULL || e->users == 0) return;
+    if (--e->users > 0) return;
+    if (preset == WT_BUILDER_PRESET) return;
+    e->retiring = true;
+    e->retired_at = esp_timer_get_time();
+}
+
+void wavetable_bank_service(void)
+{
+    int64_t now = 0;
+    for (int i = 0; i < WT_LADDER_USES; i++) {
+        wt_ladder_use_t *e = &s_uses[i];
+        if (!e->retiring) continue;
+        if (now == 0) now = esp_timer_get_time();
+        if (now - e->retired_at <= WT_LADDER_RETIRE_US) continue;
+        pcm_wavetable_ladder_free(e->preset);
+        e->retiring = false;
+    }
+}
+
 #else  /* !CONFIG_AMY_WAVETABLE */
 
 uint8_t wavetable_bank_count(void) { return 0; }
 void wavetable_bank_init(void) { ESP_LOGI(TAG, "AMY_WAVETABLE off, bank idle"); }
 uint16_t wavetable_bank_preset_for_patch(uint16_t patch) { (void)patch; return 0; }
 const char *wavetable_bank_patch_name(uint16_t patch) { (void)patch; return NULL; }
+void wavetable_bank_ladder_acquire(uint16_t preset) { (void)preset; }
+void wavetable_bank_ladder_release(uint16_t preset) { (void)preset; }
+void wavetable_bank_service(void) {}
 
 #endif

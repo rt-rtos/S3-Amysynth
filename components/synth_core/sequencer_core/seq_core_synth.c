@@ -267,6 +267,37 @@ static void sequencer_configure_drum_pcm_voice_params(uint8_t layer_idx,
     }
 }
 
+/* Pitch-ladder use per slot (wavetable_bank.h): the wavetable preset each
+ * slot plays, stored as preset + 1, 0 = none. A build acquires the new preset
+ * before its events and releases the old one after them; a slot moving to a
+ * non-wavetable kind or released leaves after its events. */
+static uint16_t s_wt_ladder_slot[SYNTH_SLOT_COUNT];
+
+#if CONFIG_AMY_WAVETABLE
+/* Record `preset` for the slot, acquiring it when it differs from the record.
+ * Returns the old record (preset + 1, 0 = none) for the caller to release
+ * after the build's events when it differs from the new one. */
+static uint16_t seq_wt_ladder_enter(uint8_t synth_id, uint16_t preset)
+{
+    if (synth_id >= SYNTH_SLOT_COUNT) return 0u;
+    uint16_t old = s_wt_ladder_slot[synth_id];
+    uint16_t rec = (uint16_t)(preset + 1u);
+    if (rec != old) wavetable_bank_ladder_acquire(preset);
+    s_wt_ladder_slot[synth_id] = rec;
+    return old;
+}
+#endif
+
+/* Release the slot's recorded preset, if any, and clear the record. */
+static void seq_wt_ladder_leave(uint8_t synth_id)
+{
+    if (synth_id >= SYNTH_SLOT_COUNT) return;
+    uint16_t old = s_wt_ladder_slot[synth_id];
+    if (old == 0u) return;
+    s_wt_ladder_slot[synth_id] = 0u;
+    wavetable_bank_ladder_release((uint16_t)(old - 1u));
+}
+
 void sequencer_kill_synth_voices(uint8_t synth_id)
 {
     amy_event *e = amy_helpers_event_begin();
@@ -281,6 +312,7 @@ void sequencer_release_synth(uint8_t synth_id)
     e->synth      = synth_id;
     e->num_voices = 0;
     amy_helpers_event_send(e);
+    seq_wt_ladder_leave(synth_id);
 }
 
 /* ── Chord-aware per-track voice budget ───────────────────────────────────
@@ -651,7 +683,17 @@ static void sequencer_configure_melodic_wave_track(uint8_t synth_id,
 #endif
         .unison               = uni,
     };
+#if CONFIG_AMY_WAVETABLE
+    uint16_t old_ladder = is_wavetable ? seq_wt_ladder_enter(synth_id, wt_preset) : 0u;
     voice_build_wave(&cfg);
+    if (!is_wavetable) {
+        seq_wt_ladder_leave(synth_id);
+    } else if (old_ladder != 0u && old_ladder != (uint16_t)(wt_preset + 1u)) {
+        wavetable_bank_ladder_release((uint16_t)(old_ladder - 1u));
+    }
+#else
+    voice_build_wave(&cfg);
+#endif
 }
 
 /* Push each AUTHORED row's stored envelope to its own per-row synth.
@@ -805,6 +847,7 @@ static bool sequencer_apply_patch_kind(uint8_t synth_id, uint16_t patch,
     }
     if (patch >= SEQ_PATCH_BASS_BASE && patch <= SEQ_PATCH_BASS_MAX) {
         bass_preset_configure_track(synth_id, patch, num_voices);
+        seq_wt_ladder_leave(synth_id);
         return false;
     }
 #if CONFIG_SYNTH_CUSTOM_FM
@@ -814,6 +857,7 @@ static bool sequencer_apply_patch_kind(uint8_t synth_id, uint16_t patch,
         } else {
             fm_preset_configure_track(synth_id, patch, num_voices);
         }
+        seq_wt_ladder_leave(synth_id);
         return false;
     }
 #endif
@@ -824,6 +868,7 @@ static bool sequencer_apply_patch_kind(uint8_t synth_id, uint16_t patch,
         } else {
             additive_preset_configure_track(synth_id, patch, num_voices);
         }
+        seq_wt_ladder_leave(synth_id);
         return false;
     }
 #endif
@@ -831,6 +876,7 @@ static bool sequencer_apply_patch_kind(uint8_t synth_id, uint16_t patch,
                    seq_clamp_patch_voices(patch, num_voices), synth_flags);
     if (uni && sequencer_core_is_juno_patch(patch))
         voice_push_unison_live(synth_id, patch, uni, 1.0f);
+    seq_wt_ladder_leave(synth_id);
     return true;
 }
 

@@ -53,6 +53,34 @@ uint16_t wavetable_bank_preset_for_patch(uint16_t patch);
  * forever. */
 const char *wavetable_bank_patch_name(uint16_t patch);
 
+/* ── Pitch ladders (amy.h, pcm_wavetable_ladder_*) ──────────────────────────
+ * A wavetable preset carries its band-limited rungs only while a synth uses
+ * it. Every owner that builds a synth on a wavetable preset (vendored, bank
+ * or custom) acquires that preset before the build's events are sent, and
+ * releases the one it played after the build that moved it off has sent
+ * its events. Counts are per preset number.
+ *
+ * acquire: the first user (count 0 -> 1) builds the four rungs on the
+ * calling task, about 50 ms of blocking per new preset on the S3. A preset
+ * still retiring (below) keeps its rungs and builds nothing. A rung that
+ * fails to build (store full, no RAM, no table) is logged once per acquire;
+ * the preset stays playable from its base table.
+ *
+ * release: the last user leaving (1 -> 0) puts the preset on a retire list;
+ * wavetable_bank_service() frees its rungs once it has been retired for
+ * 200 ms, past the application of the rebuild events that stopped the oscs
+ * reading them. The builder's preset (WT_BUILDER_PRESET) never retires: its
+ * rungs live with its table and are rebuilt in place (wt_builder.h).
+ * Releasing a preset with no users does nothing.
+ *
+ * Execution context: acquire and release run on the tasks that apply
+ * patches (UI, button and seq_ui tasks), the service on the seq_ui task
+ * every wake; never the render task or an ISR. All four are no-ops when
+ * AMY_WAVETABLE is off. */
+void wavetable_bank_ladder_acquire(uint16_t preset);
+void wavetable_bank_ladder_release(uint16_t preset);
+void wavetable_bank_service(void);
+
 #ifdef __cplusplus
 }
 #endif

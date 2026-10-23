@@ -11,6 +11,7 @@
 #include "custompatches/clip_bounce.h"
 #include "custompatches/clip_player.h"
 #include "custompatches/drum_cache.h"
+#include "custompatches/wavetable_bank.h"
 #if CONFIG_SYNTH_CUSTOM_WT
 #include "custompatches/wt_builder.h"
 #endif
@@ -310,6 +311,8 @@ void synth_ui_slice(uint8_t phase)
      * phase, so a full table spreads over five wakes. */
     wt_builder_service();
 #endif
+    /* Frees the pitch ladders of wavetable presets no synth uses any more. */
+    wavetable_bank_service();
     /* Stop fade and cut ramp step on every wake, not the 50 ms frame. */
     transport_stop_service();
     if (phase == 0) {

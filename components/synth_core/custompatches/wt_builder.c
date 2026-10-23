@@ -27,6 +27,9 @@ static int16_t     *s_live;        /* the preset's sample RAM */
 static bool         s_ready;
 static uint32_t     s_generation;
 static wt_preview_t s_preview;
+static uint8_t      s_rungs_pending;   /* bit r: ladder rung r is stale */
+
+#define WT_RUNGS_ALL ((uint8_t)((1u << AMY_WAVETABLE_LADDER_RUNGS) - 1u))
 
 static void mark_dirty(void)
 {
@@ -65,6 +68,7 @@ bool wt_builder_init(void)
     wt_synth_finish(s_scratch, (int16_t *)s_scratch, &s_preview);
     memcpy(s_live, s_scratch, WT_TABLE_SAMPLES * sizeof(int16_t));
     s_generation = 1;
+    s_rungs_pending = WT_RUNGS_ALL;
     s_ready = true;
     ESP_LOGI(TAG, "custom wavetable on preset %u, patch %u",
              (unsigned)WT_BUILDER_PRESET, (unsigned)SEQ_PATCH_WAVETABLE_CUSTOM);
@@ -135,6 +139,13 @@ void wt_builder_service(void)
 {
     if (!s_ready) return;
 
+    if (s_next_frame == 0 && s_rungs_pending != 0) {
+        uint8_t r = (uint8_t)__builtin_ctz(s_rungs_pending);
+        s_rungs_pending &= (uint8_t)~(1u << r);
+        (void)pcm_wavetable_ladder_build((uint16_t)WT_BUILDER_PRESET, r);
+        return;
+    }
+
     if (s_next_frame == 0) {
         if (!__atomic_exchange_n(&s_dirty, 0, __ATOMIC_ACQ_REL)) return;
         s_build = s_params;
@@ -160,6 +171,7 @@ void wt_builder_service(void)
     memcpy(s_live, s_scratch, WT_TABLE_SAMPLES * sizeof(int16_t));
     s_generation++;
     s_next_frame = 0;
+    s_rungs_pending = WT_RUNGS_ALL;
 #if CONFIG_SYNTH_CUSTOM_WT_TIMING
     ESP_LOGI(TAG, "finish + copy: %lld us", (long long)(esp_timer_get_time() - t0));
 #endif
