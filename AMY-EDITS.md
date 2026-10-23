@@ -187,8 +187,10 @@ a bus > 0 synth now allocates it. Not posted upstream; upstream
 A tenth `C` value, `unison_frame_spread` (0..1, default 0, delta
 `UNISON_FRAME_SPREAD` after `UNISON_RANDOM`): on a WAVETABLE osc the copies
 of a group fan over that fraction of the table around the osc's own position
-(`duty`), copy j of m at (j / (m - 1) - 0.5) of the fan, clamped to the
-table's ends. `unison_copy` gains `pos`, set in `unison_prepare()`;
+(`duty`), copy j of m at (j / (m - 1) - 0.5) of the fan; a fan that would
+reach past either end shrinks to the room on that side, so the copies stay
+evenly spaced and only the outermost can sit on an end frame. `unison_copy`
+gains `pos`, set in `unison_prepare()`;
 `render_wavetable()` picks each copy's cycle pair and crossfade from its own
 position instead of once per block, so a copy still costs its two table
 passes and the osc's own position still follows `duty` and its modulation.
@@ -828,6 +830,10 @@ Track local, project-specific changes made against the upstream AMY component he
   `midi_mappings.c`, `docs/synth.md`, `docs/api.md`**: `unison_frame_spread`,
   the tenth `C` value, fans a WAVETABLE cluster's copies over the table. See
   the active entry. **Upstream PR candidate** (`feat/unison-frame-spread`).
+  Later the same day: the fan shrinks at the table's ends instead of
+  clamping each copy, which had piled the outer copies onto the end frame
+  (the aliased one on most vendored tables) whenever a scan carried the fan
+  past it.
 
 ## 2026-10-20 — Unison cluster: upstream PR shape
 

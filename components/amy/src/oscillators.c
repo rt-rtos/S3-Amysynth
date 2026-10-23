@@ -1337,9 +1337,10 @@ SAMPLE render_wavetable(SAMPLE* buf, uint16_t osc) {
     // LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate. The per-copy
     // frame below; floorf stays float (the earlier local edit).
     // A cluster's copies fan over unison_frame_spread of the table around the
-    // osc's position, each at its place in its group (pos -0.5..0.5); the fan
-    // is clamped to the table, so at either end the outer copies pile up.
-    float frame_fan = synth[osc]->unison_frame_spread * (float)(cycles_this_table - 1);
+    // osc's position (pos -0.5..0.5 in the group); near an end the fan shrinks
+    // to the room on that side, so the copies never pile up on the end frame.
+    float frame_fan = MIN(synth[osc]->unison_frame_spread * (float)(cycles_this_table - 1),
+                          2.0f * MIN(interp, (float)(cycles_this_table - 1) - interp));
     LUT wavetable_lut = {
         wavetable_samples,
         WAVETABLE_SAMPLES_PER_CYCLE,
@@ -1350,6 +1351,7 @@ SAMPLE render_wavetable(SAMPLE* buf, uint16_t osc) {
     LUT next_lut = wavetable_lut;
     // If we used last_duty, we could actually smoothly interpolate the waveshape crossfade too (except across table boundaries).
     for (uint8_t i = 0; i < n; ++i) {
+        // The clamp is against rounding: it keeps the crossfade below in 0..1.
         float copy_interp = MAX(0, MIN(cycles_this_table - 1, interp + frame_fan * copies[i].pos));
         // always need both this wavetable and the next one.
         int cycle = MIN((int)floorf(copy_interp),
