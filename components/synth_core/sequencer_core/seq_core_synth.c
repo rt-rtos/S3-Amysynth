@@ -358,12 +358,16 @@ _Static_assert(SEQ_TRACKS <= 8, "unison row masks are uint8_t");
  * (stereo on), plus VOICE_LFO_PAIR_OSCS (voice_unison_oscs_per_voice),
  * whatever the count; the count is capped by AMY_UNISON_MAX per cluster osc.
  * THE single clamp - the build, the live push and the LFO layout all derive
- * from it, so the built pool and the osc masks cannot disagree. */
+ * from it, so the built pool and the osc masks cannot disagree. A Juno patch
+ * string carries a mono cluster on its own main DCO oscs on every build, so
+ * its count is only capped at VOICE_UNISON_JUNO_MAX_COPIES. */
 static uint8_t unison_copies_for(uint16_t patch, uint8_t count, uint8_t voices,
                                  bool stereo)
 {
-#if CONFIG_SEQ_MELODIC_AMY_NATIVE_LFO
     if (count <= 1u) return 1u;
+    if (sequencer_core_is_juno_patch(patch))
+        return (count > VOICE_UNISON_JUNO_MAX_COPIES) ? VOICE_UNISON_JUNO_MAX_COPIES : count;
+#if CONFIG_SEQ_MELODIC_AMY_NATIVE_LFO
     if (!sequencer_core_is_wave_patch(patch)) return 1u;
     if (patch == SEQ_PATCH_KS) return 1u;
     if (count > VOICE_UNISON_MAX_COPIES) count = VOICE_UNISON_MAX_COPIES;
@@ -546,7 +550,7 @@ static void seq_unison_apply(uint8_t layer_idx, bool shape, uint8_t push_mask)
         if (!(push_mask & (1u << t))) continue;
         voice_unison_t eff = sequencer_core_get_track_unison(layer_idx, t);
         eff.count = seq_track_unison_copies(layer_idx, t);
-        voice_push_unison_live(layer->synth_id[t], &eff, 1.0f);
+        voice_push_unison_live(layer->synth_id[t], layer->track_patch[t], &eff, 1.0f);
     }
 }
 
@@ -823,6 +827,8 @@ static bool sequencer_apply_patch_kind(uint8_t synth_id, uint16_t patch,
 #endif
     amy_send_patch(synth_id, patch,
                    seq_clamp_patch_voices(patch, num_voices), synth_flags);
+    if (uni && sequencer_core_is_juno_patch(patch))
+        voice_push_unison_live(synth_id, patch, uni, 1.0f);
     return true;
 }
 

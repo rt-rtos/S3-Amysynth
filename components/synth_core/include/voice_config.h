@@ -248,9 +248,13 @@ void voice_build_wave(const voice_wave_cfg_t *cfg);
  * fm_voice_push_live). A bypass, count or stereo change needs a rebuild
  * instead (the pool shape moves). base_amp = the build's osc0_amp_const.
  * No-op under bypass or when count <= 1. Known interaction: an LFO PAN target writes pan CONST 0.5 on
- * the coupled oscs and flattens the spread until the next push. Core-0 /
- * UI-task only. */
-void voice_push_unison_live(uint8_t synth, const voice_unison_t *u,
+ * the coupled oscs and flattens the spread until the next push. For a Juno
+ * patch (sequencer_core_is_juno_patch) the push writes ONLY the unison fields
+ * (count, spacing, offset, blend, groups, intervals, random) to
+ * voice-relative oscs 2 and 3, mono (the spec's stereo flag is ignored), so
+ * the patch's own amp, pan and phase stay; every other patch takes the path
+ * above. Core-0 / UI-task only. */
+void voice_push_unison_live(uint8_t synth, uint16_t patch, const voice_unison_t *u,
                             float base_amp);
 
 /* ── Per-voice distortion (AMY DIST_*) ───────────────────────────────────

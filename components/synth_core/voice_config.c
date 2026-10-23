@@ -249,6 +249,28 @@ static float unison_engine_pan(const voice_unison_t *u, uint8_t group, uint8_t n
     return group ? (0.5f + 0.5f * spread * r_r) : (0.5f - 0.5f * spread * r_l);
 }
 
+/* The unison fields of one osc carrying all n copies (stereo off): the
+ * groups with their intervals and the centred grid, blend passed through. */
+static void unison_mono_fields(amy_event *e, uint8_t n, const voice_unison_t *u)
+{
+    const unison_stack_def_t *st = unison_stack(u);
+    uint8_t G     = unison_groups_of(u, n);
+    uint8_t m     = unison_group_size(u, n);
+    float blend = (float)u->blend_pct / 100.0f;
+    float d     = (float)u->detune_cents / 1200.0f;
+    float s     = ((float)u->shift - 100.0f) / 100.0f;
+    float grid  = (m > 1u) ? 1.0f / (float)(m - 1u) : 0.0f;
+    e->unison_groups    = G;
+    e->unison_interval1 = (G >= 2u) ? st->interval[0] : 0.0f;
+    e->unison_interval2 = (G >= 3u) ? st->interval[1] : 0.0f;
+    e->unison_interval3 = (G >= 4u) ? st->interval[2] : 0.0f;
+    e->unison_random    = u->phase_random ? 1u : 0u;
+    e->unison_count     = (uint8_t)(G * m);
+    e->unison_spacing   = 2.0f * d * grid;
+    e->unison_offset    = d * (s + unison_pos(0u, m));
+    e->unison_blend     = blend;
+}
+
 /* The unison fields of cluster osc `group` for n >= 2 copies. The engine
  * tapers each copy by its distance from its group's note, reaching its blend
  * at the copy farthest from it, so a shifted group's far side plays quieter.
@@ -292,10 +314,7 @@ static void unison_engine_coefs(amy_event *e, uint8_t group, uint8_t n,
             e->amp_coefs[COEF_CONST] = 0.0f;
             return;
         }
-        e->unison_count   = (uint8_t)(G * m);
-        e->unison_spacing = 2.0f * d * grid;
-        e->unison_offset  = d * (s + unison_pos(0u, m));
-        e->unison_blend   = blend;
+        unison_mono_fields(e, n, u);
         e->pan_coefs[COEF_CONST] = 0.5f;
         e->amp_coefs[COEF_CONST] = base_amp;
         /* Restart the cluster from phase 0 on each note-on, as the pair
@@ -385,11 +404,30 @@ void voice_build_wave(const voice_wave_cfg_t *cfg)
     }
 }
 
-void voice_push_unison_live(uint8_t synth, const voice_unison_t *u,
+/* Juno voice layout: lfo_targets.h. The sub osc (4) is left out: it already
+ * sits an octave down, so a Sub stack on it would land two octaves under the
+ * note. */
+#define JUNO_DCO_PULSE_OSC 2
+#define JUNO_DCO_SAW_OSC   3
+
+void voice_push_unison_live(uint8_t synth, uint16_t patch, const voice_unison_t *u,
                             float base_amp)
 {
     if (!u || u->bypass || u->count <= 1u || u->count > VOICE_UNISON_MAX_COPIES) return;
     uint8_t n      = u->count;
+    if (sequencer_core_is_juno_patch(patch)) {
+        voice_unison_t mono = *u;
+        mono.stereo = 0u;
+        static const uint8_t dco[] = { JUNO_DCO_PULSE_OSC, JUNO_DCO_SAW_OSC };
+        for (uint8_t i = 0; i < sizeof(dco); i++) {
+            amy_event *e = amy_helpers_event_begin();
+            e->synth = synth;
+            e->osc   = dco[i];
+            unison_mono_fields(e, n, &mono);
+            amy_helpers_event_send(e);
+        }
+        return;
+    }
     bool    stereo = u->stereo;
     uint8_t oscs   = (uint8_t)(voice_unison_oscs_per_voice(n, stereo) - VOICE_LFO_PAIR_OSCS);
     for (uint8_t g = 0; g < oscs; g++) {

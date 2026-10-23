@@ -1147,7 +1147,7 @@ void drone_set_unison(const voice_unison_t *u)
     } else if (now > 1u) {
         voice_unison_t eff = drone_unison_eff();
         float level = (s_d.gate_level < DRONE_AMP_MUTE) ? DRONE_AMP_MUTE : s_d.gate_level;
-        voice_push_unison_live(DRONE_SYNTH_MAIN, &eff, level);
+        voice_push_unison_live(DRONE_SYNTH_MAIN, s_d.patch, &eff, level);
     }
 }
 

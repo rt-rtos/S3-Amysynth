@@ -89,6 +89,7 @@ const menu_item_view_t *layer_uni_menu_build_items(void)
     bool has = vt_has_unison(kind);
     voice_unison_t u;
     vt_get_unison(kind, &u);
+    bool mono_only = vt_unison_mono_only(kind);
     for (uint8_t i = 0; i < LU_ROWS; i++) {
         menu_item_view_t *it = &s_lu_items[i];
         snprintf(it->label, MENU_LABEL_LEN, "%s", labels[i]);
@@ -116,13 +117,16 @@ const menu_item_view_t *layer_uni_menu_build_items(void)
             snprintf(it->value, MENU_VALUE_LEN, "%+d%%", (int)u.shift - 100);
             break;
         case LU_SPREAD:
-            if (!u.stereo)
+            if (!u.stereo || mono_only)
                 snprintf(it->value, MENU_VALUE_LEN, "n/a");
             else
                 snprintf(it->value, MENU_VALUE_LEN, "%u%%", (unsigned)u.spread_pct);
             break;
         case LU_STEREO:
-            snprintf(it->value, MENU_VALUE_LEN, "%s", u.stereo ? "On" : "Off");
+            if (mono_only)
+                snprintf(it->value, MENU_VALUE_LEN, "n/a");
+            else
+                snprintf(it->value, MENU_VALUE_LEN, "%s", u.stereo ? "On" : "Off");
             break;
         case LU_PHASE:
             snprintf(it->value, MENU_VALUE_LEN, "%s", u.phase_random ? "Random" : "Fixed");
@@ -147,10 +151,13 @@ bool layer_uni_menu_handle_click(uint8_t idx)
     if (!vt_has_unison(kind) || idx >= LU_BACK) return false;
     if (idx == LU_COUNT && vt_unison_max(kind) == 0u)
         return false;
+    bool mono_only = vt_unison_mono_only(kind);
+    if (idx == LU_STEREO && mono_only)
+        return false;
     if (idx == LU_SPREAD) {
         voice_unison_t u;
         vt_get_unison(kind, &u);
-        if (!u.stereo) return false;
+        if (!u.stereo || mono_only) return false;
     }
     return !seq_state.menu_editing;
 }
@@ -161,6 +168,7 @@ void layer_uni_menu_edit_value(uint8_t idx, int delta)
     if (!vt_has_unison(kind) || delta == 0) return;
     voice_unison_t u;
     vt_get_unison(kind, &u);
+    bool mono_only = vt_unison_mono_only(kind);
     switch (idx) {
     case LU_ENABLE:
         u.bypass = u.bypass ? 0u : 1u;
@@ -201,13 +209,14 @@ void layer_uni_menu_edit_value(uint8_t idx, int delta)
                                          0, (int)VOICE_UNISON_MAX_SHIFT);
         break;
     case LU_SPREAD:
-        if (!u.stereo) return;
+        if (!u.stereo || mono_only) return;
         u.spread_pct = (uint8_t)SEQ_CLAMP_INT((int)u.spread_pct + delta, 0, 100);
         break;
     case LU_BLEND:
         u.blend_pct = (uint8_t)SEQ_CLAMP_INT((int)u.blend_pct + delta, 0, 100);
         break;
     case LU_STEREO:
+        if (mono_only) return;
         u.stereo = u.stereo ? 0u : 1u;
         break;
     case LU_PHASE:

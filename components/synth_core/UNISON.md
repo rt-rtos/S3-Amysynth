@@ -80,7 +80,10 @@ m = count / G copies. A remainder is not rendered.
 
 `sequencer_core_unison_copies_for()` (`sequencer_core/seq_core_synth.c`,
 contract in `include/sequencer_core.h`) is the one clamp every owner calls
-before a build. It returns 1 under bypass, for any patch that is not a raw
+before a build. It returns 1 under bypass or count 1. A Juno patch string
+(`sequencer_core_is_juno_patch()`) gets the count capped at 3
+(`VOICE_UNISON_JUNO_MAX_COPIES`) on every build, whatever its voices and
+stereo flag. Otherwise it returns 1 for any patch that is not a raw
 wave or wavetable (`sequencer_core_is_wave_patch()`), for KS, without
 `CONFIG_SEQ_MELODIC_AMY_NATIVE_LFO`, and when the per-voice osc budget
 (`SEQ_TRACK_OSC_BUDGET` / voices) has no room for the cluster oscs;
@@ -120,6 +123,15 @@ copies goes out live through `voice_push_unison_live()`, which re-sends these
 fields to the cluster oscs. A change of the effective count, or of Stereo
 while the voice carries copies, moves the pool shape and rebuilds the slot;
 sounding notes stop, as on a patch change.
+
+A Juno patch string adds no osc: `sequencer_apply_patch_kind()`
+(`seq_core_synth.c`) loads the string and then calls
+`voice_push_unison_live()` with the effective spec, and the same call
+carries the live changes. For a Juno patch the push writes only the unison
+fields of the centred cluster above (`unison_count`, spacing, offset, blend,
+groups, intervals, random) to voice-relative oscs 2 and 3, the pulse and saw
+DCOs; the spec's `stereo` flag is ignored, and no pan, amp or
+`trigger_phase` is written, so the patch's own levels, pan and phase stay.
 
 ```mermaid
 flowchart TD
@@ -172,11 +184,14 @@ KS excepted. The engine renders the cluster on all of them but NOISE.
   engine ignores the cluster on NOISE: stereo off plays one noise osc, and
   stereo on with two or more copies per note builds the pair as two noise
   oscs panned apart. The drones exclude NOISE as a patch.
-- Juno and DX7 patch strings, the piano, the FM voices (ALGO), the additive
-  voices (partials) and the bass presets get an effective count of 1; Count
-  reads n/a and the voice plays as without unison. The Juno patches whose
-  names end in "(unison)" are factory names; their patch strings carry no
-  `C` command.
+- The Juno patch strings (ids 0..127) carry a mono cluster on their pulse
+  and saw oscs (voice-relative oscs 2 and 3), Count up to 3; Stereo and
+  Spread read n/a. The sub osc and the noise osc are left as the patch sets
+  them, and no osc is added. The Juno patches whose names end in "(unison)"
+  are factory names; their patch strings carry no `C` command.
+- DX7 patch strings, the piano, the FM voices (ALGO), the additive voices
+  (partials) and the bass presets get an effective count of 1; Count reads
+  n/a and the voice plays as without unison.
 - Drum layers have no Unison row; PCM is not a unison wave in the engine
   either.
 

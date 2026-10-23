@@ -249,7 +249,7 @@ static void drone_std_push_level(uint8_t synth, uint16_t patch, const voice_unis
             e->amp_coefs[COEF_VEL]   = 0.0f;
             amy_helpers_event_send(e);
         }
-        if (uni) voice_push_unison_live(synth, u, level);
+        if (uni) voice_push_unison_live(synth, s_ds.patch, u, level);
         return;
     }
     lfo_target_map_t map;
@@ -786,7 +786,7 @@ void drone_std_set_unison(const voice_unison_t *u)
         float level = drone_std_level_lin();
         if (level < DRONE_AMP_MUTE) level = DRONE_AMP_MUTE;
         voice_unison_t eff = drone_std_unison_eff();
-        voice_push_unison_live(DRONE_STD_SYNTH_MAIN, &eff, level);
+        voice_push_unison_live(DRONE_STD_SYNTH_MAIN, s_ds.patch, &eff, level);
     }
 }
 

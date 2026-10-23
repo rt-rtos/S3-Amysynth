@@ -373,6 +373,30 @@ uint8_t vt_unison_max(voice_target_kind_t kind)
     }
 }
 
+bool vt_unison_mono_only(voice_target_kind_t kind)
+{
+    switch (kind) {
+    case VT_MELODIC:
+        return sequencer_core_is_juno_patch(
+            sequencer_core_get_melodic_track_patch(vt_melodic_layer(),
+                                                   layermenu_menu_track()));
+    case VT_ARP:
+        return sequencer_core_is_juno_patch(arp_get_patch());
+    case VT_DROP:
+        return sequencer_core_is_juno_patch(drop_get_patch(drop_get_focus()));
+    case VT_DRONE:
+        return sequencer_core_is_juno_patch(drone_get_patch());
+    case VT_DRONE_STD:
+        return sequencer_core_is_juno_patch(drone_std_get_patch());
+#if CONFIG_SYNTH_WIRELESS
+    case VT_LIVE:
+        return sequencer_core_is_juno_patch(live_play_get_patch());
+#endif
+    default:
+        return false;
+    }
+}
+
 void vt_set_unison(voice_target_kind_t kind, const voice_unison_t *u)
 {
     switch (kind) {

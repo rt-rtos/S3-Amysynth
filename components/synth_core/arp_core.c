@@ -781,7 +781,7 @@ void arp_set_unison(const voice_unison_t *u)
         arp_rebuild();
     } else if (now > 1u) {
         voice_unison_t eff = arp_unison_eff();
-        voice_push_unison_live(sequencer_core_arp_synth(), &eff, 1.0f);
+        voice_push_unison_live(sequencer_core_arp_synth(), s_arp.patch, &eff, 1.0f);
     }
 }
 

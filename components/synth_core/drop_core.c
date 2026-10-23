@@ -1367,7 +1367,7 @@ void drop_set_unison(drop_which_t w, const voice_unison_t *u)
         drop_rebuild(w);
     } else if (now > 1u) {
         voice_unison_t eff = drop_unison_eff(w);
-        voice_push_unison_live(slot_of(w), &eff, 1.0f);
+        voice_push_unison_live(slot_of(w), s_drop.voice[w].patch, &eff, 1.0f);
     }
 }
 

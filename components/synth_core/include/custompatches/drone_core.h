@@ -239,8 +239,9 @@ void drone_set_voice_params(const voice_params_t *vp);
 
 /* ── Unison (shared Unison page) ──
  * One voice_unison_t for the main synth, the row semantics of
- * sequencer_core.h "Melodic per-track unison": raw-wave/wavetable patches
- * only, the effective copy count sequencer_core_unison_copies_for() at the
+ * sequencer_core.h "Melodic per-track unison": raw-wave/wavetable patches,
+ * plus the Juno patch strings as a mono cluster of up to 3, the effective
+ * copy count sequencer_core_unison_copies_for() at the
  * drone's patch and built voice count (1 under bypass). The sub stays a
  * single sine. set clamps as drop_set_unison(); a change of the effective
  * count or (while it carries copies) of the stereo flag rebuilds at the next

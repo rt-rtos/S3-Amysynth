@@ -77,6 +77,14 @@ static inline bool sequencer_core_is_wave_patch(uint16_t patch)
     return false;
 }
 
+/* The Juno bank 0..127, loaded as patch strings; the only string patches
+ * that carry unison (mono, on the main DCO oscs; the cluster helper in
+ * voice_config.h). */
+static inline bool sequencer_core_is_juno_patch(uint16_t patch)
+{
+    return patch < SEQ_PATCH_DX7_BASE;
+}
+
 /* Wave-topology LFO layout for a patch: true for raw waves, wavetables and
  * the bass presets - voices the app builds osc by osc - with the audible oscs
  * the LFO's rails land on in *coupled_mask (bit n = osc n; 0x01 for a wave,
@@ -444,8 +452,11 @@ uint8_t sequencer_core_get_drum_pcm_mode(uint8_t layer_idx, uint8_t track);
  * (seq_layer_t.track_unison[], serialized with the layer); bypass 1 = off,
  * keeping every other field for when it is switched back on; count 1 with
  * bypass 0 plays one copy, the same single-osc build.
- * Raw-wave/wavetable patches only (KS excluded), native-LFO builds only; a
- * spec stored on a row playing another patch applies on its next wave build.
+ * Raw-wave/wavetable patches (KS excluded) on native-LFO builds, plus the
+ * Juno patch strings on every build, mono only, effective count capped at
+ * VOICE_UNISON_JUNO_MAX_COPIES; Stereo and Spread have no effect on a Juno
+ * row. A spec stored on a row playing another patch applies on its next wave
+ * build.
  * The Layer menu's Unison page follows the layer's patch scope: LAYER scope
  * edits every track (set_layer_unison), TRACK scope one (set_track_unison).
  * A change that moves any row's pool shape - its EFFECTIVE copy count

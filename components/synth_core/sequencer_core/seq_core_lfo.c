@@ -144,7 +144,8 @@ static void lfo_restore_target_neutrals(uint8_t layer_idx, uint8_t track,
     if (copies > 1u) {
         voice_unison_t eff = sequencer_core_get_track_unison(layer_idx, track);
         eff.count = copies;
-        voice_push_unison_live(s_layers[layer_idx].synth_id[track], &eff, 1.0f);
+        voice_push_unison_live(s_layers[layer_idx].synth_id[track],
+                               s_layers[layer_idx].track_patch[track], &eff, 1.0f);
     }
 }
 

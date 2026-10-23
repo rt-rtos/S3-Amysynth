@@ -421,7 +421,7 @@ void live_play_set_unison(const voice_unison_t *u)
         live_rebuild();
     } else if (now > 1u) {
         voice_unison_t eff = live_unison_eff();
-        voice_push_unison_live(LIVE_SYNTH, &eff, 1.0f);
+        voice_push_unison_live(LIVE_SYNTH, s_patch, &eff, 1.0f);
     }
 }
 
