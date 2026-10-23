@@ -79,6 +79,10 @@ void     vt_set_unison(voice_target_kind_t kind, const voice_unison_t *u);
  * (sequencer_core_is_juno_patch): its Stereo and Spread rows read n/a and
  * refuse edits. */
 bool     vt_unison_mono_only(voice_target_kind_t kind);
+/* True when the voice's current patch is a wavetable patch
+ * (sequencer_core_is_wavetable_patch): its Frame row reads n/a and refuses
+ * edits elsewhere. */
+bool     vt_unison_frame_applies(voice_target_kind_t kind);
 
 /* Page title for the entry: "ARP", "LIVE", "DROP"/"SUB", "STUTTER", "DRONE",
  * or NULL for VT_MELODIC (the Layer page keeps its own layer/track title). */

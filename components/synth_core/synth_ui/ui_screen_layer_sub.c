@@ -27,7 +27,9 @@
  * named in UNISON_STACK_NAMES); Count then steps in multiples of the
  * stack's group count and snaps down to one when the stack changes, so every
  * note gets the same copies. Shift slides each group from -100 % (all copies
- * flat) to +100 % (all sharp), 1 % per detent. Phase toggles Fixed/Random
+ * flat) to +100 % (all sharp), 1 % per detent. Frame (1 % per detent) reads
+ * "n/a" and does not edit unless the patch is a wavetable
+ * (vt_unison_frame_applies). Phase toggles Fixed/Random
  * (the copies' start phases per note-on). Stereo toggles On/Off with one detent; while Off,
  * Spread reads "n/a" and does not edit (its value is kept). On a layer, LAYER
  * patch scope writes every track (the title names the layer), TRACK scope the
@@ -46,6 +48,7 @@ typedef enum {
     LU_SHIFT,
     LU_SPREAD,
     LU_BLEND,
+    LU_FRAME,
     LU_STEREO,
     LU_PHASE,
     LU_BACK,
@@ -82,7 +85,7 @@ uint8_t layer_uni_menu_item_count(void)
 const menu_item_view_t *layer_uni_menu_build_items(void)
 {
     static const char *const labels[LU_ROWS] = {
-        "Unison", "Count", "Detune", "Stack", "Shift", "Spread", "Blend", "Stereo", "Phase",
+        "Unison", "Count", "Detune", "Stack", "Shift", "Spread", "Blend", "Frame", "Stereo", "Phase",
         "< Back"
     };
     voice_target_kind_t kind = layermenu_menu_kind();
@@ -122,6 +125,12 @@ const menu_item_view_t *layer_uni_menu_build_items(void)
             else
                 snprintf(it->value, MENU_VALUE_LEN, "%u%%", (unsigned)u.spread_pct);
             break;
+        case LU_FRAME:
+            if (!vt_unison_frame_applies(kind))
+                snprintf(it->value, MENU_VALUE_LEN, "n/a");
+            else
+                snprintf(it->value, MENU_VALUE_LEN, "%u%%", (unsigned)u.frame_spread_pct);
+            break;
         case LU_STEREO:
             if (mono_only)
                 snprintf(it->value, MENU_VALUE_LEN, "n/a");
@@ -153,6 +162,8 @@ bool layer_uni_menu_handle_click(uint8_t idx)
         return false;
     bool mono_only = vt_unison_mono_only(kind);
     if (idx == LU_STEREO && mono_only)
+        return false;
+    if (idx == LU_FRAME && !vt_unison_frame_applies(kind))
         return false;
     if (idx == LU_SPREAD) {
         voice_unison_t u;
@@ -214,6 +225,10 @@ void layer_uni_menu_edit_value(uint8_t idx, int delta)
         break;
     case LU_BLEND:
         u.blend_pct = (uint8_t)SEQ_CLAMP_INT((int)u.blend_pct + delta, 0, 100);
+        break;
+    case LU_FRAME:
+        if (!vt_unison_frame_applies(kind)) return;
+        u.frame_spread_pct = (uint8_t)SEQ_CLAMP_INT((int)u.frame_spread_pct + delta, 0, 100);
         break;
     case LU_STEREO:
         if (mono_only) return;

@@ -205,6 +205,7 @@ def default_layer(kind):
                 tracks=[dict(base_note=60, patch=0, pcm_preset=0, pcm_mode=0,
                              uni_count=3, uni_detune=0, uni_spread=50, uni_blend=100, uni_stereo=1,
                              uni_bypass=1, uni_shift=100, uni_interval=0, uni_stack=3, uni_phase_random=0,
+                             uni_frame_spread=0,
                              repeat_rate=1, mute=False, solo=False, follow=0, wt_frame=0, vp=default_vp())
                         for _ in range(SEQ_TRACKS)],
                 grid=grid(0), step_note=grid(60), step_pitch_ofs=grid(0), step_prob=grid(100),
@@ -321,7 +322,7 @@ def r_vp(r):
 # voice_unison_t (ser_unison): flat uni_* keys of the owning dict.
 UNISON_FIELDS = [('uni_count', 'u8'), ('uni_detune', 'u8'), ('uni_spread', 'u8'), ('uni_blend', 'u8'),
                  ('uni_stereo', 'u8'), ('uni_bypass', 'u8'), ('uni_shift', 'u8'), ('uni_interval', 'u8'),
-                 ('uni_stack', 'u8'), ('uni_phase_random', 'u8')]
+                 ('uni_stack', 'u8'), ('uni_phase_random', 'u8'), ('uni_frame_spread', 'u8')]
 
 
 def w_unison(w, d):
@@ -554,7 +555,8 @@ DSTD_FIELDS = [('enabled', 'b1'), ('chord', 'u8'), ('root', 'u8'), ('follow', 'u
 
 # voice_unison_defaults(): Off, Oct+Sub (stack 3) at count 3, detune 0.
 DRONE_UNISON_SEED = dict(uni_count=3, uni_detune=0, uni_spread=50, uni_blend=100, uni_stereo=1,
-                         uni_bypass=1, uni_shift=100, uni_interval=0, uni_stack=3, uni_phase_random=0)
+                         uni_bypass=1, uni_shift=100, uni_interval=0, uni_stack=3, uni_phase_random=0,
+                         uni_frame_spread=0)
 
 
 def w_fields_vp(fields, d):

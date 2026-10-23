@@ -45,6 +45,7 @@ defaults every owner seeds with, and the project store falls back to, are
 | `blend_pct` | 0-100 | 100 | weight of the copy farthest from its note; 100 = equal weights |
 | `stereo` | 0-1 | 1 | 1 = L/R cluster pair, 0 = one centred cluster osc |
 | `phase_random` | 0-1 | 0 | 1 = random start phases at each note-on (Phase Random), 0 = the engine's fixed rule (Phase Fixed) |
+| `frame_spread_pct` | 0-100 (`VOICE_UNISON_MAX_FRAME_SPREAD`) | 0 | wavetable rows: the fraction of the table a note's copies fan over around the row's frame; 0 = all copies at the row's frame |
 | `interval_unused` | stored 0 | 0 | retired semitone interval, kept in place in the record |
 
 A fresh voice therefore reads Off with an Oct+Sub stack of three: one detent
@@ -102,6 +103,8 @@ octaves, s = (`shift` - 100) / 100 and m = n / G:
 
 - Every cluster osc gets `unison_groups` = G (cut to n), the stack's
   intervals in `unison_interval1..3`, and `unison_random` = `phase_random`.
+- Every cluster osc gets `unison_frame_spread` = `frame_spread_pct` / 100;
+  each osc fans its own group's copies over that full width.
 - One centred osc (`stereo` 0, or `stereo` 1 with m = 1): osc 0 carries all
   G x m copies, `unison_spacing` = 2D / (m - 1), `unison_offset` = D (s - 1)
   (spacing 0 and offset sD at m = 1), `unison_blend` = `blend_pct` / 100, pan centred, `trigger_phase` 0. With
@@ -118,7 +121,7 @@ octaves, s = (`shift` - 100) / 100 and m = n / G:
 - n = 1 (bypass, count 1, or a patch that cannot carry unison) is the
   single-osc build exactly, with no unison, pan or phase terms.
 
-A Detune, Stack, Shift, Spread, Blend or Phase change on a voice that carries
+A Detune, Stack, Shift, Spread, Blend, Frame or Phase change on a voice that carries
 copies goes out live through `voice_push_unison_live()`, which re-sends these
 fields to the cluster oscs. A change of the effective count, or of Stereo
 while the voice carries copies, moves the pool shape and rebuilds the slot;
@@ -129,7 +132,7 @@ A Juno patch string adds no osc: `sequencer_apply_patch_kind()`
 `voice_push_unison_live()` with the effective spec, and the same call
 carries the live changes. For a Juno patch the push writes only the unison
 fields of the centred cluster above (`unison_count`, spacing, offset, blend,
-groups, intervals, random) to voice-relative oscs 2 and 3, the pulse and saw
+frame spread, groups, intervals, random) to voice-relative oscs 2 and 3, the pulse and saw
 DCOs; the spec's `stereo` flag is ignored, and no pan, amp or
 `trigger_phase` is written, so the patch's own levels, pan and phase stay.
 
@@ -178,6 +181,8 @@ the unison at its current level, so a stereo pair keeps its balance.
 Unison applies to the raw-wave patches and the wavetables: built-in banks,
 app wavetables and the custom wavetable (`sequencer_core_is_wave_patch()`),
 KS excepted. The engine renders the cluster on all of them but NOISE.
+Frame acts on wavetable rows only (`vt_unison_frame_applies()`); the row
+reads n/a elsewhere.
 
 - KS is excluded by the clamp; Count reads n/a.
 - NOISE is a raw-wave patch, so the clamp lets it carry copies, but the
@@ -217,9 +222,9 @@ neutrals overwrite the cluster oscs' gain and pan.
 ## Persistence
 
 Every saved owner writes the same record: `ser_unison()` / `de_unison()`
-(`project/project_snapshot.c`), one length-prefixed block of ten u8 (count,
+(`project/project_snapshot.c`), one length-prefixed block of eleven u8 (count,
 detune, spread, blend, stereo, bypass, shift, the retired interval written as
-0, stack, phase_random), mirrored by `UNISON_FIELDS` in `project/templates/amp_codec.py`.
+0, stack, phase_random, frame_spread_pct), mirrored by `UNISON_FIELDS` in `project/templates/amp_codec.py`.
 It nests in the LAYR row records, the ARP section, each DROP voice and the
 DRON and DSTD sections. `de_unison()` clamps every field and keeps count 0
 (never set) through the round trip. A field the file lacks keeps the seed

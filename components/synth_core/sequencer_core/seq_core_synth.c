@@ -491,7 +491,7 @@ voice_unison_t sequencer_core_get_track_unison(uint8_t layer_idx, uint8_t track)
  * Returns whether any live row's pool shape moved - its EFFECTIVE copy count
  * (count, or 1 under bypass), or the stereo flag while it carries copies
  * (rebuild); `push_mask` gets the live rows that keep their shape, carry
- * copies and changed detune/stack/phase/shift/spread/blend (live push). */
+ * copies and changed detune/stack/phase/shift/spread/blend/frame (live push). */
 static bool seq_unison_store_rows(uint8_t layer_idx, uint8_t first, uint8_t end,
                                   const voice_unison_t *u, uint8_t *push_mask)
 {
@@ -506,6 +506,7 @@ static bool seq_unison_store_rows(uint8_t layer_idx, uint8_t first, uint8_t end,
     v.shift        = SEQ_CLAMP_U8(v.shift, 0u, VOICE_UNISON_MAX_SHIFT);
     v.stack        = SEQ_CLAMP_U8(v.stack, 0u, VOICE_UNISON_MAX_STACK);
     v.phase_random = SEQ_CLAMP_U8(v.phase_random, 0u, 1u);
+    v.frame_spread_pct = SEQ_CLAMP_U8(v.frame_spread_pct, 0u, VOICE_UNISON_MAX_FRAME_SPREAD);
     bool shape = false;
     *push_mask = 0u;
     for (uint8_t t = first; t < end; t++) {
@@ -526,7 +527,8 @@ static bool seq_unison_store_rows(uint8_t layer_idx, uint8_t first, uint8_t end,
                          v.phase_random != old.phase_random ||
                          v.shift        != old.shift ||
                          v.spread_pct   != old.spread_pct ||
-                         v.blend_pct    != old.blend_pct))
+                         v.blend_pct    != old.blend_pct ||
+                         v.frame_spread_pct != old.frame_spread_pct))
             *push_mask |= (uint8_t)(1u << t);
     }
     return shape;

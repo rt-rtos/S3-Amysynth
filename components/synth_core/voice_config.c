@@ -110,6 +110,7 @@ voice_unison_t voice_unison_defaults(void)
         .count = 3u, .detune_cents = 0u, .spread_pct = 50u, .blend_pct = 100u,
         .stereo = 1u, .bypass = 1u, .shift = 100u, .interval_unused = 0u,
         .stack = VOICE_UNISON_STACK_OCT_SUB, .phase_random = 0u,
+        .frame_spread_pct = 0u,
     };
 }
 
@@ -269,6 +270,7 @@ static void unison_mono_fields(amy_event *e, uint8_t n, const voice_unison_t *u)
     e->unison_spacing   = 2.0f * d * grid;
     e->unison_offset    = d * (s + unison_pos(0u, m));
     e->unison_blend     = blend;
+    e->unison_frame_spread = (float)u->frame_spread_pct / 100.0f;
 }
 
 /* The unison fields of cluster osc `group` for n >= 2 copies. The engine
@@ -310,6 +312,7 @@ static void unison_engine_coefs(amy_event *e, uint8_t group, uint8_t n,
             e->unison_spacing = 0.0f;
             e->unison_offset  = 0.0f;
             e->unison_blend   = 1.0f;
+            e->unison_frame_spread = 0.0f;
             e->pan_coefs[COEF_CONST] = 0.5f;
             e->amp_coefs[COEF_CONST] = 0.0f;
             return;
@@ -329,6 +332,7 @@ static void unison_engine_coefs(amy_event *e, uint8_t group, uint8_t n,
     e->unison_spacing = 4.0f * d * grid;
     e->unison_offset  = -d + s * d + 2.0f * (float)group * d * grid;
     e->unison_blend   = 1.0f - (1.0f - blend) * span / reach;
+    e->unison_frame_spread = (float)u->frame_spread_pct / 100.0f;
     e->pan_coefs[COEF_CONST] = unison_engine_pan(u, group, n);
     e->amp_coefs[COEF_CONST] = base_amp * voice_unison_osc_level(u, group, n);
     /* The engine spreads each osc's copies evenly over one cycle from the

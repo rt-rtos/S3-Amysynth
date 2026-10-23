@@ -395,6 +395,9 @@ typedef struct {
     uint8_t stack;        /* voice_unison_stack_t, 0..VOICE_UNISON_MAX_STACK */
     uint8_t phase_random; /* 1 = copies start at random phases on each note-on;
                              0 = the engine's fixed rule (deterministic) */
+    uint8_t frame_spread_pct; /* wavetable rows: the fraction of the table a
+                                 note's copies fan over, 0..100; 0 = all copies
+                                 at the row's frame */
 } voice_unison_t;
 
 #define VOICE_UNISON_MAX_COPIES  8u
@@ -404,6 +407,7 @@ typedef struct {
 #define VOICE_UNISON_MAX_DETUNE  99u
 #define VOICE_UNISON_MAX_SHIFT   200u
 #define VOICE_UNISON_MAX_STACK   ((uint8_t)(VOICE_UNISON_STACK_COUNT - 1u))
+#define VOICE_UNISON_MAX_FRAME_SPREAD 100u
 
 /* One editable parameter group of a voice_params_t; the granularity of the
  * authored flags and of "release to patch". */

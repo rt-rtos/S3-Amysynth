@@ -240,17 +240,19 @@ float voice_unison_osc_level(const voice_unison_t *u, uint8_t group, uint8_t n);
 /* Core-0 / UI-task only; pushes through amy_helpers (never amy_queue_lock). */
 void voice_build_wave(const voice_wave_cfg_t *cfg);
 
-/* Re-send only the unison fields (unison count/spacing/offset/blend, groups
- * and intervals, pan and
+/* Re-send only the unison fields (unison count/spacing/offset/blend/frame
+ * spread, groups and intervals, pan and
  * amp CONST, and trigger_phase) to the cluster oscs of a
  * synth built by voice_build_wave() with this same count and stereo flag - a
- * live detune/stack/shift/spread/blend/phase turn without a rebuild (mirrors
+ * live detune/stack/shift/spread/blend/phase/frame turn without a rebuild (mirrors
  * fm_voice_push_live). A bypass, count or stereo change needs a rebuild
  * instead (the pool shape moves). base_amp = the build's osc0_amp_const.
+ * Frame spread acts on wavetable patches only (the engine ignores it on other
+ * waves), and each cluster osc fans its own group over the full width.
  * No-op under bypass or when count <= 1. Known interaction: an LFO PAN target writes pan CONST 0.5 on
  * the coupled oscs and flattens the spread until the next push. For a Juno
  * patch (sequencer_core_is_juno_patch) the push writes ONLY the unison fields
- * (count, spacing, offset, blend, groups, intervals, random) to
+ * (count, spacing, offset, blend, frame spread, groups, intervals, random) to
  * voice-relative oscs 2 and 3, mono (the spec's stereo flag is ignored), so
  * the patch's own amp, pan and phase stay; every other patch takes the path
  * above. Core-0 / UI-task only. */

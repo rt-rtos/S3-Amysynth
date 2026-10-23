@@ -1353,6 +1353,7 @@ static voice_unison_t drop_unison_clamp(const voice_unison_t *u)
     v.shift        = SEQ_CLAMP_U8(v.shift, 0u, VOICE_UNISON_MAX_SHIFT);
     v.stack        = SEQ_CLAMP_U8(v.stack, 0u, VOICE_UNISON_MAX_STACK);
     v.phase_random = SEQ_CLAMP_U8(v.phase_random, 0u, 1u);
+    v.frame_spread_pct = SEQ_CLAMP_U8(v.frame_spread_pct, 0u, VOICE_UNISON_MAX_FRAME_SPREAD);
     return v;
 }
 
