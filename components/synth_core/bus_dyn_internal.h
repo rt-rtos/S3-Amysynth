@@ -66,7 +66,8 @@ void dyn_ramp2(int32_t *l, int32_t *r, int32_t g0, int32_t g1);
 
 /* dyn_ramp2 for 0 <= g0, g1 <= BUS_DYN_UNITY, without its saturation: at
  * such a gain |x * g| >> 23 <= |x|, so the result is the same, in about
- * half the cycles. Every gain between the two ends is in that range too. */
+ * two thirds of the cycles. Every gain between the two ends is in that
+ * range too. */
 void dyn_ramp2_cut(int32_t *l, int32_t *r, int32_t g0, int32_t g1);
 
 /* s = the mixdown's term for one bus, MUL8_SS(vs, x), over both channels

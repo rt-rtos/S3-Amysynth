@@ -7,14 +7,15 @@
 
 /* Saturate to int32 so a gain above unity (compressor makeup up to +24 dB)
  * on a hot bus cannot wrap the product into the wrong sign; the soft clip
- * downstream then handles the over-scale sample. The loop stays a
- * zero-overhead loop, but the clamp on the 64-bit product is a branch chain
- * per sample, about twice the cycles of dyn_ramp2_cut. */
+ * downstream then handles the over-scale sample. v fits iff its high word is
+ * the sign extension of its low word. Written as one select so it compiles
+ * to a conditional move (movnez); the two-compare form compiles to a branch
+ * chain on the high word. */
 static inline int32_t sat32(int64_t v)
 {
-    if (v > INT32_MAX) return INT32_MAX;
-    if (v < INT32_MIN) return INT32_MIN;
-    return (int32_t)v;
+    int32_t lo = (int32_t)v, hi = (int32_t)(v >> 32);
+    int32_t rail = (hi >> 31) ^ INT32_MAX;
+    return (hi ^ (lo >> 31)) ? rail : lo;
 }
 
 __attribute__((noinline)) AMY_IRAM_ATTR void dyn_ramp2(int32_t *l, int32_t *r, int32_t g0, int32_t g1)
