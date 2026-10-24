@@ -404,10 +404,12 @@ void graph_popup_draw(u8g2_t *u8g2, const gpopup_t *p)
 
     /* AHR marks: dotted lines across the plot, XOR-drawn so they read over the
      * fill too, each label on a cleared pad at the top (left of the line when
-     * it has no room to the right). */
+     * it has no room to the right; left out where it would touch the label
+     * before it). */
     if (p->style == GPOPUP_STYLE_AHR && p->num_marks > 0) {
         u8g2_SetFont(u8g2, u8g2_font_4x6_tr);
         int right = (int)(plot_x + plot_w - 1);
+        int prev_end = -100;
         for (uint8_t i = 0; i < p->num_marks; ++i) {
             int mx = (int)(plot_x + clampf01(p->marks[i]) * (plot_w - 1));
             u8g2_SetDrawColor(u8g2, 2);
@@ -419,6 +421,8 @@ void graph_popup_draw(u8g2_t *u8g2, const gpopup_t *p)
                 char lb[2] = { p->mark_label, 0 };
                 int lw = (int)u8g2_GetStrWidth(u8g2, lb);
                 int lx = (mx + 2 + lw <= right) ? mx + 2 : mx - 1 - lw;
+                if (lx - 1 <= prev_end) continue;
+                prev_end = lx + lw;
                 u8g2_SetDrawColor(u8g2, 0);
                 u8g2_DrawBox(u8g2, (uint8_t)(lx - 1), (uint8_t)plot_y,
                              (uint8_t)(lw + 1), 7);
