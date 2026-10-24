@@ -1,10 +1,11 @@
 /* bus_dyn_kernels.c - per-sample loops of the bus dynamics stages (contract
  * in bus_dyn_internal.h). No calls inside a loop, so each compiles to an
- * Xtensa zero-overhead loop. */
+ * Xtensa zero-overhead loop. noinline keeps them in IRAM: LTO would
+ * otherwise inline them into their flash-resident callers. */
 
 #include "bus_dyn_internal.h"
 
-AMY_IRAM_ATTR void dyn_ramp2(int32_t *l, int32_t *r, int32_t g0, int32_t g1)
+__attribute__((noinline)) AMY_IRAM_ATTR void dyn_ramp2(int32_t *l, int32_t *r, int32_t g0, int32_t g1)
 {
     int32_t step = (g1 - g0) / BUS_DYN_SUB;
     int32_t g = g0;
