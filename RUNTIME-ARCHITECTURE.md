@@ -209,7 +209,9 @@ and none is mixed yet. The dispatcher runs there, in this order: the
 detectors (each stage reads its key from the post-FX blocks before any
 dynamics gain), the per-bus stages in place (the note-keyed duck, then the
 compressor), the bounce capture of every bus (a bounce records the buses as
-heard after their per-bus dynamics), then the master stage (the limiter).
+heard after their per-bus dynamics), then the master stage (the limiter,
+which with its lookahead on delays every bus block by 32 frames, so the
+output trails the bounce capture by 0.67 ms).
 The duck's trigger is AMY's note output on the source drum synth:
 `bus_dyn_cv_hook()` (AMY's `amy_external_cv_output_hook`) stores the hit in
 one atomic word on whichever task adds the note event - the render task for
