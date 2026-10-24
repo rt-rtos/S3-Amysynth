@@ -2,7 +2,7 @@
 
 Mirrors components/synth_core/project/project_snapshot.c field for field:
 GLOB v7, LAYR v27, ARP v18, DROP v5, DRON v8, DSTD v5, PROG v2, CHRD v2, CLIP v3, MIXR v3,
-PGEN v2, WTCU v3, FMCU v2,
+PGEN v2, WTCU v3, FMCU v2, DYNA v1,
 inside project_store.c's 32-byte header (magic "AMYP", fmt 1, name, len, CRC32).
 Field order IS the format, and the record layout follows the firmware's: every
 struct record is a block, {len u16, payload}, written with W.block() and opened
@@ -35,9 +35,9 @@ FMT_VERSION = 1
 NAME_LEN = 16
 
 TAG = {k: struct.unpack('<I', k.encode())[0] for k in ('GLOB', 'LAYR', 'ARP ', 'DROP', 'DRON', 'DSTD', 'PROG', 'CHRD',
-                                                       'CLIP', 'MIXR', 'PGEN', 'WTCU', 'FMCU')}
+                                                       'CLIP', 'MIXR', 'PGEN', 'WTCU', 'FMCU', 'DYNA')}
 VER = {'GLOB': 7, 'LAYR': 27, 'ARP ': 18, 'DROP': 5, 'DRON': 8, 'DSTD': 5, 'PROG': 2, 'CHRD': 2,
-       'CLIP': 3, 'MIXR': 3, 'PGEN': 2, 'WTCU': 3, 'FMCU': 2}
+       'CLIP': 3, 'MIXR': 3, 'PGEN': 2, 'WTCU': 3, 'FMCU': 2, 'DYNA': 1}
 REQUIRED = ('GLOB', 'LAYR')   # another version of these refuses the file
 
 MAX_LAYERS = 4
@@ -698,6 +698,70 @@ def r_mixr(r):
     return m
 
 
+DYNA_DUCK = [('duck_on', 'u8'), ('duck_src', 'u8'), ('duck_depth_db', 'u8'), ('duck_attack_ms', 'u8'),
+             ('duck_hold_ms', 'u16'), ('duck_release_ms', 'u16'), ('duck_bus_mask', 'u8'),
+             ('duck_vel', 'u8')]
+DYNA_COMP = [('on', 'u8'), ('thr_db', 'i8'), ('ratio_x10', 'u8'), ('knee_db', 'u8'),
+             ('attack_x10ms', 'u16'), ('release_ms', 'u16'), ('makeup_db', 'u8'), ('mix_pct', 'u8'),
+             ('sc_src', 'u8'), ('sc_filt', 'i8')]
+DYNA_LIM = [('lim_on', 'u8'), ('lim_ceiling_x10db', 'i8'), ('lim_release_ms', 'u16'),
+            ('lim_lookahead', 'u8')]
+# bus_dyn.h BUS_DYN_DEF_* (gen_templates.py checks them)
+DYNA_DEF_DUCK_DEPTH_DB = 9
+DYNA_DEF_DUCK_ATTACK_MS = 5
+DYNA_DEF_DUCK_HOLD_MS = 20
+DYNA_DEF_DUCK_RELEASE_MS = 200
+DYNA_DEF_DUCK_BUS_MASK = 0x05
+DYNA_DEF_COMP_THR_DB = -18
+DYNA_DEF_COMP_RATIO_X10 = 40
+DYNA_DEF_COMP_KNEE_DB = 6
+DYNA_DEF_COMP_ATTACK_X10MS = 50
+DYNA_DEF_COMP_RELEASE_MS = 120
+DYNA_DEF_COMP_MIX_PCT = 100
+DYNA_DEF_LIM_CEILING_X10DB = -5
+DYNA_DEF_LIM_RELEASE_MS = 80
+DYNA_DEF_LIM_LOOKAHEAD = 1
+
+
+def default_dyna():
+    """bus_dyn_defaults(): every stage off. comp is FX_BUS_COUNT records."""
+    d = dict(duck_on=0, duck_src=0, duck_depth_db=DYNA_DEF_DUCK_DEPTH_DB,
+             duck_attack_ms=DYNA_DEF_DUCK_ATTACK_MS, duck_hold_ms=DYNA_DEF_DUCK_HOLD_MS,
+             duck_release_ms=DYNA_DEF_DUCK_RELEASE_MS, duck_bus_mask=DYNA_DEF_DUCK_BUS_MASK,
+             duck_vel=0, lim_on=0, lim_ceiling_x10db=DYNA_DEF_LIM_CEILING_X10DB,
+             lim_release_ms=DYNA_DEF_LIM_RELEASE_MS, lim_lookahead=DYNA_DEF_LIM_LOOKAHEAD)
+    d['comp'] = [dict(on=0, thr_db=DYNA_DEF_COMP_THR_DB, ratio_x10=DYNA_DEF_COMP_RATIO_X10,
+                      knee_db=DYNA_DEF_COMP_KNEE_DB, attack_x10ms=DYNA_DEF_COMP_ATTACK_X10MS,
+                      release_ms=DYNA_DEF_COMP_RELEASE_MS, makeup_db=0,
+                      mix_pct=DYNA_DEF_COMP_MIX_PCT, sc_src=0, sc_filt=0)
+                 for _ in range(FX_BUS_COUNT)]
+    return d
+
+
+def w_dyna(d):
+    """Bus dynamics (bus_dyn.h): one record, the duck fields, one record per bus's
+    compressor nested (FX_BUS_COUNT, fixed), then the limiter fields. Values are
+    written as given; the firmware clamps on load."""
+    def body(b):
+        b.put(d, DYNA_DUCK)
+        for c in d['comp']:
+            b.block(_record(W.put, c, DYNA_COMP))
+        b.put(d, DYNA_LIM)
+    assert len(d['comp']) == FX_BUS_COUNT
+    w = W()
+    w.block(_record(body))
+    return bytes(w.b)
+
+
+def r_dyna(r):
+    b = r.block()
+    d = default_dyna()
+    b.fill(d, DYNA_DUCK)
+    for c in d['comp']:
+        b.block().fill(c, DYNA_COMP)
+    return b.fill(d, DYNA_LIM)
+
+
 PGEN_FIELDS = [(k, 'u8') for k in ('style', 'len', 'bars', 'ext', 'var')] + [('seed', 'u16')]
 
 
@@ -797,6 +861,8 @@ def encode_payload(p):
         w.section('WTCU', w_wtcu(p['wtcu']))
     if 'fmcu' in p:   # optional: a file without it loads the default FM voice
         w.section('FMCU', w_fmcu(p['fmcu']))
+    if 'dyna' in p:   # optional: a file without it loads every dynamics stage off
+        w.section('DYNA', w_dyna(p['dyna']))
     return bytes(w.b)
 
 
@@ -821,7 +887,8 @@ def decode_file(data):
                'DRON': ('drone', r_dron),
                'DSTD': ('drone_std', r_dstd),
                'PROG': ('prog', r_prog), 'CHRD': ('chords', r_chrd), 'CLIP': ('clip', r_clip),
-               'MIXR': ('mixr', r_mixr), 'PGEN': ('pgen', r_pgen), 'WTCU': ('wtcu', r_wtcu), 'FMCU': ('fmcu', r_fmcu)}
+               'MIXR': ('mixr', r_mixr), 'PGEN': ('pgen', r_pgen), 'WTCU': ('wtcu', r_wtcu), 'FMCU': ('fmcu', r_fmcu),
+               'DYNA': ('dyna', r_dyna)}
     pos = 0
     while pos < len(payload):
         if len(payload) - pos < 9:

@@ -4,7 +4,7 @@
  * mix and FX, LAYR sequencer layers, ARP arp, DROP ball drop, DRON and DSTD
  * drones, PROG chord progression, CHRD chord presets, CLIP bounce clips,
  * MIXR mixer, PGEN progression generator, WTCU custom wavetable, FMCU custom
- * FM voice) through the TLV container (project_tlv.h) and the atomic slot
+ * FM voice, DYNA bus dynamics) through the TLV container (project_tlv.h) and the atomic slot
  * store (project_store.h). synth_ui task ONLY - it is the layers applier
  * (sequencer_core_set_layers_applier(), sequencer_core.h) and drains the
  * deferred UI mirror. */
@@ -38,7 +38,7 @@ typedef enum {
     PROJECT_SECT_GLOB = 0, PROJECT_SECT_LAYR, PROJECT_SECT_ARP, PROJECT_SECT_DROP,
     PROJECT_SECT_DRON, PROJECT_SECT_DSTD, PROJECT_SECT_PROG, PROJECT_SECT_CHRD,
     PROJECT_SECT_CLIP, PROJECT_SECT_MIXR, PROJECT_SECT_PGEN, PROJECT_SECT_WTCU,
-    PROJECT_SECT_FMCU,
+    PROJECT_SECT_FMCU, PROJECT_SECT_DYNA,
     PROJECT_SECT_COUNT
 } project_sect_t;
 

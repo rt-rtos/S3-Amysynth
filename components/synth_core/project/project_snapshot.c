@@ -51,6 +51,7 @@
 #include "custompatches/clip_player.h"
 #include "mixer.h"
 #include "amy_fx.h"
+#include "bus_dyn.h"
 #include "transport_stop.h"
 #include "amy.h"               /* amy_num_algorithms - fm_algo_override clamp */
 #include "quantizer.h"
@@ -86,6 +87,7 @@ static const char *TAG = "project_snapshot";
 #define TAG_WTCU 0x55435457u
 #define TAG_FMCU 0x55434D46u
 #define TAG_MIXR 0x5258494Du
+#define TAG_DYNA 0x414E5944u
 
 #define PROJECT_SER_BUF_CAP (64 * 1024)
 
@@ -1489,6 +1491,96 @@ static void apply_mixr(const staged_mixr_t *m)
     mixer_import(m);
 }
 
+/* ── DYNA section ─────────────────────────────────────────────────────────── */
+
+/* Bus dynamics (bus_dyn.h): one record, the duck's fields, then one record
+ * per bus's compressor (FX_BUS_COUNT of them, a fixed array length), then
+ * the limiter's fields. Absent or skipped: every stage off. */
+#define DYNA_VERSION 1
+
+typedef bus_dyn_params_t staged_dyna_t;
+
+static void ser_dyna(tlv_writer_t *w)
+{
+    bus_dyn_params_t p;
+    bus_dyn_get_params(&p);
+    size_t h = tlv_begin_section(w, TAG_DYNA, DYNA_VERSION);
+    size_t hb = tlv_begin_block(w);
+    tlv_put_u8(w, p.duck_on);
+    tlv_put_u8(w, p.duck_src);
+    tlv_put_u8(w, p.duck_depth_db);
+    tlv_put_u8(w, p.duck_attack_ms);
+    tlv_put_u16(w, p.duck_hold_ms);
+    tlv_put_u16(w, p.duck_release_ms);
+    tlv_put_u8(w, p.duck_bus_mask);
+    tlv_put_u8(w, p.duck_vel);
+    for (uint8_t b = 0; b < FX_BUS_COUNT; b++) {
+        const bus_dyn_comp_t *c = &p.comp[b];
+        size_t hc = tlv_begin_block(w);
+        tlv_put_u8(w, c->on);
+        tlv_put_i8(w, c->thr_db);
+        tlv_put_u8(w, c->ratio_x10);
+        tlv_put_u8(w, c->knee_db);
+        tlv_put_u16(w, c->attack_x10ms);
+        tlv_put_u16(w, c->release_ms);
+        tlv_put_u8(w, c->makeup_db);
+        tlv_put_u8(w, c->mix_pct);
+        tlv_put_u8(w, c->sc_src);
+        tlv_put_i8(w, c->sc_filt);
+        tlv_end_block(w, hc);
+    }
+    tlv_put_u8(w, p.lim_on);
+    tlv_put_i8(w, p.lim_ceiling_x10db);
+    tlv_put_u16(w, p.lim_release_ms);
+    tlv_put_u8(w, p.lim_lookahead);
+    tlv_end_block(w, hb);
+    tlv_end_section(w, h);
+}
+
+/* Seed: fallback default (bus_dyn_defaults); a field appended to either
+ * record takes its value from this seed. Every field is clamped. */
+static bool parse_dyna(tlv_reader_t *r, staged_dyna_t *d)
+{
+    tlv_reader_t b;
+    tlv_get_block(r, &b);
+    bus_dyn_defaults(d);
+    tlv_get_u8(&b, &d->duck_on);
+    tlv_get_u8(&b, &d->duck_src);
+    tlv_get_u8(&b, &d->duck_depth_db);
+    tlv_get_u8(&b, &d->duck_attack_ms);
+    tlv_get_u16(&b, &d->duck_hold_ms);
+    tlv_get_u16(&b, &d->duck_release_ms);
+    tlv_get_u8(&b, &d->duck_bus_mask);
+    tlv_get_u8(&b, &d->duck_vel);
+    for (uint8_t k = 0; k < FX_BUS_COUNT; k++) {
+        bus_dyn_comp_t *c = &d->comp[k];
+        tlv_reader_t cb;
+        tlv_get_block(&b, &cb);
+        tlv_get_u8(&cb, &c->on);
+        tlv_get_i8(&cb, &c->thr_db);
+        tlv_get_u8(&cb, &c->ratio_x10);
+        tlv_get_u8(&cb, &c->knee_db);
+        tlv_get_u16(&cb, &c->attack_x10ms);
+        tlv_get_u16(&cb, &c->release_ms);
+        tlv_get_u8(&cb, &c->makeup_db);
+        tlv_get_u8(&cb, &c->mix_pct);
+        tlv_get_u8(&cb, &c->sc_src);
+        tlv_get_i8(&cb, &c->sc_filt);
+    }
+    tlv_get_u8(&b, &d->lim_on);
+    tlv_get_i8(&b, &d->lim_ceiling_x10db);
+    tlv_get_u16(&b, &d->lim_release_ms);
+    tlv_get_u8(&b, &d->lim_lookahead);
+    bus_dyn_clamp_params(d);
+    return true;
+}
+
+/* Also re-sends the duck source's note output (bus_dyn_apply_params). */
+static void apply_dyna(const staged_dyna_t *d)
+{
+    bus_dyn_apply_params(d);
+}
+
 /* ── PROG section ─────────────────────────────────────────────────────────── */
 
 /* Entries beyond the progression's capacity
@@ -1788,7 +1880,7 @@ static const char *const k_sect_name[PROJECT_SECT_COUNT] = {
     [PROJECT_SECT_DROP] = "DROP", [PROJECT_SECT_DRON] = "DRON", [PROJECT_SECT_DSTD] = "DSTD",
     [PROJECT_SECT_PROG] = "PROG", [PROJECT_SECT_CHRD] = "CHRD", [PROJECT_SECT_CLIP] = "CLIP",
     [PROJECT_SECT_MIXR] = "MIXR", [PROJECT_SECT_PGEN] = "PGEN", [PROJECT_SECT_WTCU] = "WTCU",
-    [PROJECT_SECT_FMCU] = "FMCU",
+    [PROJECT_SECT_FMCU] = "FMCU", [PROJECT_SECT_DYNA] = "DYNA",
 };
 
 /* This build's version of each section; 0 for one compiled out (its tag is
@@ -1806,6 +1898,7 @@ static const uint8_t k_sect_ver[PROJECT_SECT_COUNT] = {
 #if CONFIG_SYNTH_CUSTOM_FM
     [PROJECT_SECT_FMCU] = FMCU_VERSION,
 #endif
+    [PROJECT_SECT_DYNA] = DYNA_VERSION,
 };
 
 _Static_assert(PROJECT_SECT_COUNT <= 16, "skipped-section mask is a uint16_t");
@@ -1893,6 +1986,7 @@ bool project_snapshot_save(uint8_t slot, const char *name)
 #if CONFIG_SYNTH_CUSTOM_FM
     ser_fmcu(&w);
 #endif
+    ser_dyna(&w);
 
     bool ok = !w.err && project_store_write(slot, name, buf, w.len);
 
@@ -1909,12 +2003,13 @@ bool project_snapshot_load_buffer(const uint8_t *payload, size_t len, const char
     if (!payload) return false;
     if (!name) name = "";
 
-    /* Heap, not stack: the drones' voice_params_t blocks would put this frame
-     * past the 1 KB -Wstack-usage limit. */
+    /* Heap, not stack: the drones' voice_params_t blocks (and the dynamics
+     * record) would put this frame past the 1 KB -Wstack-usage limit. */
     typedef struct {
         staged_drone_t     drone;
         staged_drone_std_t dstd;
         staged_drop_t      drop;
+        staged_dyna_t      dyna;
     } staged_drones_t;
     seq_layer_t *staged_layers =
         heap_caps_malloc(sizeof(seq_layer_t) * MAX_LAYERS, MALLOC_CAP_SPIRAM);
@@ -1938,6 +2033,7 @@ bool project_snapshot_load_buffer(const uint8_t *payload, size_t len, const char
     seq_chord_t    staged_chords[SEQ_CHORD_SLOTS];
     seq_chords_params_defaults(staged_chords);
     drop_section_defaults(&sd->drop);
+    bus_dyn_defaults(&sd->dyna);
     drone_params_defaults(&sd->drone);
     drone_std_params_defaults(&sd->dstd);
     uint8_t staged_layer_count = 0;
@@ -2002,6 +2098,10 @@ bool project_snapshot_load_buffer(const uint8_t *payload, size_t len, const char
         case TAG_MIXR:
             act = sect_check(&st, PROJECT_SECT_MIXR, ver);
             if (act == SECT_PARSE) ok = parse_mixr(&body, &staged_mixr);
+            break;
+        case TAG_DYNA:
+            act = sect_check(&st, PROJECT_SECT_DYNA, ver);
+            if (act == SECT_PARSE) ok = parse_dyna(&body, &sd->dyna);
             break;
         case TAG_PGEN:
             act = sect_check(&st, PROJECT_SECT_PGEN, ver);
@@ -2084,6 +2184,7 @@ bool project_snapshot_load_buffer(const uint8_t *payload, size_t len, const char
     apply_pgen(&staged_pgen);
     apply_clip(&staged_clip);
     apply_mixr(&staged_mixr);
+    apply_dyna(&sd->dyna);
 #if CONFIG_SYNTH_CUSTOM_WT
     wt_builder_set_params(&staged_wtcu);
 #endif
