@@ -23,7 +23,7 @@ Pin assignments: `components/my_buttons/my_buttons.c` (`s_button_gpios[]`).
 
 ## Screen and overlay precedence
 
-Highest first. The first seven are overlays that capture the encoder and all
+Highest first. The first eight are overlays that capture the encoder and all
 button input; the rest are mode screens. Resolved in one place,
 `synth_ui_active_view()` (`components/synth_core/include/synth_ui.h`).
 
@@ -33,8 +33,9 @@ button input; the rest are mode screens. Resolved in one place,
 4. Step Trig popup
 5. Ball drop segment popup
 6. ADSR (graph) editor
-7. Menu
-8. Mode screen: Arp, Ball drop, Stutter drone, Normal drone, Prog, FM, DEV, WT, Mixer, Seq (default at boot)
+7. Duck shape graph
+8. Menu
+9. Mode screen: Arp, Ball drop, Stutter drone, Normal drone, Prog, FM, DEV, WT, Mixer, Seq (default at boot)
 
 Screens are changed only through the Menu.
 
@@ -47,7 +48,7 @@ Screens are changed only through the Menu.
 | SHIFT + Button 1 | Open the ADSR editor on the current instrument (Seq, Arp, Ball drop, Drone screens, or the Wireless menu page; on the Ball drop screen the focused synth, DROP or SUB). With an editor open: commit and close it. Mixer screen: link or unlink the cursor row to the active link group |
 | SHIFT + Button 2 | Sequencer screen, no menu: open the Step Trig popup. Ball drop screen, cursor on a segment: open its segment popup. Popup open: close it. Filter/LFO/DIST/ADSR editor open: release the open tab to the patch. Mixer screen: fade the cursor row and its link group (see Mixer screen) |
 | SHIFT + Button 3 | Sequencer screen, no menu: open the menu on the Layer page, on the row it was left on if the menu was closed on that page's layer entry, else on Gate. Arpeggiator screen, no menu: the same on the page's ARP entry, else on Level. Ball drop screen: the same on the entry of the focused synth (DROP or SUB). Drone screens: the same on the drone's entry (STUTTER or DRONE), else on Unison. Menu open on the Wireless page: switch to the Layer page's LIVE entry, on Level. Menu open on the Layer page: close it. Filter/LFO/DIST/ADSR editor open on a melodic row: flip the row between its own voice block and the layer's shared block |
-| Button 3 (tap) | Toggle the menu; it reopens on the page and row it was closed on. With an editor open: next editor. With the Step Trig or segment popup open: close it |
+| Button 3 (tap) | Toggle the menu; it reopens on the page and row it was closed on. With an editor open: next editor. With the Step Trig or segment popup open: close it. With the duck shape graph open: back to the Dynamics page |
 
 A SHIFT chord is latched on its digit's press and swallows the rest of that
 press, so the button's own tap/hold gesture never fires. A chord whose
@@ -74,6 +75,7 @@ from either shows it); a DEV status bar replaces it on every screen while on.
 | Prog | Del | +Add | Menu |
 | DEV | - | - | Menu |
 | ADSR editor | Type | Amp / Swg / Pit / Cut / Drv / Mix / Scn / Off (the next stop) | Next |
+| Duck shape graph | - | - | Back |
 | Filter editor | On/Off | - | Next |
 | LFO editor | On/Off | +LFO2 while LFO2 is collapsed, -LFO2 while it is open (- where LFO2 is unavailable) | Next |
 | DIST editor | - | - | Next |
@@ -167,6 +169,7 @@ FRM between 1 and 62 also narrows the LFO square into a pulse of that width
 | Chords | Slot list CH1..CH8; a slot opens Root, Type, Clear. Every edit commits at once and auditions |
 | Bounce | Shape rows Slot, Max (1, 2, 4, 8, 16 bars), Fmt, Tail, After, then Mem (read-only: the bounce's size, `ok` or `full`). Rec: `Start`; a click arms it (`Waiting` until the next pattern-period boundary), a click while waiting cancels, a click while recording (`Rec <n>/<max>`) stops it at the next boundary (`End`), then `Tail` and `Done`; a refused arm names why (`play first`, `slot used`). Cancel, Undo bounce. Four rows per clip slot: Clip n (play/mute), Clip n Lvl (5 % per detent), Clip n Tempo (Stretch / Vari), Clip n Clr. Sample (`Arm T<track>`, `Rec!`, `Rec <pct>%`, `Assign?`, one click per stage) and Smp Cancel |
 | Prog Gen | Root, Scale, Arp Q, Style, Len, Bars, Ext, Var, Seed, Generate, Undo |
+| Dynamics (dive from the FX hub) | The note-keyed duck: every note-on of one drum track lowers the chosen buses, after their FX, so reverb and echo tails pump too. Duck (OFF / ON; turning it on turns the Drums bus's Split on; `Needs Split` while it is on and Split is off, when it does nothing), Duck Src (Trk 1..5, the drum track whose hits key it), Shape (>: opens the duck shape graph, below), Depth (0..30 dB), Attack (0..50 ms), Hold (0..500 ms, 10 ms per detent), Release (10..2000 ms, 10 ms per detent; attack and release are linear in dB), Duck Main, Duck Drones, Duck Clips (OFF / ON: which buses it lowers; the Drums bus is never ducked), Vel (ON: the depth scales with the hit's velocity). Then the master limiter, which keeps the summed output under a ceiling so it stays out of the output's soft clip at any master volume and trim: Limiter (OFF / ON; while it lowers the level, ON with the gain reduction of the last block, e.g. `ON -2.4 dB`; `No RAM` if it could not get its buffer at boot), Ceiling (-12.0..0.0 dB under the soft clip's knee, 0.5 dB per detent; the knee is 0.9 of full scale, and the device's output runs 6 dB under the engine's full scale, so the default -0.5 dB is -7.4 dBFS at the output), Lim Release (10..1000 ms, 10 ms per detent: how fast the level returns), Lookahead (ON: every bus is delayed 0.67 ms so a peak is caught before it passes the ceiling; OFF: no delay, and a peak right at a block's start can pass the ceiling into the soft clip's knee). Saved with the project; a project from before them loads with the duck and the limiter off |
 | FX | Hub: one dive row per AMY bus (Bus 1 Main, Bus 2 Drums, Bus 3 Drones, Bus 4 Clips; buses 2-4 show ON / OFF for whether anything renders there), then Dynamics. A bus row opens that bus's page, in effect-chain order: Split (a toggle on buses 2 and 3, read-only on 1 and 4), the distortion rows, EQ, chorus, echo, reverb, the compressor, Level (the bus trim, 0..200 %). Compressor rows: Comp (OFF / ON with the gain reduction it applies now, `ON -4.2` in dB), Comp Thr (-48..0 dB re the mix's full scale), Comp Ratio (1.0:1..20.0:1, 0.5 per detent below 4:1, 1.0 above, then inf:1), Comp Knee (0..12 dB), Comp Atk (0.7..50.0 ms; 0.1 ms per detent below 2 ms, 0.5 below 10 ms, then 1), Comp Rel (20..2000 ms; 10 ms per detent below 200, 50 below 1000, then 100), Comp Makeup (0..24 dB), Comp Mix (0..100 %, 5 % per detent: the compressed gain blended with the dry signal), Comp SC (Self, or Bus 1..4 by name: the bus whose signal, after its FX and before any dynamics, drives the compressor), Comp SCF (OFF, LP 1..100 from 20 kHz down to 60 Hz, HP 1..100 from 20 Hz up to 2 kHz: a filter on the key only; 1 per detent below 10, then 5). Saved with the project; a project from before it loads with every compressor off |
 | Dynamics (dive from the FX hub) | The note-keyed duck: every note-on of one drum track lowers the chosen buses, after their FX, so reverb and echo tails pump too. Duck (OFF / ON; turning it on turns the Drums bus's Split on; `Needs Split` while it is on and Split is off, when it does nothing), Duck Src (Trk 1..5, the drum track whose hits key it), Depth (0..30 dB), Attack (0..50 ms), Hold (0..500 ms, 10 ms per detent), Release (10..2000 ms, 10 ms per detent; attack and release are linear in dB), Duck Main, Duck Drones, Duck Clips (OFF / ON: which buses it lowers; the Drums bus is never ducked), Vel (ON: the depth scales with the hit's velocity). Then the master limiter, which keeps the summed output under a ceiling so it stays out of the output's soft clip at any master volume and trim: Limiter (OFF / ON; while it lowers the level, ON with the gain reduction of the last block, e.g. `ON -2.4 dB`; `No RAM` if it could not get its buffer at boot), Ceiling (-12.0..0.0 dB under the soft clip's knee, 0.5 dB per detent; the knee is 0.9 of full scale, and the device's output runs 6 dB under the engine's full scale, so the default -0.5 dB is -7.4 dBFS at the output), Lim Release (10..1000 ms, 10 ms per detent: how fast the level returns), Lookahead (ON: every bus is delayed 0.67 ms so a peak is caught before it passes the ceiling; OFF: no delay, and a peak right at a block's start can pass the ceiling into the soft clip's knee). Saved with the project; a project from before them loads with the duck and the limiter off |
 | Settings | Preset FX, Stop (RING / CUT / CUT 1/4 / FADE), Fade (1/4, 1 BAR, 2 BAR, 4 BAR), Start (TAILS / SILENT), Phrase (OFF, 2, 4, 8, 16, 32 BAR: the bars per phrase of the Mixer header clock, display only; saved with the project) |
@@ -210,6 +213,37 @@ selected and adjusted with the encoder.
 
 Routing depth steps per detent: on PIT 0.01 octave below 0.2, 0.05 from 0.2 to 1.0, 0.25 from 1.0 (turning back toward 0 takes the finer step at a boundary: 1.00 -> 0.95, 0.20 -> 0.19); 0.05 on MIX and SCN, 0.25 octave on CUT and DRV.
 Live preview: edits sound at once; cancel restores.
+
+## Duck shape graph
+
+Opened by clicking the Dynamics page's Shape row. The duck drawn as the gain
+it takes away: up from 0 dB at the bottom to Depth (the top is 30 dB) over
+Attack, flat over Hold, down to 0 over Release, linear in dB as the duck
+runs. Points A (attack end), H (hold end) and R (release end). The time axis
+is linear and spans one beat at the current tempo, or the fewest whole beats
+that hold Attack + Hold + Release; a dotted line marked K stands on every
+beat, where the next kick of a four-on-the-floor lands. A tempo change while
+the graph is open rescales it.
+
+Top bar: `DUCK Trk<n>` (Duck Src), the selected point's values (`A5ms -9dB`,
+`H20ms`, `R200ms`; on A while adjusting, `>` marks the value the encoder
+moves), and under the label the shape's length in beats at the current tempo
+(`0.48b`), or `OFF` / `SPLIT` while the duck is off or waits for the Drums
+bus's Split (the graph still edits the values).
+
+| Input | Action |
+|---|---|
+| Encoder turn, selecting | Move between A, H and R (clamped at the ends) |
+| Encoder click | Enter / leave adjusting the selected point. On A: depth, then attack time, then back to selecting |
+| Encoder turn, adjusting | A depth: 1 dB per detent (0..30 dB). A, H, R time: the segment grows or shrinks about 8 % per detent, by at least 1 ms (Attack, 0..50 ms) or 10 ms (Hold 0..500 ms, Release 10..2000 ms), and lands on that step |
+| Button 3 (tap) | Back to the Dynamics page, on the Shape row, keeping the values |
+| Button 0 (tap) | The same |
+| Button 0 (hold) | Cancel: restore the four values the graph opened with, and go back |
+
+Every step writes its row's value at once, so the change is heard while the
+loop plays, and the Depth, Attack, Hold and Release rows show the same
+numbers. Moving a point changes only its own segment: the later points move
+with it.
 
 ## Filter editor
 
