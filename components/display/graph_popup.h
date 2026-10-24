@@ -55,10 +55,17 @@ typedef enum {
  * points as [origin, Attack-peak, Decay/Sustain, Release-end] and adds
  * role-aware clamping (monotonic time; A.y pinned to 1.0, R.y to 0.0; only the
  * sustain level free in Y), an area fill, A/D/S/R labels, and bottom-margin
- * time ticks. Still AMY-agnostic: it knows the point ROLES, not ms. */
+ * time ticks. AHR draws, fills and ticks as ADSR does, over the 4 points
+ * [origin, Attack-end, Hold-end, Release-end]: the attack end is free on both
+ * axes (time, and the level the curve rises to), the hold end sits at the
+ * attack end's level and moves in X only, the release end is pinned to 0 and
+ * moves in X only; A/H/R labels, plus the optional marks
+ * (graph_popup_set_marks). Both keep the origin pinned at (0,0) and out of
+ * the cursor's reach. Still AMY-agnostic: they know the point ROLES, not ms. */
 typedef enum {
     GPOPUP_STYLE_PLAIN = 0,
     GPOPUP_STYLE_ADSR  = 1,
+    GPOPUP_STYLE_AHR   = 2,
 } gpopup_style_t;
 
 /* Optional per-segment curve shaping. Called per plot column with the segment's
@@ -101,6 +108,12 @@ typedef struct {
      * because the real floor is in the host's units (ms) and its normalised
      * equivalent shifts with the time axis. Default GPOPUP_DEFAULT_MIN_X_GAP. */
     float           min_x_gap;
+    /* AHR style: normalised X of dotted lines across the plot, each labelled
+     * mark_label (0 = no label) at its top. Host-filled via
+     * graph_popup_set_marks(). */
+    float           marks[GPOPUP_MAX_POINTS];
+    uint8_t         num_marks;
+    char            mark_label;
 } gpopup_t;
 
 /* ── Lifecycle ──────────────────────────────────────────────────────────── */
@@ -121,13 +134,19 @@ void graph_popup_set_min_x_gap(gpopup_t *p, float gap);
  * cursor/state. The caller should have seeded points via set_points() first. */
 void graph_popup_open(gpopup_t *p, gpopup_mode_t mode, const char *title);
 
-/* Select the rendering/editing style (PLAIN or ADSR). Safe to call any time;
- * takes effect on the next draw/edit. Default after init is PLAIN. */
+/* Select the rendering/editing style (PLAIN, ADSR or AHR). Safe to call any
+ * time; takes effect on the next draw/edit. Default after init is PLAIN. */
 void graph_popup_set_style(gpopup_t *p, gpopup_style_t style);
 
 /* Set the normalised X positions (0..1) of bottom-margin tick marks. Only drawn
- * in ADSR style. n is clamped to GPOPUP_MAX_POINTS. Pass n=0 to clear. */
+ * in ADSR and AHR style. n is clamped to GPOPUP_MAX_POINTS. Pass n=0 to clear. */
 void graph_popup_set_ticks(gpopup_t *p, const float *xs, uint8_t n);
+
+/* Set the normalised X positions (0..1) of the AHR style's marks: a dotted
+ * line across the plot at each, drawn inverted so it shows over the fill,
+ * with label (one character, 0 = none) at its top. n is clamped to
+ * GPOPUP_MAX_POINTS; xs NULL or n=0 clears. Not drawn in other styles. */
+void graph_popup_set_marks(gpopup_t *p, const float *xs, uint8_t n, char label);
 
 /* ADSR style: lock the sustain point's X (decay time); the host derives and
  * writes S.x. The point stays Y-editable. No-op outside ADSR style. */

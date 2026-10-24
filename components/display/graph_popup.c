@@ -15,6 +15,13 @@
  * and NaN->int is undefined behaviour. */
 static inline float clampf01(float v) { return SEQ_CLAMP_F32(v, 0.0f, 1.0f); }
 
+/* The envelope styles share the layout, fill, ticks and pinned origin; they
+ * differ only in the point roles (see gpopup_style_t). */
+static inline bool env_style(const gpopup_t *p)
+{
+    return p->style == GPOPUP_STYLE_ADSR || p->style == GPOPUP_STYLE_AHR;
+}
+
 /* Inset (in px) of the plot region inside the box border. Leaves room for the
  * frame and an optional title strip at the top. */
 #define GPOPUP_PAD_X    4
@@ -42,7 +49,7 @@ static void plot_rect(const gpopup_t *p,
 {
     /* ADSR style has no internal title strip (host draws the top bar), uses
      * tighter insets, and reserves 3px at the bottom for tick marks. */
-    bool adsr = (p->style == GPOPUP_STYLE_ADSR);
+    bool adsr = env_style(p);
     uint8_t top_pad = adsr ? 2 : (GPOPUP_PAD_TOP + (p->title ? GPOPUP_TITLE_H : 0));
     uint8_t bot_pad = adsr ? (GPOPUP_PAD_BOT + 3) : GPOPUP_PAD_BOT;
     uint8_t side_pad = adsr ? 2 : GPOPUP_PAD_X;
@@ -103,8 +110,8 @@ void graph_popup_set_points(gpopup_t *p, const gpopup_point_t *pts, uint8_t n)
     }
     p->num_points = n;
     if (p->cursor >= n) p->cursor = (n > 0) ? (uint8_t)(n - 1) : 0;
-    /* Keep the cursor off the fixed origin in ADSR style. */
-    if (p->style == GPOPUP_STYLE_ADSR && n >= 2 && p->cursor == 0) p->cursor = 1;
+    /* Keep the cursor off the fixed origin in ADSR and AHR style. */
+    if (env_style(p) && n >= 2 && p->cursor == 0) p->cursor = 1;
     adsr_apply_constraints(p);
 }
 
@@ -137,6 +144,19 @@ void graph_popup_set_ticks(gpopup_t *p, const float *xs, uint8_t n)
     p->num_ticks = n;
 }
 
+void graph_popup_set_marks(gpopup_t *p, const float *xs, uint8_t n, char label)
+{
+    if (!p) return;
+    if (n > GPOPUP_MAX_POINTS) n = GPOPUP_MAX_POINTS;
+    if (xs) {
+        for (uint8_t i = 0; i < n; ++i) p->marks[i] = clampf01(xs[i]);
+    } else {
+        n = 0;
+    }
+    p->num_marks = n;
+    p->mark_label = label;
+}
+
 void graph_popup_set_adsr_lock_sx(gpopup_t *p, bool lock)
 {
     if (!p) return;
@@ -160,19 +180,26 @@ void graph_popup_set_xstep(gpopup_t *p, gpopup_xstep_fn fn)
  * end)] - index roles assume the host's standard 4-point ADSR seed:
  *   - X monotonic with a minimum gap so points can't cross or collapse.
  *   - origin pinned to (0,0); A.y pinned to 1.0; R.y pinned to 0.0.
- *   - only D's Y (the sustain level) is freely movable. */
+ *   - only D's Y (the sustain level) is freely movable.
+ * AHR: [origin, A(attack end), H(hold end), R(release end)], same X rule;
+ * A's Y is the free level, H.y follows it, R.y pinned to 0.0. */
 static void adsr_apply_constraints(gpopup_t *p)
 {
-    if (p->style != GPOPUP_STYLE_ADSR || p->num_points < 4) return;
+    if (!env_style(p) || p->num_points < 4) return;
 
     gpopup_point_t *pt = p->points;
 
     /* Role-fixed Y levels. */
     pt[0].x = 0.0f; pt[0].y = 0.0f;   /* origin       */
-    pt[1].y = 1.0f;                   /* attack peak  */
+    if (p->style == GPOPUP_STYLE_AHR) {
+        pt[1].y = clampf01(pt[1].y);  /* attack end: the free level */
+        pt[2].y = pt[1].y;            /* hold end at that level      */
+    } else {
+        pt[1].y = 1.0f;               /* attack peak  */
+        /* pt[2].y is the sustain level — left as edited, just bounded 0..1. */
+        pt[2].y = clampf01(pt[2].y);
+    }
     pt[3].y = 0.0f;                   /* release end  */
-    /* pt[2].y is the sustain level — left as edited, just bounded 0..1. */
-    pt[2].y = clampf01(pt[2].y);
 
     /* Monotonic X with a minimum gap: forward pass bounds each point below by
      * its predecessor + gap, backward pass keeps an earlier point from being
@@ -190,9 +217,11 @@ static void adsr_apply_constraints(gpopup_t *p)
 }
 
 /* Whether the selected point's Y is editable in ADSR style. Only the sustain
- * point (index 2) has a free level; A/R levels are role-fixed. */
+ * point (index 2) has a free level; A/R levels are role-fixed. In AHR style
+ * only the attack end (1) carries the level. */
 static bool adsr_y_editable(const gpopup_t *p, uint8_t idx)
 {
+    if (p->style == GPOPUP_STYLE_AHR) return (idx == 1);
     if (p->style != GPOPUP_STYLE_ADSR) return true;
     return (idx == 2);
 }
@@ -202,18 +231,20 @@ static bool adsr_y_editable(const gpopup_t *p, uint8_t idx)
  * auto-derived decay time. A and R stay X-editable; the origin never is. */
 static bool adsr_x_editable(const gpopup_t *p, uint8_t idx)
 {
-    if (p->style != GPOPUP_STYLE_ADSR) return true;
+    if (!env_style(p)) return true;
     if (idx == 0) return false;                 /* origin is pinned */
-    if (p->adsr_lock_sx && idx == 2) return false; /* S.x host-owned */
+    if (p->style == GPOPUP_STYLE_ADSR && p->adsr_lock_sx && idx == 2)
+        return false;                           /* S.x host-owned */
     return true;
 }
 
 /* True when a point moves on BOTH axes: the explicit-decay sustain point
- * (lock_sx off) carries decay time (X) and sustain level (Y). With lock_sx on
- * no point is dual-free and the two-axis handling below stays dormant. */
+ * (lock_sx off) carries decay time (X) and sustain level (Y), the AHR attack
+ * end attack time and level. With lock_sx on no ADSR point is dual-free and
+ * the two-axis handling below stays dormant there. */
 static bool adsr_point_dual_free(const gpopup_t *p, uint8_t idx)
 {
-    return p->style == GPOPUP_STYLE_ADSR
+    return env_style(p)
         && adsr_x_editable(p, idx) && adsr_y_editable(p, idx);
 }
 
@@ -223,7 +254,7 @@ static bool adsr_point_dual_free(const gpopup_t *p, uint8_t idx)
  * (non-ADSR) editor honour the manual adjust_axis_y flag. */
 static bool adsr_effective_axis_is_y(const gpopup_t *p, uint8_t idx)
 {
-    if (p->style != GPOPUP_STYLE_ADSR) return p->adjust_axis_y;
+    if (!env_style(p)) return p->adjust_axis_y;
     if (adsr_y_editable(p, idx) && !adsr_x_editable(p, idx)) return true;
     if (adsr_x_editable(p, idx) && !adsr_y_editable(p, idx)) return false;
     /* Both free (explicit-decay sustain): honour the axis flag. Neither free
@@ -293,7 +324,7 @@ void graph_popup_draw(u8g2_t *u8g2, const gpopup_t *p)
 {
     if (!u8g2 || !p || !p->active) return;
 
-    const bool adsr = (p->style == GPOPUP_STYLE_ADSR);
+    const bool adsr = env_style(p);   /* ADSR or AHR */
 
     /* ADSR style is full-screen and framed by the host's top bar, so it skips
      * the rounded border for max plot area. */
@@ -371,6 +402,32 @@ void graph_popup_draw(u8g2_t *u8g2, const gpopup_t *p)
         }
     }
 
+    /* AHR marks: dotted lines across the plot, XOR-drawn so they read over the
+     * fill too, each label on a cleared pad at the top (left of the line when
+     * it has no room to the right). */
+    if (p->style == GPOPUP_STYLE_AHR && p->num_marks > 0) {
+        u8g2_SetFont(u8g2, u8g2_font_4x6_tr);
+        int right = (int)(plot_x + plot_w - 1);
+        for (uint8_t i = 0; i < p->num_marks; ++i) {
+            int mx = (int)(plot_x + clampf01(p->marks[i]) * (plot_w - 1));
+            u8g2_SetDrawColor(u8g2, 2);
+            for (int yy = (int)plot_y; yy < baseline; yy += 2) {
+                u8g2_DrawPixel(u8g2, (uint8_t)mx, (uint8_t)yy);
+            }
+            u8g2_SetDrawColor(u8g2, 1);
+            if (p->mark_label) {
+                char lb[2] = { p->mark_label, 0 };
+                int lw = (int)u8g2_GetStrWidth(u8g2, lb);
+                int lx = (mx + 2 + lw <= right) ? mx + 2 : mx - 1 - lw;
+                u8g2_SetDrawColor(u8g2, 0);
+                u8g2_DrawBox(u8g2, (uint8_t)(lx - 1), (uint8_t)plot_y,
+                             (uint8_t)(lw + 1), 7);
+                u8g2_SetDrawColor(u8g2, 1);
+                u8g2_DrawStr(u8g2, (uint8_t)lx, (uint8_t)(plot_y + 6), lb);
+            }
+        }
+    }
+
     /* ADSR: minimal time tick marks in the bottom margin (just under the axis).
      * Spacing reflects the host's (possibly non-linear) time->X mapping. */
     if (adsr && p->num_ticks > 0) {
@@ -392,8 +449,12 @@ void graph_popup_draw(u8g2_t *u8g2, const gpopup_t *p)
 
     /* Edit-mode markers + cursor highlight. */
     if (p->mode == GPOPUP_MODE_EDIT) {
-        /* ADSR letter labels for the editable points (A, D/S, R). */
+        /* Letter labels for the editable points: A, D/S, R (ADSR), A, H, R
+         * (AHR). */
         static const char adsr_letters[4] = { 0, 'A', 'S', 'R' };
+        static const char ahr_letters[4]  = { 0, 'A', 'H', 'R' };
+        const char *letters = (p->style == GPOPUP_STYLE_AHR) ? ahr_letters : adsr_letters;
+        int prev_lx = -100, prev_ly = -100;   /* AHR: the last label drawn */
 
         for (uint8_t i = 0; i < p->num_points; ++i) {
             int cx, cy;
@@ -403,8 +464,8 @@ void graph_popup_draw(u8g2_t *u8g2, const gpopup_t *p)
              * sustain marker reads 'D' while its decay-time (X) axis is being
              * adjusted, 'S' otherwise, so the dual-axis point shows which
              * value the encoder moves. */
-            char letter = adsr_letters[i];
-            if (i == 2 && i == p->cursor && p->editing_value
+            char letter = (i < 4) ? letters[i] : 0;
+            if (p->style == GPOPUP_STYLE_ADSR && i == 2 && i == p->cursor && p->editing_value
                 && adsr_point_dual_free(p, i) && !adsr_effective_axis_is_y(p, i)) {
                 letter = 'D';
             }
@@ -414,14 +475,38 @@ void graph_popup_draw(u8g2_t *u8g2, const gpopup_t *p)
                 int lx = cx - 2;
                 int ly = cy - 4;            /* sit above the disc */
                 if (ly < (int)plot_y + 6) ly = cy + 11; /* flip below if cramped */
-                lx = SEQ_CLAMP_INT(lx, (int)plot_x, (int)(plot_x + plot_w - 5));
+                /* AHR: attack and hold often sit a few px apart at the same
+                 * level; step a label right of the one before it, and keep
+                 * the pads below off the Y axis. */
+                int lx_min = (int)plot_x;
+                if (p->style == GPOPUP_STYLE_AHR) {
+                    lx_min += 3;
+                    if (ly > prev_ly - 8 && ly < prev_ly + 8 && lx < prev_lx + 8) {
+                        lx = prev_lx + 8;
+                    }
+                }
+                lx = SEQ_CLAMP_INT(lx, lx_min, (int)(plot_x + plot_w - 5));
+                prev_lx = lx;
+                prev_ly = ly;
                 if (i == p->cursor) {
-                    /* Emphasise the selected label with an inverted pad. */
+                    /* Emphasise the selected label with an inverted pad (AHR:
+                     * inside a cleared border, so it stands out on the fill). */
+                    if (p->style == GPOPUP_STYLE_AHR) {
+                        u8g2_SetDrawColor(u8g2, 0);
+                        u8g2_DrawBox(u8g2, (uint8_t)(lx - 2), (uint8_t)(ly - 7), 9, 10);
+                        u8g2_SetDrawColor(u8g2, 1);
+                    }
                     u8g2_DrawBox(u8g2, (uint8_t)(lx - 1), (uint8_t)(ly - 6), 7, 8);
                     u8g2_SetDrawColor(u8g2, 0);
                     u8g2_DrawStr(u8g2, (uint8_t)lx, (uint8_t)ly, lb);
                     u8g2_SetDrawColor(u8g2, 1);
                 } else {
+                    if (p->style == GPOPUP_STYLE_AHR) {
+                        /* A deep shape puts the labels on the fill: clear a pad. */
+                        u8g2_SetDrawColor(u8g2, 0);
+                        u8g2_DrawBox(u8g2, (uint8_t)(lx - 2), (uint8_t)(ly - 7), 9, 10);
+                        u8g2_SetDrawColor(u8g2, 1);
+                    }
                     u8g2_DrawStr(u8g2, (uint8_t)lx, (uint8_t)ly, lb);
                 }
             }
@@ -470,8 +555,8 @@ gpopup_result_t graph_popup_handle_encoder(gpopup_t *p, long delta)
         return GPOPUP_RESULT_NONE;
     }
 
-    /* In ADSR style the origin (index 0) is fixed and not selectable. */
-    long min_idx = (p->style == GPOPUP_STYLE_ADSR) ? 1 : 0;
+    /* In ADSR and AHR style the origin (index 0) is fixed and not selectable. */
+    long min_idx = env_style(p) ? 1 : 0;
 
     if (!p->editing_value) {
         /* Selecting: move the cursor between points, clamped to ends. */
@@ -514,8 +599,8 @@ gpopup_result_t graph_popup_handle_button(gpopup_t *p)
         return GPOPUP_RESULT_CONFIRMED;
     }
     /* EDIT mode. A dual-axis point carries two values on one marker, so a
-     * single toggle can't reach both: cycle select -> level (Y) -> decay time
-     * (X) -> select. Single-axis points keep the plain select/adjust toggle. */
+     * single toggle can't reach both: cycle select -> level (Y) -> time (X)
+     * -> select. Single-axis points keep the plain select/adjust toggle. */
     if (adsr_point_dual_free(p, p->cursor)) {
         if (!p->editing_value) {
             p->editing_value = true;
