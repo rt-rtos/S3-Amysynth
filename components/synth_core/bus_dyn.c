@@ -178,6 +178,11 @@ void bus_dyn_clamp_params(bus_dyn_params_t *p)
 /* The synth whose note output is on; -1 for none. UI task. */
 static int16_t s_key_synth = -1;
 
+/* False if AMY could not allocate the note-output records at init: the duck
+ * then has no trigger and the Dynamics page shows it (bus_dyn_duck_available).
+ * UI task. */
+static bool s_duck_avail = true;
+
 /* Velocity on control output 0, pitch and gate parked on output 3:
  * iG1,3,3,0. */
 static void key_output_on(uint8_t synth)
@@ -194,9 +199,15 @@ static void key_sync(bool force)
     if (bus_dyn_rt_load(&g_bus_dyn_rt.duck[BUS_DYN_DUCK_ON]))
         want = (int16_t)(SEQ_DRUM_SYNTH_BASE + bus_dyn_rt_load(&g_bus_dyn_rt.duck[BUS_DYN_DUCK_SRC]));
     if (want == s_key_synth && !force) return;
+    /* note_output_config rewrites the source synth's note-output record, which
+     * note_output_handle_event reads on the render task under amy_queue_lock.
+     * Hold the lock across the rewrite so a hit landing mid-update cannot read
+     * num_held while note_output_all_off has it part-way to zero. */
+    amy_grab_lock();
     if (s_key_synth >= 0 && s_key_synth != want)
         note_output_config((uint8_t)s_key_synth, NOTE_OUTPUT_OFF, NULL, 0);
     if (want >= 0) key_output_on((uint8_t)want);
+    amy_release_lock();
     s_key_synth = want;
 }
 
@@ -225,14 +236,20 @@ void bus_dyn_init(void)
     bus_dyn_params_t p;
     bus_dyn_defaults(&p);
     store_fields(&p);
-    /* Every drum synth's note-output record now, while nothing else runs:
-     * AMY allocates its table and records on the first configure of each
-     * synth, and the render task and the ingest pump read them unlocked.
-     * Later configures only rewrite fields. */
+    /* Allocate every drum synth's note-output record now. AMY allocates its
+     * table and the record on the first configure of a synth; doing it here,
+     * under the lock, keeps the later configures (which only rewrite fields)
+     * off the allocator while the render task may be reading. If the table
+     * fails to allocate the duck has no trigger: mark it unavailable so the
+     * page shows it instead of claiming ON. */
+    amy_grab_lock();
     for (uint8_t t = 0; t < SEQ_TRACKS; t++) {
-        key_output_on((uint8_t)(SEQ_DRUM_SYNTH_BASE + t));
-        note_output_config((uint8_t)(SEQ_DRUM_SYNTH_BASE + t), NOTE_OUTPUT_OFF, NULL, 0);
+        uint8_t s = (uint8_t)(SEQ_DRUM_SYNTH_BASE + t);
+        key_output_on(s);
+        if (t == 0) s_duck_avail = note_output_mode_for(s) == NOTE_OUTPUT_CV_GATE;
+        note_output_config(s, NOTE_OUTPUT_OFF, NULL, 0);
     }
+    amy_release_lock();
     s_key_synth = -1;
     bus_dyn_lim_init();
     store(&g_bus_dyn_rt.split_ok, fx_group_is_split(FX_GROUP_DRUMS) ? 1 : 0);
@@ -300,6 +317,11 @@ void bus_dyn_apply_params(const bus_dyn_params_t *p)
 {
     store_fields(p);
     key_sync(true);
+}
+
+bool bus_dyn_duck_available(void)
+{
+    return s_duck_avail;
 }
 
 bool bus_dyn_duck_needs_split(void)

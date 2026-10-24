@@ -189,6 +189,10 @@ void bus_dyn_apply_params(const bus_dyn_params_t *p);
  * then doing nothing. UI task. */
 bool bus_dyn_duck_needs_split(void);
 
+/* False if the note-output records could not be allocated at init, so the duck
+ * has no trigger. UI task. */
+bool bus_dyn_duck_available(void);
+
 /* Periodic UI-task service (the 50 ms frame): publishes the Drums split
  * state to the render task. Two compares while it is unchanged. */
 void bus_dyn_service(void);

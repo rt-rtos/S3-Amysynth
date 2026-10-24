@@ -53,7 +53,8 @@ const menu_item_view_t *dyn_menu_build_items(void)
     int32_t on = bus_dyn_get_duck(BUS_DYN_DUCK_ON);
     snprintf(s_items[DYN_DUCK].label, MENU_LABEL_LEN, "Duck");
     snprintf(s_items[DYN_DUCK].value, MENU_VALUE_LEN, "%s",
-             !on ? "OFF" : bus_dyn_duck_needs_split() ? "Needs Split" : "ON");
+             !on ? "OFF" : !bus_dyn_duck_available() ? "No Key"
+                 : bus_dyn_duck_needs_split() ? "Needs Split" : "ON");
 
     snprintf(s_items[DYN_DUCK_SRC].label, MENU_LABEL_LEN, "Duck Src");
     snprintf(s_items[DYN_DUCK_SRC].value, MENU_VALUE_LEN, "Trk %u",
