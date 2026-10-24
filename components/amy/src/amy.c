@@ -2908,9 +2908,9 @@ int16_t * amy_fill_buffer() {
             int16_t sample;
 
             // TODO -- the esp stuff here could sit outside of AMY
-            // LOCAL EDIT (S3-Amysynth): no ESP halving. This build outputs over USB, not
-            // AMY's I2S, whose MSB slots needed it against I2S-format DACs (#1169).
-            // Teensy 4.x drops a bit to stop hard wrapping through AudioOutputPT8211 (#425).
+            // LOCAL EDIT (S3-Amysynth): no ESP halving; it undid MSB-slot I2S read one bit late
+            // by I2S-format DACs, now framed as Philips in esp32_setup_i2s() (#1169).
+            // Teensy 4.x: drop a bit to stop hard wrapping through AudioOutputPT8211 (#425); the cause there is not known.
 #if defined(__IMXRT1062__)
             uintval >>= 1;
 #endif

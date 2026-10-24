@@ -38,7 +38,7 @@ mindmap
       Saw LUT in DRAM
       IDF 6.0 task signatures
       Dual-core bus sum skipped
-      ESP output halving dropped, upstream PR candidate
+      Philips I2S, no ESP output halving, upstream PR candidate
     c2{{"`**Memory and OOM**`"}}
       Delta-pool PSRAM spill
       sequencer_init guard
@@ -426,28 +426,34 @@ compile-time, so the sum reappears correctly if multicore is ever enabled.
 Local only; upstream (v1.2.200) still sums unconditionally under
 `AMY_DUALCORE`.
 
-### `src/amy.c` — no ESP output halving (upstream PR candidate)
+### `src/amy.c`, `src/i2s.c` — Philips I2S framing, no ESP output halving (upstream PR candidate)
 
 `amy_fill_buffer()` halved every output sample after the soft clip on ESP
 (not on the P4, upstream #1170) and Teensy 4.x, so the USB stream peaked at
 16383 and carried 15 bits. The halving compensated a framing mismatch in
-AMY's own I2S output: the default branch of `esp32_setup_i2s()` sends
-MSB-aligned slots, which an I2S-format DAC (a PCM510x with FMT low) reads one
-BCK late, doubling every word and wrapping anything above half scale. This
-build runs `AMY_AUDIO_IS_NONE` and outputs over USB, where nothing doubles,
-so the ESP half of the condition is gone and the stream reaches the clip
-table's full 32767. Teensy keeps its shift. Everything downstream of the
-output block reads full scale now: the USB stream, `sample_rec` recordings
-and the output watchdog (`usb_audio_watchdog.c` thresholds doubled with it).
+AMY's own I2S: the default branch of `esp32_setup_i2s()` used MSB-aligned
+slots on both channels, which an I2S-format part (PCM5101 DAC, PCM1808 ADC,
+FMT low) reads one BCK late. Output arrived doubled and the halving undid
+it; input arrived doubled too and wrapped above half scale.
 
-The upstream PR (#1169; branch `fix/esp-i2s-philips-framing`) makes the same
-`amy.c` change and also sets `bit_shift` on the I2S TX channel in
-`esp32_setup_i2s()`; that half is not vendored because this build does not
-compile `i2s.c`. Should upstream merge the PR, this entry retires on the next
-sync.
+Both halves are vendored: the ESP half of the `#if` is gone, and both
+channels use `I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG` (differs from the MSB
+macro only in `bit_shift`). An S3 loopback (DOUT jumpered to DIN) showed RX
+samples where its own `bit_shift` says, also as the internal full-duplex
+slave, so RX needs Philips as well. This build runs `AMY_AUDIO_IS_NONE` and
+never calls `esp32_setup_i2s()`; the framing half is compiled but takes
+effect only once AMY drives I2S. The stream reaches the clip table's full
+32767, and everything downstream of the output block reads full scale: the
+USB stream, `sample_rec` recordings and the output watchdog
+(`usb_audio_watchdog.c` thresholds doubled with it). Teensy keeps its shift.
+
+Same change as the upstream PR for #1169 (branch
+`fix/esp-i2s-philips-framing`). Should upstream merge it, this entry retires
+on the next sync.
 
 **Rollback:** restore `(defined(ESP_PLATFORM) && !defined(CONFIG_IDF_TARGET_ESP32P4))`
-in the `#if` and halve the two watchdog thresholds.
+in the `#if`, halve the two watchdog thresholds, and put
+`I2S_STD_MSB_SLOT_DEFAULT_CONFIG` back in `esp32_setup_i2s()`.
 
 ### `src/amy.h` — 48 kHz sample rate on ESP
 
@@ -873,8 +879,9 @@ Track local, project-specific changes made against the upstream AMY component he
 
 ## 2026-10-24 — No ESP output halving
 
-- **`src/amy.c`**: the ESP half of the post-clip `uintval >>= 1` is gone; the
-  USB output reaches full scale. See the active entry. **Upstream PR
+- **`src/amy.c`, `src/i2s.c`**: the ESP half of the post-clip `uintval >>= 1`
+  is gone (USB output reaches full scale), and `esp32_setup_i2s()` frames
+  both channels as Philips. See the active entry. **Upstream PR
   candidate** (#1169, `fix/esp-i2s-philips-framing`).
 
 ## 2026-10-23 — Wavetable pitch ladder
