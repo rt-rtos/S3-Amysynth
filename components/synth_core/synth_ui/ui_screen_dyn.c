@@ -7,9 +7,10 @@
 /* ════════════════════════════════════════════════════════════════════════
  *  DYNAMICS PAGE (FX hub -> "Dynamics")
  * ════════════════════════════════════════════════════════════════════════
- * Item model for the bus dynamics stages that are not per bus (bus_dyn.h);
- * page state and input routing live in ui_screen_menu.c. Every row edits
- * bus_dyn's state through its setters; the page keeps no copy. */
+ * Item model for the bus dynamics stages that are not per bus (bus_dyn.h):
+ * the duck rows, then the limiter's; page state and input routing live in
+ * ui_screen_menu.c. Every row edits bus_dyn's state through its setters;
+ * the page keeps no copy. */
 
 typedef enum {
     DYN_DUCK = 0,
@@ -22,6 +23,10 @@ typedef enum {
     DYN_DUCK_DRONES,
     DYN_DUCK_CLIPS,
     DYN_DUCK_VEL,
+    DYN_LIM,
+    DYN_LIM_CEILING,
+    DYN_LIM_RELEASE,
+    DYN_LIM_LOOKAHEAD,
     DYN_BACK,
     DYN_COUNT
 } dyn_item_id_t;
@@ -76,6 +81,31 @@ const menu_item_view_t *dyn_menu_build_items(void)
     snprintf(s_items[DYN_DUCK_VEL].value, MENU_VALUE_LEN, "%s",
              bus_dyn_get_duck(BUS_DYN_DUCK_VEL) ? "ON" : "OFF");
 
+    /* Limiter: ON, or the last block's gain reduction while it reduces. */
+    int32_t gr = bus_dyn_lim_gr_x10db();
+    snprintf(s_items[DYN_LIM].label, MENU_LABEL_LEN, "Limiter");
+    if (!bus_dyn_get_lim(BUS_DYN_LIM_ON))
+        snprintf(s_items[DYN_LIM].value, MENU_VALUE_LEN, "OFF");
+    else if (!bus_dyn_lim_available())
+        snprintf(s_items[DYN_LIM].value, MENU_VALUE_LEN, "No RAM");
+    else if (gr > 0)
+        snprintf(s_items[DYN_LIM].value, MENU_VALUE_LEN, "ON -%u.%u dB",
+                 (unsigned)(uint8_t)((gr > 999 ? 999 : gr) / 10), (unsigned)(uint8_t)(gr % 10));
+    else
+        snprintf(s_items[DYN_LIM].value, MENU_VALUE_LEN, "ON");
+
+    int32_t ceil = bus_dyn_get_lim(BUS_DYN_LIM_CEILING);   /* dB x10 re the clip knee */
+    snprintf(s_items[DYN_LIM_CEILING].label, MENU_LABEL_LEN, "Ceiling");
+    uint8_t ceil_abs = (uint8_t)(ceil < 0 ? -ceil : ceil);
+    snprintf(s_items[DYN_LIM_CEILING].value, MENU_VALUE_LEN, "%s%u.%u dB",
+             ceil < 0 ? "-" : "", (unsigned)(ceil_abs / 10u), (unsigned)(ceil_abs % 10u));
+    snprintf(s_items[DYN_LIM_RELEASE].label, MENU_LABEL_LEN, "Lim Release");
+    snprintf(s_items[DYN_LIM_RELEASE].value, MENU_VALUE_LEN, "%u ms",
+             (unsigned)(uint16_t)bus_dyn_get_lim(BUS_DYN_LIM_RELEASE));
+    snprintf(s_items[DYN_LIM_LOOKAHEAD].label, MENU_LABEL_LEN, "Lookahead");
+    snprintf(s_items[DYN_LIM_LOOKAHEAD].value, MENU_VALUE_LEN, "%s",
+             bus_dyn_get_lim(BUS_DYN_LIM_LOOKAHEAD) ? "ON" : "OFF");
+
     snprintf(s_items[DYN_BACK].label, MENU_LABEL_LEN, "< Back");
     s_items[DYN_BACK].value[0] = '\0';
 
@@ -127,6 +157,18 @@ void dyn_menu_edit_value(uint8_t idx, int delta)
             break;
         case DYN_DUCK_VEL:
             bus_dyn_set_duck(BUS_DYN_DUCK_VEL, !bus_dyn_get_duck(BUS_DYN_DUCK_VEL));
+            break;
+        case DYN_LIM:
+            bus_dyn_set_lim(BUS_DYN_LIM_ON, !bus_dyn_get_lim(BUS_DYN_LIM_ON));
+            break;
+        case DYN_LIM_CEILING:  /* 0.5 dB per detent */
+            bus_dyn_set_lim(BUS_DYN_LIM_CEILING, bus_dyn_get_lim(BUS_DYN_LIM_CEILING) + dir * 5);
+            break;
+        case DYN_LIM_RELEASE:
+            bus_dyn_set_lim(BUS_DYN_LIM_RELEASE, bus_dyn_get_lim(BUS_DYN_LIM_RELEASE) + dir * 10);
+            break;
+        case DYN_LIM_LOOKAHEAD:
+            bus_dyn_set_lim(BUS_DYN_LIM_LOOKAHEAD, !bus_dyn_get_lim(BUS_DYN_LIM_LOOKAHEAD));
             break;
         default:
             break;

@@ -214,8 +214,8 @@ bool     fxhub_item_is_dyn(uint8_t idx);                    /* dive into Dynamic
 bool     fxhub_item_is_back(uint8_t idx);
 
 /* ─── Dynamics page, reached from the hub's Dynamics row: the note-keyed
- *     duck (item model in ui_screen_dyn.c; page state and input routing live
- *     in ui_screen_menu.c) ─────────────────────────────────────────────── */
+ *     duck and the master limiter (item model in ui_screen_dyn.c; page state
+ *     and input routing live in ui_screen_menu.c) ───────────────────────── */
 const menu_item_view_t *dyn_menu_build_items(void);
 uint8_t  dyn_menu_item_count(void);
 bool     dyn_menu_item_is_value(uint8_t idx);
