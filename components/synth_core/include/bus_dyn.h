@@ -34,6 +34,14 @@ extern "C" {
  * it. The Drums bus (1) is never ducked, and the duck does nothing while the
  * Drums group is not split (the kick would be on bus 0, ducking itself).
  *
+ * Compressor (comp[b], one per bus, after the duck on the same bus): a
+ * feedforward peak compressor keyed by its own bus or another (sc_src),
+ * the key read before any dynamics gain and scaled by the key bus's mixdown
+ * gain, so thr_db is re the mixdown's full scale. sc_filt filters the key's
+ * (L+R)/2 first: low-pass 20 kHz (-1) down to 60 Hz (-100), high-pass 20 Hz
+ * (1) up to 2 kHz (100). Gain per 32-frame sub-block, ramped per sample;
+ * mix_pct blends the gain with unity (parallel compression).
+ *
  * Limiter: keeps the mixdown's weighted bus sum at or under lim_ceiling
  * (dB re the soft clip's knee, FIRST_NONLIN = 0.90 FS; on the ESP output,
  * which AMY halves after the clip, 6.02 dB lower). Detector: the sum's peak
@@ -164,6 +172,10 @@ int32_t bus_dyn_get_duck(bus_dyn_duck_field_t f);
 bool    bus_dyn_set_duck(bus_dyn_duck_field_t f, int32_t v);
 int32_t bus_dyn_get_comp(uint8_t bus, bus_dyn_comp_field_t f);
 bool    bus_dyn_set_comp(uint8_t bus, bus_dyn_comp_field_t f, int32_t v);
+/* Gain reduction of bus's compressor, 0.1 dB units, >= 0: the smoothed gain
+ * computer output, before makeup and mix; 0 while off. The render task
+ * writes it once per block; any task reads it (one atomic word). */
+int32_t bus_dyn_get_comp_gr_x10(uint8_t bus);
 int32_t bus_dyn_get_lim(bus_dyn_lim_field_t f);
 bool    bus_dyn_set_lim(bus_dyn_lim_field_t f, int32_t v);
 

@@ -69,10 +69,17 @@ void dyn_ramp2(int32_t *l, int32_t *r, int32_t g0, int32_t g1);
 void dyn_sum_set(int32_t *s, const int32_t *x, int32_t vs);
 void dyn_sum_add(int32_t *s, const int32_t *x, int32_t vs);
 
-/* Peak |x| over one sub-block of both channels. */
-int32_t dyn_peak2(const int32_t *l, const int32_t *r);
-
 /* In place: both channels of a bus block delayed by BUS_DYN_SUB frames,
  * through carry (AMY_NCHANS * BUS_DYN_SUB words: in, the frames that open
  * the block; out, the block's last BUS_DYN_SUB frames). */
 void dyn_delay2(int32_t *buf, int32_t *carry);
+
+/* Peak over one sub-block of both channels, linked: max(|l|, |r|). */
+int32_t dyn_peak2(const int32_t *l, const int32_t *r);
+
+/* Peak over one sub-block of (L+R)/2 through a one-pole low-pass
+ * (y += a (x - y)) or its complementary high-pass (x - y); a is Q30,
+ * 1 - e^-w for w = 2 pi fc / fs. *st carries the low-pass state from one
+ * call to the next. */
+int32_t dyn_peak_lp(const int32_t *l, const int32_t *r, int32_t a, int32_t *st);
+int32_t dyn_peak_hp(const int32_t *l, const int32_t *r, int32_t a, int32_t *st);
