@@ -465,8 +465,9 @@ void input_dispatch_button(my_button_id_t button_id, button_event_t event)
 
     // MY_BUTTON_3: inside an editor, click cycles editor pages (EG0 -> EG1 ->
     // filter -> LFO1 -> LFO2 while open -> DIST); in either popup it closes; in
-    // FM link mode it ends linking; in the mixer's track rows it returns to
-    // the overview; otherwise it is the menu toggle.
+    // the duck graph it returns to the Dynamics page; in FM link mode it ends
+    // linking; in the mixer's track rows it returns to the overview; otherwise
+    // it is the menu toggle.
     if (button_id == MY_BUTTON_3) {
 #if CONFIG_SYNTH_CUSTOM_FM
         if (v == UI_VIEW_FM && synth_ui_fm_link_active()) {
@@ -480,6 +481,11 @@ void input_dispatch_button(my_button_id_t button_id, button_event_t event)
             if (event == BUTTON_SINGLE_CLICK) {
                 voice_editor_cycle();
             }
+            return;
+        }
+        if (v == UI_VIEW_DUCK) {
+            /* Back to the Dynamics page, keeping the values. */
+            if (event == BUTTON_SINGLE_CLICK) synth_ui_duck_close_commit();
             return;
         }
         if (v == UI_VIEW_STEPEDIT) {
@@ -523,6 +529,9 @@ void input_dispatch_button(my_button_id_t button_id, button_event_t event)
                 return;
             case UI_VIEW_ADSR:
                 if (event == BUTTON_PRESS_DOWN)  synth_ui_adsr_handle_button(false);
+                return;
+            case UI_VIEW_DUCK:
+                if (event == BUTTON_PRESS_DOWN)  synth_ui_duck_handle_button(false);
                 return;
             case UI_VIEW_MENU:
                 if (event == BUTTON_PRESS_DOWN) synth_ui_menu_handle_button();
@@ -572,9 +581,11 @@ void input_dispatch_button(my_button_id_t button_id, button_event_t event)
      * until the editor closes. */
     if (button_id == MY_BUTTON_0 &&
         (v == UI_VIEW_ADSR || v == UI_VIEW_FILTER || v == UI_VIEW_LFO ||
-         v == UI_VIEW_DIST || v == UI_VIEW_STEPEDIT || v == UI_VIEW_DROP_SEG)) {
+         v == UI_VIEW_DIST || v == UI_VIEW_STEPEDIT || v == UI_VIEW_DROP_SEG ||
+         v == UI_VIEW_DUCK)) {
         if (event == BUTTON_SINGLE_CLICK) {              /* tap = commit & close */
             if (v == UI_VIEW_FILTER)        synth_ui_filter_close_commit();
+            else if (v == UI_VIEW_DUCK)     synth_ui_duck_close_commit();
             else if (v == UI_VIEW_LFO)      synth_ui_lfo_close_commit();
             else if (v == UI_VIEW_DIST)     synth_ui_dist_close_commit();
             else if (v == UI_VIEW_STEPEDIT) synth_ui_stepedit_close();
@@ -582,6 +593,7 @@ void input_dispatch_button(my_button_id_t button_id, button_event_t event)
             else                            synth_ui_adsr_close_commit();
         } else if (event == BUTTON_LONG_PRESS_START) {   /* hold = cancel / discard */
             if (v == UI_VIEW_FILTER)        synth_ui_filter_handle_button(true);
+            else if (v == UI_VIEW_DUCK)     synth_ui_duck_handle_button(true);
             else if (v == UI_VIEW_LFO)      synth_ui_lfo_handle_button(true);
             else if (v == UI_VIEW_DIST)     synth_ui_dist_handle_button(true);
             else if (v == UI_VIEW_STEPEDIT) synth_ui_stepedit_close(); /* no discard path */
@@ -626,6 +638,7 @@ void input_dispatch_encoder_steps(long steps)
         case UI_VIEW_STEPEDIT: synth_ui_stepedit_handle_encoder(steps); return;
         case UI_VIEW_DROP_SEG: synth_ui_dropseg_handle_encoder(steps);  return;
         case UI_VIEW_ADSR:     synth_ui_adsr_handle_encoder(steps);     return;
+        case UI_VIEW_DUCK:     synth_ui_duck_handle_encoder(steps);     return;
         case UI_VIEW_MENU:     synth_ui_menu_handle_encoder(steps);     return;
         default:               break;  /* fall through to the mode-tail */
     }

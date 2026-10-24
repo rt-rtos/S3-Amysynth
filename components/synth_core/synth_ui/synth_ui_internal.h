@@ -92,6 +92,7 @@ void     ui_gate_format(char *buf, size_t len, uint16_t gate_pct);
  * build in the same frame. */
 uint32_t seq_view_signature(void);
 uint32_t adsr_view_signature(void);
+uint32_t duck_view_signature(void);
 uint32_t filter_view_signature(void);
 uint32_t lfo_view_signature(void);
 uint32_t dist_view_signature(void);
@@ -221,6 +222,11 @@ uint8_t  dyn_menu_item_count(void);
 bool     dyn_menu_item_is_value(uint8_t idx);
 bool     dyn_menu_item_is_back(uint8_t idx);
 void     dyn_menu_edit_value(uint8_t idx, int delta);
+/* The Shape row: a click opens the duck shape graph (synth_ui.h). */
+bool     dyn_menu_item_is_shape(uint8_t idx);
+/* Open the duck shape graph over the menu on the current duck fields, the
+ * attack point selected. Menu input path. */
+void     synth_ui_duck_open(void);
 
 /* ─── Settings page: Preset FX, the transport Stop and Start modes, the
  *     stop fade length and the clock Phrase (item model in
@@ -423,6 +429,7 @@ void     synth_ui_editors_live_service(void);
 
 /* ─── Draw wrappers (encapsulate private s_fgraph/s_lfo_view/s_adsr_popup) */
 void     synth_ui_adsr_view_draw(u8g2_t *u8g2);
+void     synth_ui_duck_view_draw(u8g2_t *u8g2);
 void     synth_ui_filter_view_draw(u8g2_t *u8g2);
 void     synth_ui_lfo_view_draw(u8g2_t *u8g2);
 void     synth_ui_dist_view_draw(u8g2_t *u8g2);

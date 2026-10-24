@@ -785,7 +785,10 @@ bool synth_ui_menu_handle_button(void)
 
     if (s_dyn_page) {
         uint8_t idx = seq_state.menu_cursor;
-        if (dyn_menu_item_is_value(idx)) {
+        if (dyn_menu_item_is_shape(idx)) {
+            /* The graph draws over the page; closing it shows this row. */
+            synth_ui_duck_open();
+        } else if (dyn_menu_item_is_value(idx)) {
             seq_state.menu_editing = !seq_state.menu_editing;
         } else if (dyn_menu_item_is_back(idx)) {
             s_dyn_page = false;

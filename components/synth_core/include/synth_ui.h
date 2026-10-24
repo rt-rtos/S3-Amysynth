@@ -389,6 +389,26 @@ void synth_ui_adsr_flip_depth_polarity(void);
  * 0..3). Applies to AMY immediately, honoring the current apply scope. */
 void synth_ui_adsr_cycle_eg_type(void);
 
+/* ── Duck shape graph (Dynamics page -> Shape) ───────────────────────────────
+ * The duck's depth, attack, hold and release (bus_dyn.h) as a curve over
+ * whole beats at the current tempo, on the ADSR editor's widget. Opened over
+ * the menu from the Dynamics page's Shape row; on close the page shows again
+ * on that row. Every point step writes its field through bus_dyn_set_duck at
+ * once; the graph keeps no copy of the shape beyond the four values held at
+ * open for cancel. Gesture-dispatcher context (encoder and button tasks),
+ * as the Dynamics rows. */
+bool synth_ui_duck_is_active(void);
+/* Encoder: in selection moves between the A, H and R points; adjusting, steps
+ * the point's segment time (attack 1 ms, hold and release 10 ms strides,
+ * about 8 % per detent above them) or, on A in its level axis, the depth by
+ * 1 dB per detent. Short press (is_long false): the widget's select ->
+ * adjust cycle, through both axes on A. Long press: restores the four values
+ * held at open and closes. Both return false while the graph is closed. */
+bool synth_ui_duck_handle_encoder(long delta);
+bool synth_ui_duck_handle_button(bool is_long);
+/* Close keeping the values (they are already written). False while closed. */
+bool synth_ui_duck_close_commit(void);
+
 /* ── Filter editor (per-synth LPF/HPF/BPF/LPF24 curve editor) ─────────────── */
 bool synth_ui_filter_is_active(void);
 void synth_ui_filter_open(void);
@@ -494,7 +514,7 @@ bool synth_ui_dropseg_handle_button(void);
  * the result, so input and draw can never disagree.
  *
  * Order (high to low): FILTER > LFO > DIST > STEPEDIT > DROP_SEG > ADSR >
- * MENU > mode-tail. The first seven are the input-capturing overlays
+ * DUCK > MENU > mode-tail. The first eight are the input-capturing overlays
  * (UI_VIEW_IS_OVERLAY); the mode-tail comes from seq_state.ui_mode when no
  * overlay is up. */
 typedef enum {
@@ -504,6 +524,7 @@ typedef enum {
     UI_VIEW_STEPEDIT,
     UI_VIEW_DROP_SEG,
     UI_VIEW_ADSR,
+    UI_VIEW_DUCK,
     UI_VIEW_MENU,
     UI_VIEW_ARP,
     UI_VIEW_DROP,
@@ -518,7 +539,7 @@ typedef enum {
     UI_VIEW_COUNT
 } ui_view_id_t;
 
-/* True for the seven leading overlays, which capture encoder/button input
+/* True for the eight leading overlays, which capture encoder/button input
  * outright ahead of any mode screen. */
 #define UI_VIEW_IS_OVERLAY(v)  ((v) <= UI_VIEW_MENU)
 

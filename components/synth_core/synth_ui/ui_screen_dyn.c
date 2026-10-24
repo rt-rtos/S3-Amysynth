@@ -10,11 +10,13 @@
  * Item model for the bus dynamics stages that are not per bus (bus_dyn.h):
  * the duck rows, then the limiter's; page state and input routing live in
  * ui_screen_menu.c. Every row edits bus_dyn's state through its setters;
- * the page keeps no copy. */
+ * the page keeps no copy. Shape opens the duck's graph (ui_duck_graph.c),
+ * a second view of Depth, Attack, Hold and Release. */
 
 typedef enum {
     DYN_DUCK = 0,
     DYN_DUCK_SRC,
+    DYN_DUCK_SHAPE,
     DYN_DUCK_DEPTH,
     DYN_DUCK_ATTACK,
     DYN_DUCK_HOLD,
@@ -56,6 +58,9 @@ const menu_item_view_t *dyn_menu_build_items(void)
     snprintf(s_items[DYN_DUCK_SRC].label, MENU_LABEL_LEN, "Duck Src");
     snprintf(s_items[DYN_DUCK_SRC].value, MENU_VALUE_LEN, "Trk %u",
              (unsigned)(uint8_t)(bus_dyn_get_duck(BUS_DYN_DUCK_SRC) + 1));
+
+    snprintf(s_items[DYN_DUCK_SHAPE].label, MENU_LABEL_LEN, "Shape");
+    snprintf(s_items[DYN_DUCK_SHAPE].value, MENU_VALUE_LEN, ">");
 
     snprintf(s_items[DYN_DUCK_DEPTH].label, MENU_LABEL_LEN, "Depth");
     snprintf(s_items[DYN_DUCK_DEPTH].value, MENU_VALUE_LEN, "%u dB",
@@ -114,7 +119,12 @@ const menu_item_view_t *dyn_menu_build_items(void)
 
 bool dyn_menu_item_is_value(uint8_t idx)
 {
-    return idx < DYN_BACK;
+    return idx < DYN_BACK && idx != DYN_DUCK_SHAPE;
+}
+
+bool dyn_menu_item_is_shape(uint8_t idx)
+{
+    return idx == DYN_DUCK_SHAPE;
 }
 
 bool dyn_menu_item_is_back(uint8_t idx)
