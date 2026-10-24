@@ -210,7 +210,17 @@ void     mixer_build_view(mixer_view_t *out);
 const menu_item_view_t *fxhub_build_items(void);
 uint8_t  fxhub_item_count(void);
 bool     fxhub_item_is_bus(uint8_t idx, uint8_t *bus_out);  /* dive into a bus */
+bool     fxhub_item_is_dyn(uint8_t idx);                    /* dive into Dynamics */
 bool     fxhub_item_is_back(uint8_t idx);
+
+/* ─── Dynamics page, reached from the hub's Dynamics row: the note-keyed
+ *     duck (item model in ui_screen_dyn.c; page state and input routing live
+ *     in ui_screen_menu.c) ─────────────────────────────────────────────── */
+const menu_item_view_t *dyn_menu_build_items(void);
+uint8_t  dyn_menu_item_count(void);
+bool     dyn_menu_item_is_value(uint8_t idx);
+bool     dyn_menu_item_is_back(uint8_t idx);
+void     dyn_menu_edit_value(uint8_t idx, int delta);
 
 /* ─── Settings page: Preset FX, the transport Stop and Start modes, the
  *     stop fade length and the clock Phrase (item model in

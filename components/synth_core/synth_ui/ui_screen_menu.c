@@ -88,6 +88,9 @@ static uint8_t s_main_cursor = 0;
  * lands on the bus row it came from. */
 static bool    s_fxbus_page = false;
 static uint8_t s_fxhub_cursor = 0;
+/* The Dynamics page is the hub's other sub-page (item model in
+ * ui_screen_dyn.c); Back lands on its hub row through s_fxhub_cursor. */
+static bool    s_dyn_page = false;
 /* Settings page (item model in ui_screen_settings.c). */
 static bool    s_settings_page = false;
 /* Per-layer page (item model in ui_screen_layermenu.c). */
@@ -117,6 +120,7 @@ const char *menu_page_title(void)
     if (s_layer_uni_page) return layer_uni_menu_title();
     if (s_layer_pcm_page) return layer_pcm_menu_title();
     if (s_fxbus_page) return fx_menu_title();
+    if (s_dyn_page) return "DYNAMICS";
     if (s_fx_page) return "GLOBAL FX";
     if (s_settings_page) return "SETTINGS";
 #if CONFIG_SYNTH_PROJECT_STORE
@@ -183,6 +187,13 @@ void menu_build_view(menu_view_t *out)
     if (s_fxbus_page) {
         out->items   = fx_menu_build_items();
         out->count   = fx_menu_item_count();
+        out->cursor  = seq_state.menu_cursor;
+        out->editing = seq_state.menu_editing;
+        return;
+    }
+    if (s_dyn_page) {
+        out->items   = dyn_menu_build_items();
+        out->count   = dyn_menu_item_count();
         out->cursor  = seq_state.menu_cursor;
         out->editing = seq_state.menu_editing;
         return;
@@ -477,7 +488,7 @@ static void menu_edit_value(menu_item_id_t id, int delta)
 static bool menu_on_subpage(void)
 {
     return s_layer_page || s_layer_uni_page || s_layer_pcm_page ||
-           s_fxbus_page || s_fx_page || s_settings_page ||
+           s_fxbus_page || s_dyn_page || s_fx_page || s_settings_page ||
 #if CONFIG_SYNTH_PROJECT_STORE
            s_projects_page ||
 #endif
@@ -494,6 +505,7 @@ static int menu_page_item_count(void)
            s_layer_uni_page ? (int)layer_uni_menu_item_count() :
            s_layer_pcm_page ? (int)layer_pcm_menu_item_count() :
            s_fxbus_page ? (int)fx_menu_item_count() :
+           s_dyn_page ? (int)dyn_menu_item_count() :
            s_fx_page ? (int)fxhub_item_count() :
            s_settings_page ? (int)settings_menu_item_count() :
 #if CONFIG_SYNTH_PROJECT_STORE
@@ -587,6 +599,7 @@ static void menu_clear_subpages(void)
 {
     s_fx_page = false;
     s_fxbus_page = false;
+    s_dyn_page = false;
     s_settings_page = false;
     s_layer_page = false;
     s_layer_uni_page = false;
@@ -665,6 +678,8 @@ bool synth_ui_menu_handle_encoder(long delta)
             layer_pcm_menu_edit_value(seq_state.menu_cursor, (int)delta);
         } else if (s_fxbus_page) {
             fx_menu_edit_value(seq_state.menu_cursor, (int)delta);
+        } else if (s_dyn_page) {
+            dyn_menu_edit_value(seq_state.menu_cursor, (int)delta);
         } else if (s_settings_page) {
             settings_menu_edit_value(seq_state.menu_cursor, (int)delta);
 #if CONFIG_SYNTH_PROJECT_STORE
@@ -768,10 +783,30 @@ bool synth_ui_menu_handle_button(void)
         return true;
     }
 
+    if (s_dyn_page) {
+        uint8_t idx = seq_state.menu_cursor;
+        if (dyn_menu_item_is_value(idx)) {
+            seq_state.menu_editing = !seq_state.menu_editing;
+        } else if (dyn_menu_item_is_back(idx)) {
+            s_dyn_page = false;
+            s_fx_page = true;
+            seq_state.menu_cursor  = s_fxhub_cursor;
+            seq_state.menu_editing = false;
+        }
+        s_force_redraw = true;
+        return true;
+    }
+
     if (s_fx_page) {
         uint8_t idx = seq_state.menu_cursor;
         uint8_t bus = FX_BUS_HOME;
-        if (fxhub_item_is_bus(idx, &bus)) {
+        if (fxhub_item_is_dyn(idx)) {
+            s_fxhub_cursor = seq_state.menu_cursor;
+            s_fx_page = false;
+            s_dyn_page = true;
+            seq_state.menu_cursor  = 0;
+            seq_state.menu_editing = false;
+        } else if (fxhub_item_is_bus(idx, &bus)) {
             /* Dive into that bus's FX page; park the hub cursor. */
             s_fxhub_cursor = seq_state.menu_cursor;
             fx_menu_set_bus(bus);

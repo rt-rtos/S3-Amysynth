@@ -12,7 +12,7 @@
  * routing live in ui_screen_menu.c.
  *
  * The HUB is one row per AMY bus (dive rows, showing whether the bus carries
- * anything). The Preset FX guard, which is not per-bus, is on the Settings
+ * anything), then the Dynamics dive row (ui_screen_dyn.c). The Preset FX guard, which is not per-bus, is on the Settings
  * page (ui_screen_settings.c).
  *
  * The BUS page is the global-FX model bound to one bus: three-band
@@ -32,6 +32,7 @@ typedef enum {
     FXH_BUS1,
     FXH_BUS2,
     FXH_BUS3,
+    FXH_DYN,        /* the Dynamics page: stages that span buses */
     FXH_BACK,
     FXH_COUNT
 } fxhub_item_id_t;
@@ -65,6 +66,9 @@ const menu_item_view_t *fxhub_build_items(void)
         }
     }
 
+    snprintf(s_hub_items[FXH_DYN].label, MENU_LABEL_LEN, "Dynamics");
+    snprintf(s_hub_items[FXH_DYN].value, MENU_VALUE_LEN, ">");
+
     snprintf(s_hub_items[FXH_BACK].label, MENU_LABEL_LEN, "< Back");
 
     return s_hub_items;
@@ -75,6 +79,11 @@ bool fxhub_item_is_bus(uint8_t idx, uint8_t *bus_out)
     if (idx > FXH_BUS3) return false;
     if (bus_out) *bus_out = (uint8_t)(idx - FXH_BUS0);
     return true;
+}
+
+bool fxhub_item_is_dyn(uint8_t idx)
+{
+    return idx == FXH_DYN;
 }
 
 bool fxhub_item_is_back(uint8_t idx)
