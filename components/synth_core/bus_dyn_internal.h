@@ -52,6 +52,10 @@ void bus_dyn_duck_apply(bus_dyn_block_t *blk, uint32_t key);
 void bus_dyn_comp_apply(bus_dyn_block_t *blk);
 void bus_dyn_lim_apply(bus_dyn_block_t *blk);
 
+/* The limiter's scratch and carries, one internal-RAM allocation; on
+ * failure the limiter stays unavailable. bus_dyn_init, single-threaded. */
+void bus_dyn_lim_init(void);
+
 /* ── Kernels (bus_dyn_kernels.c): planar stereo s8.23, channel c of a bus
  * block at buf + c * BUS_DYN_BS. Gains are s8.23 (BUS_DYN_UNITY = 1.0). */
 
@@ -59,3 +63,16 @@ void bus_dyn_lim_apply(bus_dyn_block_t *blk);
  * from g0 toward g1 (g0 at the first frame, g1 - step at the last, so the
  * next sub-block starting at g1 continues the line). */
 void dyn_ramp2(int32_t *l, int32_t *r, int32_t g0, int32_t g1);
+
+/* s = the mixdown's term for one bus, MUL8_SS(vs, x), over both channels
+ * of a block (AMY_NCHANS * BUS_DYN_BS words); dyn_sum_add adds it to s. */
+void dyn_sum_set(int32_t *s, const int32_t *x, int32_t vs);
+void dyn_sum_add(int32_t *s, const int32_t *x, int32_t vs);
+
+/* Peak |x| over one sub-block of both channels. */
+int32_t dyn_peak2(const int32_t *l, const int32_t *r);
+
+/* In place: both channels of a bus block delayed by BUS_DYN_SUB frames,
+ * through carry (AMY_NCHANS * BUS_DYN_SUB words: in, the frames that open
+ * the block; out, the block's last BUS_DYN_SUB frames). */
+void dyn_delay2(int32_t *buf, int32_t *carry);

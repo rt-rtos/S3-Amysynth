@@ -34,6 +34,19 @@ extern "C" {
  * it. The Drums bus (1) is never ducked, and the duck does nothing while the
  * Drums group is not split (the kick would be on bus 0, ducking itself).
  *
+ * Limiter: keeps the mixdown's weighted bus sum at or under lim_ceiling
+ * (dB re the soft clip's knee, FIRST_NONLIN = 0.90 FS; on the ESP output,
+ * which AMY halves after the clip, 6.02 dB lower). Detector: the sum's peak
+ * per 32-frame sub-block, both channels. Gains at the sub-block boundaries:
+ * the first is the last block's end gain, each next one the lowest of the
+ * release's rise from the one before and what the two sub-blocks either
+ * side need (ceiling / peak, at most 1); a linear ramp between boundaries,
+ * the same on every bus the mixdown hears. Release: per sub-block the
+ * reduction in dB shrinks by exp(-0.667 ms / lim_release_ms). Lookahead
+ * delays every bus 32 frames (0.67 ms) so the solve sees the sub-block
+ * after the block; without it a block's first sub-block can pass the
+ * ceiling (its ramp starts at the last block's gain).
+ *
  * Parameters (persisted in the project's DYNA section in this order; a
  * setter or bus_dyn_apply_params clamps into the range):
  *   duck_on 0..1 (0)               duck_src 0..SEQ_TRACKS-1 (0)
@@ -167,6 +180,14 @@ bool bus_dyn_duck_needs_split(void);
 /* Periodic UI-task service (the 50 ms frame): publishes the Drums split
  * state to the render task. Two compares while it is unchanged. */
 void bus_dyn_service(void);
+
+/* False when the limiter's scratch could not be allocated at init: lim_on
+ * is then stored and saved, and the stage does nothing. UI task. */
+bool bus_dyn_lim_available(void);
+
+/* The limiter's gain reduction over the last rendered block, dB x 10, 0
+ * while it is off or not reducing. One atomic load; any task. */
+int32_t bus_dyn_lim_gr_x10db(void);
 
 /* ── Render-side entry points ── */
 

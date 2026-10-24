@@ -234,6 +234,7 @@ void bus_dyn_init(void)
         note_output_config((uint8_t)(SEQ_DRUM_SYNTH_BASE + t), NOTE_OUTPUT_OFF, NULL, 0);
     }
     s_key_synth = -1;
+    bus_dyn_lim_init();
     store(&g_bus_dyn_rt.split_ok, fx_group_is_split(FX_GROUP_DRUMS) ? 1 : 0);
 }
 
