@@ -43,8 +43,7 @@ extern "C" {
  * mix_pct blends the gain with unity (parallel compression).
  *
  * Limiter: keeps the mixdown's weighted bus sum at or under lim_ceiling
- * (dB re the soft clip's knee, FIRST_NONLIN = 0.90 FS; on the ESP output,
- * which AMY halves after the clip, 6.02 dB lower). Detector: the sum's peak
+ * (dB re the soft clip's knee, FIRST_NONLIN = 0.90 FS). Detector: the sum's peak
  * per 32-frame sub-block, both channels. Gains at the sub-block boundaries:
  * the first is the last block's end gain, each next one the lowest of the
  * release's rise from the one before and what the two sub-blocks either
