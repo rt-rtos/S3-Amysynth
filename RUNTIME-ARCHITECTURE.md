@@ -196,11 +196,26 @@ Work that has no task of its own and rides one of the tasks above:
 
 | Runs on | Cadence | Work |
 |---|---|---|
-| render task, inside `amy_fill_buffer()` (after each bus's FX, before the mixdown), under `amy_queue_lock` | per block, once per active bus | `clip_bounce_bus_hook()` (installed as AMY's `amy_external_bus_postprocess_hook`): while a loop bounce runs, adds every source bus, post-FX, into the capture accumulator (`custompatches/clip_bounce.h`). |
+| render task, inside `amy_fill_buffer()` (after each bus's FX, before the mixdown), under `amy_render_lock` (`amy_queue_lock` released) | per block, once per active bus | `bus_dyn_bus_hook()` (installed as AMY's `amy_external_bus_postprocess_hook`, `bus_dyn.h`): keeps each bus block and dispatches at the block's last bus (below). The bounce capture `clip_bounce_bus_hook()` runs from it: while a loop bounce runs, it adds every source bus into the capture accumulator (`custompatches/clip_bounce.h`). |
 | render task, sequencer tick service | per due tick | Sequencer steps, the arp, the ball drop, ratchet trigs, chord one-shots and clip starts all reach AMY as tagged sequencer events (tag ranges in `seq_core_config.h`) and fire here; then `sequencer_core_service_tick()`. |
 | render task, after `amy_update()` returns (lock released), before the ring write | per block | `sample_rec_render_tick()` (PCM sampler, no-op unless a recording is armed), `clip_bounce_render_tick()` (moves the accumulator into the clip buffer, runs the clip player's deferred unloads and drift guard; no-op while idle), `drum_cache_render_service()`, and with `CONFIG_FILTER_SCOPE` `filter_scope_render_tick()`. |
 | `synth_ui_task`, every wake | 10 ms | `transport_stop_service()` (stop fade, cut ramp); with `CONFIG_SYNTH_CUSTOM_WT`, one slice of the custom wavetable rebuild (`wt_builder_service()`). |
-| `synth_ui_task`, frame (`ui_services()`, then `ui_render()`) | 50 ms | Absent-OLED re-probe; coalesced arp re-emit; ball drop re-simulation and re-emit (`drop_core_service()`); drone rebuilds; the software LFO steppers; `lfo_bank_service()` (bar-line phase warps for the shared LFO synths, which sit above the app slot map at `LFO_SYNTH_BASE` in `synth_slots.h`, and freeing released ones once their hold has passed); progression rows; loop bounce commit; clip player; drum cache; mixer level sends; FX drain (`amy_fx_service()`); deferred layer add/delete/row edits; the Projects queues; the bounce page; the radio service (`CONFIG_SYNTH_WIRELESS`); the output-level watchdog. |
+| `synth_ui_task`, frame (`ui_services()`, then `ui_render()`) | 50 ms | Absent-OLED re-probe; coalesced arp re-emit; ball drop re-simulation and re-emit (`drop_core_service()`); drone rebuilds; the software LFO steppers; `lfo_bank_service()` (bar-line phase warps for the shared LFO synths, which sit above the app slot map at `LFO_SYNTH_BASE` in `synth_slots.h`, and freeing released ones once their hold has passed); progression rows; loop bounce commit; clip player; drum cache; mixer level sends; FX drain (`amy_fx_service()`); the Drums split state for the duck (`bus_dyn_service()`); deferred layer add/delete/row edits; the Projects queues; the bounce page; the radio service (`CONFIG_SYNTH_WIRELESS`); the output-level watchdog. |
+
+Bus dynamics (`bus_dyn.h`) run in that hook. AMY renders every bus block
+first and then walks the buses from 0 up, each through its FX and then the
+hook, and mixes only after the walk, so at the last bus every block is final
+and none is mixed yet. The dispatcher runs there, in this order: the
+detectors (each stage reads its key from the post-FX blocks before any
+dynamics gain), the per-bus stages in place (the note-keyed duck, then the
+compressor), the bounce capture of every bus (a bounce records the buses as
+heard after their per-bus dynamics), then the master stage (the limiter).
+The duck's trigger is AMY's note output on the source drum synth:
+`bus_dyn_cv_hook()` (AMY's `amy_external_cv_output_hook`) stores the hit in
+one atomic word on whichever task adds the note event - the render task for
+a sequencer step, `amy_ingest` for a one-shot played late - and the
+dispatcher takes it with an atomic exchange. Parameters cross from the UI
+task as one relaxed atomic word per field.
 
 The Projects page's load and save requests and a project file received by
 `uart0_rx` travel as single requests in two depth-1 queues
