@@ -217,7 +217,9 @@ The duck's trigger is AMY's note output on the source drum synth:
 one atomic word on whichever task adds the note event - the render task for
 a sequencer step, `amy_ingest` for a one-shot played late - and the
 dispatcher takes it with an atomic exchange. Parameters cross from the UI
-task as one relaxed atomic word per field.
+task as one relaxed atomic word per field; each compressor's gain reduction
+goes back to the bus page the same way, one word per bus written once per
+block.
 
 The Projects page's load and save requests and a project file received by
 `uart0_rx` travel as single requests in two depth-1 queues
