@@ -2908,9 +2908,10 @@ int16_t * amy_fill_buffer() {
             int16_t sample;
 
             // TODO -- the esp stuff here could sit outside of AMY
-            // For some reason, have to drop a bit to stop hard wrapping on esp?
-            // Not applied on ESP32-P4: see https://github.com/shorepine/amy/issues/1169
-#if (defined(ESP_PLATFORM) && !defined(CONFIG_IDF_TARGET_ESP32P4)) || defined(__IMXRT1062__)
+            // LOCAL EDIT (S3-Amysynth): no ESP halving. This build outputs over USB, not
+            // AMY's I2S, whose MSB slots needed it against I2S-format DACs (#1169).
+            // Teensy 4.x drops a bit to stop hard wrapping through AudioOutputPT8211 (#425).
+#if defined(__IMXRT1062__)
             uintval >>= 1;
 #endif
             if (positive) {
