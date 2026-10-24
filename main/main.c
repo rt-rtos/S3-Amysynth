@@ -21,6 +21,7 @@
 #include "amy_helpers.h"   /* amy_helpers_set_render_task */
 #include "custompatches/sample_rec.h"
 #include "custompatches/clip_bounce.h"
+#include "bus_dyn.h"
 #include "custompatches/drum_cache.h"
 #include "custompatches/wavetable_bank.h"
 #if CONFIG_SYNTH_CUSTOM_WT
@@ -393,8 +394,11 @@ void app_main(void)
     amy_cfg.platform.multicore = 0;
     amy_cfg.platform.multithread = 0;
     amy_cfg.amy_external_sequencer_hook = main_sequencer_tick_hook;
-    /* Loop bounce capture: sums the source buses post-FX, under the lock. */
-    amy_cfg.amy_external_bus_postprocess_hook = clip_bounce_bus_hook;
+    /* Bus dynamics at the last bus of each block, then the loop bounce
+     * capture of every source bus (bus_dyn.h); the duck's trigger arrives
+     * as the source synth's note output. */
+    amy_cfg.amy_external_bus_postprocess_hook = bus_dyn_bus_hook;
+    amy_cfg.amy_external_cv_output_hook = bus_dyn_cv_hook;
     /* Every AMY arena gets an explicit cap: CONFIG_SPIRAM_USE_MALLOC is off,
      * so plain malloc never reaches PSRAM and nothing auto-places by size -
      * the caps below are the placement decision. Render-hot state stays

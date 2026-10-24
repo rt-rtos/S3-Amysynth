@@ -149,11 +149,12 @@ void     clip_bounce_service(void);
 
 /* ── Render-task (Core 1) entry points ── */
 
-/* AMY's amy_external_bus_postprocess_hook: called from amy_fill_buffer()
- * under amy_render_lock (amy_queue_lock not held; amy_render() has already
- * released it) once per active bus per block, after that bus's FX and
- * before the mixdown. buf
- * is AMY_NCHANS sequential channel blocks of len SAMPLEs. Moves ARMED to
+/* The bounce's per-bus capture, called by the bus dynamics dispatcher
+ * (bus_dyn_bus_hook, AMY's amy_external_bus_postprocess_hook) on the render
+ * task inside amy_fill_buffer(), under amy_render_lock (amy_queue_lock not
+ * held; amy_render() has already released it): once per active bus per
+ * block, bus 0 first, after that bus's FX and per-bus dynamics and before
+ * the mixdown. buf is AMY_NCHANS sequential channel blocks of len SAMPLEs. Moves ARMED to
  * RECORDING when the tick clock reaches start_tick and RECORDING to TAIL
  * (queueing the source release) when it reaches end_tick, then adds every
  * bus except FX_BUS_CLIPS into the block accumulator at the mixdown's own

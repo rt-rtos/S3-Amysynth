@@ -1,0 +1,355 @@
+/* bus_dyn.c - bus dynamics: parameters, the trigger note output and the
+ * dispatcher (contract in bus_dyn.h; render-side shapes in
+ * bus_dyn_internal.h). The stages live in bus_dyn_duck.c, bus_dyn_comp.c and
+ * bus_dyn_lim.c. */
+
+#include "bus_dyn_internal.h"
+#include "synth_slots.h"
+#include "custompatches/clip_bounce.h"
+
+bus_dyn_rt_t g_bus_dyn_rt;
+
+/* Trigger word from bus_dyn_cv_hook to the next dispatch: 0, or
+ * 0x100 | velocity. */
+static _Atomic uint32_t s_key;
+
+/* ── Field ranges ────────────────────────────────────────────────────────── */
+
+typedef struct { int16_t lo, hi; } dyn_range_t;
+
+static const dyn_range_t k_duck_range[BUS_DYN_DUCK_FIELD_COUNT] = {
+    [BUS_DYN_DUCK_ON]      = { 0, 1 },
+    [BUS_DYN_DUCK_SRC]     = { 0, SEQ_TRACKS - 1 },
+    [BUS_DYN_DUCK_DEPTH]   = { 0, 30 },
+    [BUS_DYN_DUCK_ATTACK]  = { 0, 50 },
+    [BUS_DYN_DUCK_HOLD]    = { 0, 500 },
+    [BUS_DYN_DUCK_RELEASE] = { 10, 2000 },
+    [BUS_DYN_DUCK_MASK]    = { 0, (1 << FX_BUS_COUNT) - 1 },
+    [BUS_DYN_DUCK_VEL]     = { 0, 1 },
+};
+
+static const dyn_range_t k_comp_range[BUS_DYN_COMP_FIELD_COUNT] = {
+    [BUS_DYN_COMP_ON]      = { 0, 1 },
+    [BUS_DYN_COMP_THR]     = { -48, 0 },
+    [BUS_DYN_COMP_RATIO]   = { 10, BUS_DYN_COMP_RATIO_INF },
+    [BUS_DYN_COMP_KNEE]    = { 0, 12 },
+    [BUS_DYN_COMP_ATTACK]  = { 7, 500 },
+    [BUS_DYN_COMP_RELEASE] = { 20, 2000 },
+    [BUS_DYN_COMP_MAKEUP]  = { 0, 24 },
+    [BUS_DYN_COMP_MIX]     = { 0, 100 },
+    [BUS_DYN_COMP_SC_SRC]  = { 0, FX_BUS_COUNT },
+    [BUS_DYN_COMP_SC_FILT] = { -100, 100 },
+};
+
+static const dyn_range_t k_lim_range[BUS_DYN_LIM_FIELD_COUNT] = {
+    [BUS_DYN_LIM_ON]        = { 0, 1 },
+    [BUS_DYN_LIM_CEILING]   = { -120, 0 },
+    [BUS_DYN_LIM_RELEASE]   = { 10, 1000 },
+    [BUS_DYN_LIM_LOOKAHEAD] = { 0, 1 },
+};
+
+static int32_t clamp_range(const dyn_range_t *r, int32_t v)
+{
+    return v < r->lo ? r->lo : (v > r->hi ? r->hi : v);
+}
+
+static int32_t clamp_duck(bus_dyn_duck_field_t f, int32_t v)
+{
+    v = clamp_range(&k_duck_range[f], v);
+    if (f == BUS_DYN_DUCK_MASK) v &= ~BUS_DYN_DUCK_NEVER_MASK;
+    return v;
+}
+
+/* ── Snapshot <-> fields ─────────────────────────────────────────────────── */
+
+void bus_dyn_defaults(bus_dyn_params_t *out)
+{
+    *out = (bus_dyn_params_t){
+        .duck_on = 0,
+        .duck_src = 0,
+        .duck_depth_db = BUS_DYN_DEF_DUCK_DEPTH_DB,
+        .duck_attack_ms = BUS_DYN_DEF_DUCK_ATTACK_MS,
+        .duck_hold_ms = BUS_DYN_DEF_DUCK_HOLD_MS,
+        .duck_release_ms = BUS_DYN_DEF_DUCK_RELEASE_MS,
+        .duck_bus_mask = BUS_DYN_DEF_DUCK_BUS_MASK,
+        .duck_vel = 0,
+        .lim_on = 0,
+        .lim_ceiling_x10db = BUS_DYN_DEF_LIM_CEILING_X10DB,
+        .lim_release_ms = BUS_DYN_DEF_LIM_RELEASE_MS,
+        .lim_lookahead = BUS_DYN_DEF_LIM_LOOKAHEAD,
+    };
+    for (uint8_t b = 0; b < FX_BUS_COUNT; b++) {
+        out->comp[b] = (bus_dyn_comp_t){
+            .on = 0,
+            .thr_db = BUS_DYN_DEF_COMP_THR_DB,
+            .ratio_x10 = BUS_DYN_DEF_COMP_RATIO_X10,
+            .knee_db = BUS_DYN_DEF_COMP_KNEE_DB,
+            .attack_x10ms = BUS_DYN_DEF_COMP_ATTACK_X10MS,
+            .release_ms = BUS_DYN_DEF_COMP_RELEASE_MS,
+            .makeup_db = 0,
+            .mix_pct = BUS_DYN_DEF_COMP_MIX_PCT,
+            .sc_src = 0,
+            .sc_filt = 0,
+        };
+    }
+}
+
+/* Params struct as field arrays, family by family, in field-enum order. */
+static void params_to_fields(const bus_dyn_params_t *p, int32_t duck[BUS_DYN_DUCK_FIELD_COUNT],
+                             int32_t comp[FX_BUS_COUNT][BUS_DYN_COMP_FIELD_COUNT],
+                             int32_t lim[BUS_DYN_LIM_FIELD_COUNT])
+{
+    duck[BUS_DYN_DUCK_ON]      = p->duck_on;
+    duck[BUS_DYN_DUCK_SRC]     = p->duck_src;
+    duck[BUS_DYN_DUCK_DEPTH]   = p->duck_depth_db;
+    duck[BUS_DYN_DUCK_ATTACK]  = p->duck_attack_ms;
+    duck[BUS_DYN_DUCK_HOLD]    = p->duck_hold_ms;
+    duck[BUS_DYN_DUCK_RELEASE] = p->duck_release_ms;
+    duck[BUS_DYN_DUCK_MASK]    = p->duck_bus_mask;
+    duck[BUS_DYN_DUCK_VEL]     = p->duck_vel;
+    for (uint8_t b = 0; b < FX_BUS_COUNT; b++) {
+        const bus_dyn_comp_t *c = &p->comp[b];
+        comp[b][BUS_DYN_COMP_ON]      = c->on;
+        comp[b][BUS_DYN_COMP_THR]     = c->thr_db;
+        comp[b][BUS_DYN_COMP_RATIO]   = c->ratio_x10;
+        comp[b][BUS_DYN_COMP_KNEE]    = c->knee_db;
+        comp[b][BUS_DYN_COMP_ATTACK]  = c->attack_x10ms;
+        comp[b][BUS_DYN_COMP_RELEASE] = c->release_ms;
+        comp[b][BUS_DYN_COMP_MAKEUP]  = c->makeup_db;
+        comp[b][BUS_DYN_COMP_MIX]     = c->mix_pct;
+        comp[b][BUS_DYN_COMP_SC_SRC]  = c->sc_src;
+        comp[b][BUS_DYN_COMP_SC_FILT] = c->sc_filt;
+    }
+    lim[BUS_DYN_LIM_ON]        = p->lim_on;
+    lim[BUS_DYN_LIM_CEILING]   = p->lim_ceiling_x10db;
+    lim[BUS_DYN_LIM_RELEASE]   = p->lim_release_ms;
+    lim[BUS_DYN_LIM_LOOKAHEAD] = p->lim_lookahead;
+}
+
+/* Inverse of params_to_fields; every value is already in its field's range. */
+static void fields_to_params(const int32_t duck[BUS_DYN_DUCK_FIELD_COUNT],
+                             const int32_t comp[FX_BUS_COUNT][BUS_DYN_COMP_FIELD_COUNT],
+                             const int32_t lim[BUS_DYN_LIM_FIELD_COUNT], bus_dyn_params_t *p)
+{
+    p->duck_on         = (uint8_t)duck[BUS_DYN_DUCK_ON];
+    p->duck_src        = (uint8_t)duck[BUS_DYN_DUCK_SRC];
+    p->duck_depth_db   = (uint8_t)duck[BUS_DYN_DUCK_DEPTH];
+    p->duck_attack_ms  = (uint8_t)duck[BUS_DYN_DUCK_ATTACK];
+    p->duck_hold_ms    = (uint16_t)duck[BUS_DYN_DUCK_HOLD];
+    p->duck_release_ms = (uint16_t)duck[BUS_DYN_DUCK_RELEASE];
+    p->duck_bus_mask   = (uint8_t)duck[BUS_DYN_DUCK_MASK];
+    p->duck_vel        = (uint8_t)duck[BUS_DYN_DUCK_VEL];
+    for (uint8_t b = 0; b < FX_BUS_COUNT; b++) {
+        bus_dyn_comp_t *c = &p->comp[b];
+        c->on           = (uint8_t)comp[b][BUS_DYN_COMP_ON];
+        c->thr_db       = (int8_t)comp[b][BUS_DYN_COMP_THR];
+        c->ratio_x10    = (uint8_t)comp[b][BUS_DYN_COMP_RATIO];
+        c->knee_db      = (uint8_t)comp[b][BUS_DYN_COMP_KNEE];
+        c->attack_x10ms = (uint16_t)comp[b][BUS_DYN_COMP_ATTACK];
+        c->release_ms   = (uint16_t)comp[b][BUS_DYN_COMP_RELEASE];
+        c->makeup_db    = (uint8_t)comp[b][BUS_DYN_COMP_MAKEUP];
+        c->mix_pct      = (uint8_t)comp[b][BUS_DYN_COMP_MIX];
+        c->sc_src       = (uint8_t)comp[b][BUS_DYN_COMP_SC_SRC];
+        c->sc_filt      = (int8_t)comp[b][BUS_DYN_COMP_SC_FILT];
+    }
+    p->lim_on            = (uint8_t)lim[BUS_DYN_LIM_ON];
+    p->lim_ceiling_x10db = (int8_t)lim[BUS_DYN_LIM_CEILING];
+    p->lim_release_ms    = (uint16_t)lim[BUS_DYN_LIM_RELEASE];
+    p->lim_lookahead     = (uint8_t)lim[BUS_DYN_LIM_LOOKAHEAD];
+}
+
+void bus_dyn_clamp_params(bus_dyn_params_t *p)
+{
+    int32_t duck[BUS_DYN_DUCK_FIELD_COUNT], comp[FX_BUS_COUNT][BUS_DYN_COMP_FIELD_COUNT];
+    int32_t lim[BUS_DYN_LIM_FIELD_COUNT];
+    params_to_fields(p, duck, comp, lim);
+    for (int f = 0; f < BUS_DYN_DUCK_FIELD_COUNT; f++)
+        duck[f] = clamp_duck((bus_dyn_duck_field_t)f, duck[f]);
+    for (uint8_t b = 0; b < FX_BUS_COUNT; b++)
+        for (int f = 0; f < BUS_DYN_COMP_FIELD_COUNT; f++)
+            comp[b][f] = clamp_range(&k_comp_range[f], comp[b][f]);
+    for (int f = 0; f < BUS_DYN_LIM_FIELD_COUNT; f++)
+        lim[f] = clamp_range(&k_lim_range[f], lim[f]);
+    fields_to_params(duck, comp, lim, p);
+}
+
+/* ── Trigger: the source synth's note output ─────────────────────────────── */
+
+/* The synth whose note output is on; -1 for none. UI task. */
+static int16_t s_key_synth = -1;
+
+/* Velocity on control output 0, pitch and gate parked on output 3:
+ * iG1,3,3,0. */
+static void key_output_on(uint8_t synth)
+{
+    float args[3] = { 3.0f, 3.0f, 0.0f };
+    note_output_config(synth, NOTE_OUTPUT_CV_GATE, args, 3);
+}
+
+/* Move the note output to where duck_on and duck_src say it belongs; with
+ * force, re-send it even where it already is. */
+static void key_sync(bool force)
+{
+    int16_t want = -1;
+    if (bus_dyn_rt_load(&g_bus_dyn_rt.duck[BUS_DYN_DUCK_ON]))
+        want = (int16_t)(SEQ_DRUM_SYNTH_BASE + bus_dyn_rt_load(&g_bus_dyn_rt.duck[BUS_DYN_DUCK_SRC]));
+    if (want == s_key_synth && !force) return;
+    if (s_key_synth >= 0 && s_key_synth != want)
+        note_output_config((uint8_t)s_key_synth, NOTE_OUTPUT_OFF, NULL, 0);
+    if (want >= 0) key_output_on((uint8_t)want);
+    s_key_synth = want;
+}
+
+/* ── UI-task API ─────────────────────────────────────────────────────────── */
+
+static void store(_Atomic int32_t *w, int32_t v)
+{
+    atomic_store_explicit(w, v, memory_order_relaxed);
+}
+
+static void store_fields(const bus_dyn_params_t *p)
+{
+    bus_dyn_params_t c = *p;
+    int32_t duck[BUS_DYN_DUCK_FIELD_COUNT], comp[FX_BUS_COUNT][BUS_DYN_COMP_FIELD_COUNT];
+    int32_t lim[BUS_DYN_LIM_FIELD_COUNT];
+    bus_dyn_clamp_params(&c);
+    params_to_fields(&c, duck, comp, lim);
+    for (int f = 0; f < BUS_DYN_DUCK_FIELD_COUNT; f++) store(&g_bus_dyn_rt.duck[f], duck[f]);
+    for (uint8_t b = 0; b < FX_BUS_COUNT; b++)
+        for (int f = 0; f < BUS_DYN_COMP_FIELD_COUNT; f++) store(&g_bus_dyn_rt.comp[b][f], comp[b][f]);
+    for (int f = 0; f < BUS_DYN_LIM_FIELD_COUNT; f++) store(&g_bus_dyn_rt.lim[f], lim[f]);
+}
+
+void bus_dyn_init(void)
+{
+    bus_dyn_params_t p;
+    bus_dyn_defaults(&p);
+    store_fields(&p);
+    /* Every drum synth's note-output record now, while nothing else runs:
+     * AMY allocates its table and records on the first configure of each
+     * synth, and the render task and the ingest pump read them unlocked.
+     * Later configures only rewrite fields. */
+    for (uint8_t t = 0; t < SEQ_TRACKS; t++) {
+        key_output_on((uint8_t)(SEQ_DRUM_SYNTH_BASE + t));
+        note_output_config((uint8_t)(SEQ_DRUM_SYNTH_BASE + t), NOTE_OUTPUT_OFF, NULL, 0);
+    }
+    s_key_synth = -1;
+    store(&g_bus_dyn_rt.split_ok, fx_group_is_split(FX_GROUP_DRUMS) ? 1 : 0);
+}
+
+int32_t bus_dyn_get_duck(bus_dyn_duck_field_t f)
+{
+    if ((unsigned)f >= BUS_DYN_DUCK_FIELD_COUNT) return 0;
+    return bus_dyn_rt_load(&g_bus_dyn_rt.duck[f]);
+}
+
+bool bus_dyn_set_duck(bus_dyn_duck_field_t f, int32_t v)
+{
+    if ((unsigned)f >= BUS_DYN_DUCK_FIELD_COUNT) return false;
+    v = clamp_duck(f, v);
+    if (v == bus_dyn_rt_load(&g_bus_dyn_rt.duck[f])) return false;
+    store(&g_bus_dyn_rt.duck[f], v);
+    if (f == BUS_DYN_DUCK_ON || f == BUS_DYN_DUCK_SRC) key_sync(false);
+    return true;
+}
+
+int32_t bus_dyn_get_comp(uint8_t bus, bus_dyn_comp_field_t f)
+{
+    if (bus >= FX_BUS_COUNT || (unsigned)f >= BUS_DYN_COMP_FIELD_COUNT) return 0;
+    return bus_dyn_rt_load(&g_bus_dyn_rt.comp[bus][f]);
+}
+
+bool bus_dyn_set_comp(uint8_t bus, bus_dyn_comp_field_t f, int32_t v)
+{
+    if (bus >= FX_BUS_COUNT || (unsigned)f >= BUS_DYN_COMP_FIELD_COUNT) return false;
+    v = clamp_range(&k_comp_range[f], v);
+    if (v == bus_dyn_rt_load(&g_bus_dyn_rt.comp[bus][f])) return false;
+    store(&g_bus_dyn_rt.comp[bus][f], v);
+    return true;
+}
+
+int32_t bus_dyn_get_lim(bus_dyn_lim_field_t f)
+{
+    if ((unsigned)f >= BUS_DYN_LIM_FIELD_COUNT) return 0;
+    return bus_dyn_rt_load(&g_bus_dyn_rt.lim[f]);
+}
+
+bool bus_dyn_set_lim(bus_dyn_lim_field_t f, int32_t v)
+{
+    if ((unsigned)f >= BUS_DYN_LIM_FIELD_COUNT) return false;
+    v = clamp_range(&k_lim_range[f], v);
+    if (v == bus_dyn_rt_load(&g_bus_dyn_rt.lim[f])) return false;
+    store(&g_bus_dyn_rt.lim[f], v);
+    return true;
+}
+
+void bus_dyn_get_params(bus_dyn_params_t *out)
+{
+    int32_t duck[BUS_DYN_DUCK_FIELD_COUNT], comp[FX_BUS_COUNT][BUS_DYN_COMP_FIELD_COUNT];
+    int32_t lim[BUS_DYN_LIM_FIELD_COUNT];
+    for (int f = 0; f < BUS_DYN_DUCK_FIELD_COUNT; f++) duck[f] = bus_dyn_rt_load(&g_bus_dyn_rt.duck[f]);
+    for (uint8_t b = 0; b < FX_BUS_COUNT; b++)
+        for (int f = 0; f < BUS_DYN_COMP_FIELD_COUNT; f++)
+            comp[b][f] = bus_dyn_rt_load(&g_bus_dyn_rt.comp[b][f]);
+    for (int f = 0; f < BUS_DYN_LIM_FIELD_COUNT; f++) lim[f] = bus_dyn_rt_load(&g_bus_dyn_rt.lim[f]);
+    fields_to_params(duck, comp, lim, out);
+}
+
+void bus_dyn_apply_params(const bus_dyn_params_t *p)
+{
+    store_fields(p);
+    key_sync(true);
+}
+
+bool bus_dyn_duck_needs_split(void)
+{
+    return bus_dyn_rt_load(&g_bus_dyn_rt.duck[BUS_DYN_DUCK_ON]) &&
+           !fx_group_is_split(FX_GROUP_DRUMS);
+}
+
+void bus_dyn_service(void)
+{
+    int32_t s = fx_group_is_split(FX_GROUP_DRUMS) ? 1 : 0;
+    if (s != bus_dyn_rt_load(&g_bus_dyn_rt.split_ok)) store(&g_bus_dyn_rt.split_ok, s);
+}
+
+/* ── Render side ─────────────────────────────────────────────────────────── */
+
+void bus_dyn_cv_hook(uint8_t channel, float volts)
+{
+    if (channel != 0 || !(volts > 0.0f)) return;
+    int32_t v = (int32_t)(volts * (127.0f / 5.0f) + 0.5f);
+    v = v < 1 ? 1 : (v > 127 ? 127 : v);
+    atomic_store_explicit(&s_key, 0x100u | (uint32_t)v, memory_order_relaxed);
+}
+
+/* This block's bus blocks as the hook saw them, and whether this block has
+ * been dispatched. Render task only. */
+static SAMPLE *s_bufs[FX_BUS_COUNT];
+static bool s_dispatched;
+
+void bus_dyn_bus_hook(uint16_t bus, SAMPLE *buf, uint16_t len)
+{
+    /* AMY walks the buses from 0 upward, so bus 0 opens every block. */
+    if (bus == 0) s_dispatched = false;
+    if (s_dispatched || bus >= FX_BUS_COUNT || len != BUS_DYN_BS) {
+        /* A bus beyond the one dispatched (highest_bus grew on another task
+         * during this block's walk) or outside the tables: capture only. */
+        clip_bounce_bus_hook(bus, buf, len);
+        return;
+    }
+    s_bufs[bus] = buf;
+    if (bus != amy_global.highest_bus) return;
+    s_dispatched = true;
+
+    bus_dyn_block_t blk;
+    blk.nb = (uint8_t)(bus + 1);
+    for (uint8_t b = 0; b < blk.nb; b++) blk.buf[b] = s_bufs[b];
+    uint32_t key = atomic_exchange_explicit(&s_key, 0, memory_order_relaxed);
+
+    bus_dyn_comp_detect(&blk);
+    bus_dyn_duck_apply(&blk, key);
+    bus_dyn_comp_apply(&blk);
+    for (uint8_t b = 0; b < blk.nb; b++) clip_bounce_bus_hook(b, blk.buf[b], len);
+    bus_dyn_lim_apply(&blk);
+}

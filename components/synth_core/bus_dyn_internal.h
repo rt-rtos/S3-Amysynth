@@ -1,0 +1,61 @@
+#pragma once
+
+/* bus_dyn's render side, shared by the dispatcher (bus_dyn.c), its stages
+ * (bus_dyn_duck.c, bus_dyn_comp.c, bus_dyn_lim.c) and the kernels
+ * (bus_dyn_kernels.c). Render task only, except where marked. */
+
+#include <stdatomic.h>
+#include <stdint.h>
+#include "bus_dyn.h"
+
+#ifndef AMY_USE_FIXEDPOINT
+#error "bus_dyn works on AMY's s8.23 fixed-point SAMPLE"
+#endif
+
+#define BUS_DYN_BS     AMY_BLOCK_SIZE
+#define BUS_DYN_SUB    32                            /* frames per control sub-block */
+#define BUS_DYN_NSUB   (BUS_DYN_BS / BUS_DYN_SUB)    /* gain updates per block */
+#define BUS_DYN_UNITY  ((int32_t)1 << 23)            /* gain 1.0 in s8.23 */
+
+_Static_assert(BUS_DYN_BS % BUS_DYN_SUB == 0, "sub-blocks must tile the block");
+_Static_assert(AMY_NCHANS == 2, "the kernels are stereo");
+
+/* The parameters as the render task sees them: one atomic word per field,
+ * written (relaxed) by the UI task's setters, each valid alone. split_ok is
+ * the Drums group's split flag (bus_dyn_service). */
+typedef struct {
+    _Atomic int32_t duck[BUS_DYN_DUCK_FIELD_COUNT];
+    _Atomic int32_t comp[FX_BUS_COUNT][BUS_DYN_COMP_FIELD_COUNT];
+    _Atomic int32_t lim[BUS_DYN_LIM_FIELD_COUNT];
+    _Atomic int32_t split_ok;
+} bus_dyn_rt_t;
+
+extern bus_dyn_rt_t g_bus_dyn_rt;
+
+static inline int32_t bus_dyn_rt_load(_Atomic int32_t *w)
+{
+    return atomic_load_explicit(w, memory_order_relaxed);
+}
+
+/* One block in view at the dispatch: the post-FX block of buses 0..nb-1. */
+typedef struct {
+    SAMPLE *buf[FX_BUS_COUNT];
+    uint8_t nb;
+} bus_dyn_block_t;
+
+/* Stage entry points, called by the dispatcher in this order once per
+ * block. A stage that is off returns at once and leaves the blocks as they
+ * are. `key` is the duck's trigger consumed this block: 0 for none, else
+ * 0x100 | velocity (0..127). */
+void bus_dyn_comp_detect(const bus_dyn_block_t *blk);
+void bus_dyn_duck_apply(bus_dyn_block_t *blk, uint32_t key);
+void bus_dyn_comp_apply(bus_dyn_block_t *blk);
+void bus_dyn_lim_apply(bus_dyn_block_t *blk);
+
+/* ── Kernels (bus_dyn_kernels.c): planar stereo s8.23, channel c of a bus
+ * block at buf + c * BUS_DYN_BS. Gains are s8.23 (BUS_DYN_UNITY = 1.0). */
+
+/* In place over one sub-block of both channels: x *= g, g ramping linearly
+ * from g0 toward g1 (g0 at the first frame, g1 - step at the last, so the
+ * next sub-block starting at g1 continues the line). */
+void dyn_ramp2(int32_t *l, int32_t *r, int32_t g0, int32_t g1);

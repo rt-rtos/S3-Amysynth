@@ -32,6 +32,7 @@
 #include "synth_level.h"
 #include "mixer.h"
 #include "amy_fx.h"
+#include "bus_dyn.h"
 #include "transport_stop.h"
 #include "project_snapshot.h"
 #include "freertos/FreeRTOS.h"
@@ -117,6 +118,7 @@ static void ui_services(void)
     mixer_service();
     /* FX drain: end the drains whose deadline passed. */
     amy_fx_service();
+    bus_dyn_service();
 #if CONFIG_SEQ_OOM_RESYNC
     /* Re-emit schedules once an AMY OOM burst settles (dropped wire
      * events otherwise leave tracks mute); cheap counter poll otherwise. */
@@ -376,6 +378,9 @@ void synth_ui_init(u8g2_t *u8g2)
     seq_state.menu_editing = false;
 
     DIAG_HEAP_CHECK("ui_init: entry");
+    /* First: its note-output records must exist before the first send
+     * starts the ingest pump (bus_dyn.h). */
+    bus_dyn_init();
     amy_fx_init();   /* before anything reads or pushes the FX caches */
     amy_helpers_init();
     synth_level_init();
