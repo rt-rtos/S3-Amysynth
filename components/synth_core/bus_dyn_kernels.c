@@ -5,13 +5,25 @@
 
 #include "bus_dyn_internal.h"
 
+/* Saturate to int32 so a gain above unity (compressor makeup up to +24 dB)
+ * on a hot bus cannot wrap the product into the wrong sign; the soft clip
+ * downstream then handles the over-scale sample. Compiles to MIN/MAX, so the
+ * loop stays a zero-overhead loop. The duck and limiter only pass gains at or
+ * below unity and never reach the rails. */
+static inline int32_t sat32(int64_t v)
+{
+    if (v > INT32_MAX) return INT32_MAX;
+    if (v < INT32_MIN) return INT32_MIN;
+    return (int32_t)v;
+}
+
 __attribute__((noinline)) AMY_IRAM_ATTR void dyn_ramp2(int32_t *l, int32_t *r, int32_t g0, int32_t g1)
 {
     int32_t step = (g1 - g0) / BUS_DYN_SUB;
     int32_t g = g0;
     for (int i = 0; i < BUS_DYN_SUB; i++) {
-        l[i] = (int32_t)(((int64_t)l[i] * g) >> 23);
-        r[i] = (int32_t)(((int64_t)r[i] * g) >> 23);
+        l[i] = sat32(((int64_t)l[i] * g) >> 23);
+        r[i] = sat32(((int64_t)r[i] * g) >> 23);
         g += step;
     }
 }
