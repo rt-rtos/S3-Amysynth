@@ -185,7 +185,10 @@ void bus_dyn_comp_apply(bus_dyn_block_t *blk)
             g = BUS_DYN_UNITY + mul_s823(c->mix, g - BUS_DYN_UNITY);
             if (g == BUS_DYN_UNITY && c->gain == BUS_DYN_UNITY) continue;
             int32_t *lk = l + k * BUS_DYN_SUB;
-            dyn_ramp2(lk, lk + BUS_DYN_BS, c->gain, g);
+            if (c->gain <= BUS_DYN_UNITY && g <= BUS_DYN_UNITY)
+                dyn_ramp2_cut(lk, lk + BUS_DYN_BS, c->gain, g);
+            else
+                dyn_ramp2(lk, lk + BUS_DYN_BS, c->gain, g);
             c->gain = g;
         }
         int32_t x10 = (int32_t)(((int64_t)-c->gr * COMP_LOG2_TO_DBX10 + ((int64_t)1 << 38)) >> 39);

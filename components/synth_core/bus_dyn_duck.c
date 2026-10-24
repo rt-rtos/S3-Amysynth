@@ -110,7 +110,7 @@ void bus_dyn_duck_apply(bus_dyn_block_t *blk, uint32_t key)
             int32_t target = (s_mask & (1u << b)) ? g : BUS_DYN_UNITY;
             if (target == BUS_DYN_UNITY && s_gain[b] == BUS_DYN_UNITY) continue;
             int32_t *l = blk->buf[b] + k * BUS_DYN_SUB;
-            dyn_ramp2(l, l + BUS_DYN_BS, s_gain[b], target);
+            dyn_ramp2_cut(l, l + BUS_DYN_BS, s_gain[b], target);
             s_gain[b] = target;
         }
     }

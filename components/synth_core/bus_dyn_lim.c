@@ -180,7 +180,7 @@ void bus_dyn_lim_apply(bus_dyn_block_t *blk)
             for (uint8_t b = 0; b < blk->nb; b++) {
                 if (vs[b] == 0) continue;
                 int32_t *l = blk->buf[b] + k * BUS_DYN_SUB;
-                dyn_ramp2(l, l + BUS_DYN_BS, g[k], g[k + 1]);
+                dyn_ramp2_cut(l, l + BUS_DYN_BS, g[k], g[k + 1]);
             }
         }
     }
