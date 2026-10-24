@@ -1,6 +1,7 @@
 #include "synth_ui/synth_ui_internal.h"
 #include "amy_fx.h"
 #include "fx_bus.h"
+#include "bus_dyn.h"
 #include "display_dist.h"   /* DIST_DRIVE/BITS/RATE range + mix step */
 #include "seq_clamp.h"
 #include <stdio.h>
@@ -17,8 +18,9 @@
  *
  * The BUS page is the global-FX model bound to one bus: three-band
  * EQ, echo/chorus/reverb with their extended params, distortion (fx_state_t),
- * plus the group's Split toggle and the bus trim. fx_menu_set_bus() picks
- * which cache it reads and writes.
+ * the bus compressor (bus_dyn.h, edited through its setters), plus the
+ * group's Split toggle and the bus trim. fx_menu_set_bus() picks which cache
+ * it reads and writes.
  *
  * Extended params use the FX_PARAM_UNSET sentinel: while unset, fx_push_*
  * never writes the matching amy_event field, so AMY keeps its factory value.
@@ -96,7 +98,8 @@ bool fxhub_item_is_back(uint8_t idx)
 typedef enum {
     FXI_SPLIT = 0,  /* route this bus's group off bus 0 (no-op row on bus 0) */
     /* Rows follow the per-bus chain order in amy_fill_buffer():
-     * dist -> EQ -> chorus -> echo -> reverb, then the bus gain. */
+     * dist -> EQ -> chorus -> echo -> reverb, then the bus dynamics hook
+     * (the compressor), then the bus gain. */
     FXI_DIST_TYPE,
     FXI_DIST_DRIVE,
     FXI_DIST_BITS,
@@ -119,6 +122,16 @@ typedef enum {
     FXI_REVERB_LIVENESS,
     FXI_REVERB_DAMPING,
     FXI_REVERB_XOVER,
+    FXI_COMP,
+    FXI_COMP_THR,
+    FXI_COMP_RATIO,
+    FXI_COMP_KNEE,
+    FXI_COMP_ATTACK,
+    FXI_COMP_RELEASE,
+    FXI_COMP_MAKEUP,
+    FXI_COMP_MIX,
+    FXI_COMP_SC,
+    FXI_COMP_SCF,
     FXI_LEVEL,
     FXI_BACK,
     FXI_COUNT
@@ -147,6 +160,61 @@ const char *fx_menu_title(void)
 static int fx_eff(int16_t v, int def)
 {
     return (v == FX_PARAM_UNSET) ? def : (int)v;
+}
+
+/* The compressor rows of bus b. */
+static void fx_menu_build_comp_items(uint8_t b)
+{
+    menu_item_view_t *it = s_fx_items;
+    unsigned gr = (uint16_t)bus_dyn_get_comp_gr_x10(b);
+    snprintf(it[FXI_COMP].label, MENU_LABEL_LEN, "Comp");
+    if (!bus_dyn_get_comp(b, BUS_DYN_COMP_ON))
+        snprintf(it[FXI_COMP].value, MENU_VALUE_LEN, "OFF");
+    else if (gr > 0)
+        snprintf(it[FXI_COMP].value, MENU_VALUE_LEN, "ON -%u.%u", gr / 10, gr % 10);
+    else
+        snprintf(it[FXI_COMP].value, MENU_VALUE_LEN, "ON 0.0");
+
+    snprintf(it[FXI_COMP_THR].label, MENU_LABEL_LEN, "Comp Thr");
+    snprintf(it[FXI_COMP_THR].value, MENU_VALUE_LEN, "%d dB",
+             (int)bus_dyn_get_comp(b, BUS_DYN_COMP_THR));
+    unsigned ratio = (uint8_t)bus_dyn_get_comp(b, BUS_DYN_COMP_RATIO);
+    snprintf(it[FXI_COMP_RATIO].label, MENU_LABEL_LEN, "Comp Ratio");
+    if (ratio >= BUS_DYN_COMP_RATIO_INF)
+        snprintf(it[FXI_COMP_RATIO].value, MENU_VALUE_LEN, "inf:1");
+    else
+        snprintf(it[FXI_COMP_RATIO].value, MENU_VALUE_LEN, "%u.%u:1", ratio / 10, ratio % 10);
+    snprintf(it[FXI_COMP_KNEE].label, MENU_LABEL_LEN, "Comp Knee");
+    snprintf(it[FXI_COMP_KNEE].value, MENU_VALUE_LEN, "%d dB",
+             (int)bus_dyn_get_comp(b, BUS_DYN_COMP_KNEE));
+    unsigned att = (uint16_t)bus_dyn_get_comp(b, BUS_DYN_COMP_ATTACK);
+    snprintf(it[FXI_COMP_ATTACK].label, MENU_LABEL_LEN, "Comp Atk");
+    snprintf(it[FXI_COMP_ATTACK].value, MENU_VALUE_LEN, "%u.%u ms", att / 10, att % 10);
+    snprintf(it[FXI_COMP_RELEASE].label, MENU_LABEL_LEN, "Comp Rel");
+    snprintf(it[FXI_COMP_RELEASE].value, MENU_VALUE_LEN, "%d ms",
+             (int)bus_dyn_get_comp(b, BUS_DYN_COMP_RELEASE));
+    snprintf(it[FXI_COMP_MAKEUP].label, MENU_LABEL_LEN, "Comp Makeup");
+    snprintf(it[FXI_COMP_MAKEUP].value, MENU_VALUE_LEN, "+%d dB",
+             (int)bus_dyn_get_comp(b, BUS_DYN_COMP_MAKEUP));
+    snprintf(it[FXI_COMP_MIX].label, MENU_LABEL_LEN, "Comp Mix");
+    snprintf(it[FXI_COMP_MIX].value, MENU_VALUE_LEN, "%d%%",
+             (int)bus_dyn_get_comp(b, BUS_DYN_COMP_MIX));
+
+    /* sc_src 0 is the bus itself; k keys from bus k-1. */
+    int src = (int)bus_dyn_get_comp(b, BUS_DYN_COMP_SC_SRC);
+    snprintf(it[FXI_COMP_SC].label, MENU_LABEL_LEN, "Comp SC");
+    if (src == 0)
+        snprintf(it[FXI_COMP_SC].value, MENU_VALUE_LEN, "Self");
+    else
+        snprintf(it[FXI_COMP_SC].value, MENU_VALUE_LEN, "Bus %d %s", src,
+                 fx_bus_label((uint8_t)(src - 1)));
+    int scf = (int)bus_dyn_get_comp(b, BUS_DYN_COMP_SC_FILT);
+    snprintf(it[FXI_COMP_SCF].label, MENU_LABEL_LEN, "Comp SCF");
+    if (scf == 0)
+        snprintf(it[FXI_COMP_SCF].value, MENU_VALUE_LEN, "OFF");
+    else
+        snprintf(it[FXI_COMP_SCF].value, MENU_VALUE_LEN, "%s %d", scf < 0 ? "LP" : "HP",
+                 scf < 0 ? -scf : scf);
 }
 
 uint8_t fx_menu_item_count(void)
@@ -261,6 +329,8 @@ const menu_item_view_t *fx_menu_build_items(void)
     snprintf(s_fx_items[FXI_REVERB_XOVER].value, MENU_VALUE_LEN, "%dHz",
              fx_eff(f->reverb_xover_hz, 3000));
 
+    fx_menu_build_comp_items(s_page_bus);
+
     snprintf(s_fx_items[FXI_LEVEL].label, MENU_LABEL_LEN, "Level");
     snprintf(s_fx_items[FXI_LEVEL].value, MENU_VALUE_LEN, "%u%%",
              (unsigned)f->level);
@@ -286,6 +356,43 @@ bool fx_menu_item_is_value(uint8_t idx)
 bool fx_menu_item_is_back(uint8_t idx)
 {
     return idx == FXI_BACK;
+}
+
+/* One detent on a scale whose step grows with the value: below tier[i].upto
+ * (the last tier: anywhere above) the step is tier[i].step. A value off the
+ * grid lands on the nearest grid value in the direction of the turn. v >= 0;
+ * the setter clamps the result. */
+typedef struct { int upto, step; } fx_tier_t;
+
+static int fx_tier_step(int v, int dir, const fx_tier_t *t, int n)
+{
+    int i = 0;
+    if (dir > 0) {
+        while (i < n - 1 && v >= t[i].upto) i++;
+        return (v / t[i].step + 1) * t[i].step;
+    }
+    while (i < n - 1 && v > t[i].upto) i++;
+    return ((v + t[i].step - 1) / t[i].step - 1) * t[i].step;
+}
+
+/* Ratio x10: 0.5 below 4:1, 1.0 up to 20:1, then inf. */
+static const fx_tier_t k_comp_ratio_tiers[] = { { 40, 5 }, { 200, 10 }, { 0, 1 } };
+/* Attack x10 ms: 0.1 ms below 2 ms, 0.5 ms below 10 ms, then 1 ms. */
+static const fx_tier_t k_comp_att_tiers[] = { { 20, 1 }, { 100, 5 }, { 0, 10 } };
+/* Release ms: 10 below 200, 50 below 1000, then 100. */
+static const fx_tier_t k_comp_rel_tiers[] = { { 200, 10 }, { 1000, 50 }, { 0, 100 } };
+/* Sidechain filter magnitude: 1 below 10, then 5. */
+static const fx_tier_t k_comp_scf_tiers[] = { { 10, 1 }, { 0, 5 } };
+
+static void fx_comp_step(uint8_t bus, bus_dyn_comp_field_t f, int dir, int step)
+{
+    bus_dyn_set_comp(bus, f, bus_dyn_get_comp(bus, f) + dir * step);
+}
+
+static void fx_comp_tier(uint8_t bus, bus_dyn_comp_field_t f, int dir,
+                         const fx_tier_t *t, int n)
+{
+    bus_dyn_set_comp(bus, f, fx_tier_step((int)bus_dyn_get_comp(bus, f), dir, t, n));
 }
 
 /* Step a sentinel-gated param: the first edit seeds the field from the AMY
@@ -412,6 +519,32 @@ void fx_menu_edit_value(uint8_t idx, int delta)
             fx_step(&f->reverb_xover_hz, 3000, 250, 500, 8000, dir,
                     fx_push_reverb, bus);
             break;
+        case FXI_COMP:
+            bus_dyn_set_comp(bus, BUS_DYN_COMP_ON, !bus_dyn_get_comp(bus, BUS_DYN_COMP_ON));
+            break;
+        case FXI_COMP_THR:    fx_comp_step(bus, BUS_DYN_COMP_THR, dir, 1); break;
+        case FXI_COMP_KNEE:   fx_comp_step(bus, BUS_DYN_COMP_KNEE, dir, 1); break;
+        case FXI_COMP_MAKEUP: fx_comp_step(bus, BUS_DYN_COMP_MAKEUP, dir, 1); break;
+        case FXI_COMP_MIX:    fx_comp_step(bus, BUS_DYN_COMP_MIX, dir, 5); break;
+        case FXI_COMP_SC:     fx_comp_step(bus, BUS_DYN_COMP_SC_SRC, dir, 1); break;
+        case FXI_COMP_RATIO:
+            fx_comp_tier(bus, BUS_DYN_COMP_RATIO, dir, k_comp_ratio_tiers, 3);
+            break;
+        case FXI_COMP_ATTACK:
+            fx_comp_tier(bus, BUS_DYN_COMP_ATTACK, dir, k_comp_att_tiers, 3);
+            break;
+        case FXI_COMP_RELEASE:
+            fx_comp_tier(bus, BUS_DYN_COMP_RELEASE, dir, k_comp_rel_tiers, 3);
+            break;
+        case FXI_COMP_SCF: {
+            /* LP 100 .. LP 1, OFF, HP 1 .. HP 100 as the value runs -100..100;
+             * the step grows with the distance from OFF. */
+            int v = (int)bus_dyn_get_comp(bus, BUS_DYN_COMP_SC_FILT);
+            int sign = v > 0 ? 1 : (v < 0 ? -1 : dir);
+            int m = fx_tier_step(v * sign, dir * sign, k_comp_scf_tiers, 2);
+            bus_dyn_set_comp(bus, BUS_DYN_COMP_SC_FILT, sign * m);
+            break;
+        }
         case FXI_LEVEL: {
             int v = SEQ_CLAMP_INT((int)f->level + dir * 5, 0, 200);
             amy_fx_set_bus_level(bus, (uint8_t)v);
