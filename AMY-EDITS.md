@@ -38,6 +38,7 @@ mindmap
       Saw LUT in DRAM
       IDF 6.0 task signatures
       Dual-core bus sum skipped
+      ESP output halving dropped, upstream PR candidate
     c2{{"`**Memory and OOM**`"}}
       Delta-pool PSRAM spill
       sequencer_init guard
@@ -424,6 +425,29 @@ guarded on `amy_global.config.platform.multicore` — a runtime test, not
 compile-time, so the sum reappears correctly if multicore is ever enabled.
 Local only; upstream (v1.2.200) still sums unconditionally under
 `AMY_DUALCORE`.
+
+### `src/amy.c` — no ESP output halving (upstream PR candidate)
+
+`amy_fill_buffer()` halved every output sample after the soft clip on ESP
+(not on the P4, upstream #1170) and Teensy 4.x, so the USB stream peaked at
+16383 and carried 15 bits. The halving compensated a framing mismatch in
+AMY's own I2S output: the default branch of `esp32_setup_i2s()` sends
+MSB-aligned slots, which an I2S-format DAC (a PCM510x with FMT low) reads one
+BCK late, doubling every word and wrapping anything above half scale. This
+build runs `AMY_AUDIO_IS_NONE` and outputs over USB, where nothing doubles,
+so the ESP half of the condition is gone and the stream reaches the clip
+table's full 32767. Teensy keeps its shift. Everything downstream of the
+output block reads full scale now: the USB stream, `sample_rec` recordings
+and the output watchdog (`usb_audio_watchdog.c` thresholds doubled with it).
+
+The upstream PR (#1169; branch `fix/esp-i2s-philips-framing`) makes the same
+`amy.c` change and also sets `bit_shift` on the I2S TX channel in
+`esp32_setup_i2s()`; that half is not vendored because this build does not
+compile `i2s.c`. Should upstream merge the PR, this entry retires on the next
+sync.
+
+**Rollback:** restore `(defined(ESP_PLATFORM) && !defined(CONFIG_IDF_TARGET_ESP32P4))`
+in the `#if` and halve the two watchdog thresholds.
 
 ### `src/amy.h` — 48 kHz sample rate on ESP
 
@@ -846,6 +870,12 @@ component files). Besides the Kconfig flags in the entries above it:
 # AMY Local Edits
 
 Track local, project-specific changes made against the upstream AMY component here.
+
+## 2026-10-24 — No ESP output halving
+
+- **`src/amy.c`**: the ESP half of the post-clip `uintval >>= 1` is gone; the
+  USB output reaches full scale. See the active entry. **Upstream PR
+  candidate** (#1169, `fix/esp-i2s-philips-framing`).
 
 ## 2026-10-23 — Wavetable pitch ladder
 

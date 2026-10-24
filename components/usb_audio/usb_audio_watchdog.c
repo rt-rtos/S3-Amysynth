@@ -6,13 +6,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Thresholds are in the int16 domain this build actually outputs: AMY's ESP
- * branch drops one bit after soft clipping (amy.c, ESP_PLATFORM), so full
- * scale here is ~16384 and AMY's soft-clip knee FIRST_NONLIN (29491) lands
- * at ~14745. */
+/* Thresholds are in the int16 domain the USB stream carries: full scale
+ * 32767, with AMY's soft-clip knee FIRST_NONLIN at 29491. */
 #define OWD_SCAN_SAMPLES  2048u   /* ~21 ms of 48 kHz stereo per poll */
-#define OWD_CLIP_PEAK     14700   /* peak at/above the soft-clip knee */
-#define OWD_LOUD_MEAN     6500    /* mean-abs of a ~-4 dBFS sine: only
+#define OWD_CLIP_PEAK     29400   /* peak at/above the soft-clip knee */
+#define OWD_LOUD_MEAN     13000   /* mean-abs of a ~-4 dBFS sine: only
                                    * near-full-scale sustained material trips,
                                    * not drones at normal volume */
 #define OWD_CLIP_POLLS    10      /* ~0.5 s at synth_ui's 50 ms cadence */
