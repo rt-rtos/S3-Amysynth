@@ -203,8 +203,8 @@ drop the rungs. Build and free never run on the render task; the set is read
 unlocked, so a free waits until the oscs that played the preset are reset or
 rebuilt (the app's wavetable bank owns that order). The cosine table fills in
 `pcm_init`. Each hunk carries the marker `wavetable pitch ladder`; the branch
-for upstream is `feat/wavetable-ladder` on 1.2.206 with
-`tests/test_wavetable_ladder`.
+for upstream is `feat/wavetable-ladder-frame-spread` on 1.2.206 (its first
+commit) with `tests/test_wavetable_ladder`.
 
 ### `amy.h` + `amy.c` + `oscillators.c` + `parse.c` + `patches.c` + `api.c` + `midi_mappings.c` — unison frame spread (upstream PR candidate)
 
@@ -221,7 +221,8 @@ passes and the osc's own position still follows `duty` and its modulation.
 Other waves ignore the field. Parsed, printed (`_EPRINT_VALS_10`), unset,
 clamped, read back and MIDI-mappable like the other nine. Each hunk carries
 the marker `unison frame spread`; the branch for upstream is
-`feat/unison-frame-spread` on 1.2.206 with its `tests/test_unison` cases.
+`feat/wavetable-ladder-frame-spread` on 1.2.206 (its second commit) with its
+`tests/test_unison` cases.
 The local `MOD_SYNTH_START..PHASE_WARP` ids move up by one again.
 
 ### `amy.h` + `amy.c` + `oscillators.c` + `parse.c` + `patches.c` + `api.c` + `midi_mappings.c` — per-osc unison cluster (upstream PR #1239, merged in v1.2.204)
