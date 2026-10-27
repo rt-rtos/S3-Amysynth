@@ -8,7 +8,8 @@
  *  DYNAMICS PAGE (FX hub -> "Dynamics")
  * ════════════════════════════════════════════════════════════════════════
  * Item model for the bus dynamics stages that are not per bus (bus_dyn.h):
- * the duck rows, then the limiter's; page state and input routing live in
+ * the duck rows (Mode Duck or Gate, which names the stage's rows), then the
+ * limiter's; page state and input routing live in
  * ui_screen_menu.c. Every row edits bus_dyn's state through its setters;
  * the page keeps no copy. Shape opens the duck's graph (ui_duck_graph.c),
  * a second view of Depth, Attack, Hold and Release. The envelope rows
@@ -17,6 +18,7 @@
 
 typedef enum {
     DYN_DUCK = 0,
+    DYN_DUCK_MODE,
     DYN_DUCK_SRC,
     DYN_DUCK_SHAPE,
     DYN_DUCK_DEPTH,
@@ -58,12 +60,16 @@ uint8_t dyn_menu_item_count(void)
 const menu_item_view_t *dyn_menu_build_items(void)
 {
     int32_t on = bus_dyn_get_duck(BUS_DYN_DUCK_ON);
-    snprintf(s_items[DYN_DUCK].label, MENU_LABEL_LEN, "Duck");
+    const char *stage = bus_dyn_get_duck(BUS_DYN_DUCK_MODE) ? "Gate" : "Duck";
+    snprintf(s_items[DYN_DUCK].label, MENU_LABEL_LEN, "%s", stage);
     snprintf(s_items[DYN_DUCK].value, MENU_VALUE_LEN, "%s",
              !on ? "OFF" : !bus_dyn_duck_available() ? "No Key"
                  : bus_dyn_duck_needs_split() ? "Needs Split" : "ON");
 
-    snprintf(s_items[DYN_DUCK_SRC].label, MENU_LABEL_LEN, "Duck Src");
+    snprintf(s_items[DYN_DUCK_MODE].label, MENU_LABEL_LEN, "Mode");
+    snprintf(s_items[DYN_DUCK_MODE].value, MENU_VALUE_LEN, "%s", stage);
+
+    snprintf(s_items[DYN_DUCK_SRC].label, MENU_LABEL_LEN, "%s Src", stage);
     snprintf(s_items[DYN_DUCK_SRC].value, MENU_VALUE_LEN, "Trk %u",
              (unsigned)(uint8_t)(bus_dyn_get_duck(BUS_DYN_DUCK_SRC) + 1));
 
@@ -81,7 +87,7 @@ const menu_item_view_t *dyn_menu_build_items(void)
     int32_t mask = bus_dyn_get_duck(BUS_DYN_DUCK_MASK);
     for (dyn_item_id_t id = DYN_DUCK_MAIN; id <= DYN_DUCK_CLIPS; id++) {
         uint8_t bus = mask_row_bus(id);
-        snprintf(s_items[id].label, MENU_LABEL_LEN, "Duck %s", fx_bus_label(bus));
+        snprintf(s_items[id].label, MENU_LABEL_LEN, "%s %s", stage, fx_bus_label(bus));
         snprintf(s_items[id].value, MENU_VALUE_LEN, "%s", (mask & (1 << bus)) ? "ON" : "OFF");
     }
 
@@ -159,6 +165,9 @@ void dyn_menu_edit_value(uint8_t idx, int delta)
                 amy_fx_set_bus_split(FX_GROUP_DRUMS, true);
             break;
         }
+        case DYN_DUCK_MODE:    /* a toggle: either direction flips it */
+            bus_dyn_set_duck(BUS_DYN_DUCK_MODE, !bus_dyn_get_duck(BUS_DYN_DUCK_MODE));
+            break;
         case DYN_DUCK_SRC:     step_duck(BUS_DYN_DUCK_SRC, dir, 1); break;
         case DYN_DUCK_DEPTH:   step_duck(BUS_DYN_DUCK_DEPTH, dir, 1); break;
         case DYN_DUCK_ATTACK:

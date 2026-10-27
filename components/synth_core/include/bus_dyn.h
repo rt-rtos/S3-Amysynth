@@ -50,6 +50,15 @@ extern "C" {
  * while the Drums group is not split (the kick would be on bus 0, ducking
  * itself).
  *
+ * Gate (duck_mode 1): the same stage, envelope and trigger, with the gain
+ * inverted against a floor: the buses in duck_bus_mask sit at -depth
+ * between hits, and the envelope's reduction r opens them toward 0 dB
+ * (gain -depth - r, at most 0 dB). A hit opens them in the attack time,
+ * holds them open, and closes them back to the floor over the release;
+ * with duck_vel a softer hit opens them less. The floor applies only while
+ * the stage takes hits (duck_on and the Drums group split); otherwise every
+ * bus returns to unity.
+ *
  * Compressor (comp[b], one per bus, after the duck on the same bus): a
  * feedforward peak compressor keyed by its own bus or another (sc_src),
  * the key read before any dynamics gain and scaled by the key bus's mixdown
@@ -78,6 +87,7 @@ extern "C" {
  *   duck_depth_db 0..30 (9)        duck_env (5.0 ms, 20 ms, 200 ms, Free, 1/8)
  *   duck_bus_mask bits 0..FX_BUS_COUNT-1, bit 1 cleared (0x05)
  *   duck_vel 0..1 (0): depth scaled by the key velocity / 127
+ *   duck_mode 0 Duck, 1 Gate (0); stored after lim_lookahead
  *   comp[b], b = 0..FX_BUS_COUNT-1:
  *     on 0..1 (0)  thr_db -48..0 (-18)  ratio_x10 10..201, 201 = inf (40)
  *     knee_db 0..12 (6)  env (5.0 ms, 0 ms, 120 ms, Free, 1/8)
@@ -132,6 +142,7 @@ typedef struct {
     bus_dyn_env_t duck_env;
     uint8_t  duck_bus_mask;
     uint8_t  duck_vel;
+    uint8_t  duck_mode;
     bus_dyn_comp_t comp[FX_BUS_COUNT];
     uint8_t  lim_on;
     int8_t   lim_ceiling_x10db;
@@ -175,7 +186,7 @@ typedef enum {
 
 typedef enum {
     BUS_DYN_DUCK_ON = 0, BUS_DYN_DUCK_SRC, BUS_DYN_DUCK_DEPTH, BUS_DYN_DUCK_MASK,
-    BUS_DYN_DUCK_VEL,
+    BUS_DYN_DUCK_VEL, BUS_DYN_DUCK_MODE,
     BUS_DYN_DUCK_FIELD_COUNT
 } bus_dyn_duck_field_t;
 

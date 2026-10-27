@@ -708,6 +708,7 @@ DYNA_COMP = [('on', 'u8'), ('thr_db', 'i8'), ('ratio_x10', 'u8'), ('knee_db', 'u
 DYNA_COMP_TAIL = [('makeup_db', 'u8'), ('mix_pct', 'u8'), ('sc_src', 'u8'), ('sc_filt', 'i8')]
 DYNA_LIM = [('lim_on', 'u8'), ('lim_ceiling_x10db', 'i8'), ('lim_release_ms', 'u16'),
             ('lim_lookahead', 'u8')]
+DYNA_TAIL = [('duck_mode', 'u8')]   # the duck's, appended after the limiter
 # bus_dyn.h BUS_DYN_DEF_* (gen_templates.py checks them)
 DYNA_DEF_DUCK_DEPTH_DB = 9
 DYNA_DEF_DUCK_ATTACK_X10MS = 50
@@ -739,7 +740,7 @@ def default_dyna():
              duck_env=_default_env(DYNA_DEF_DUCK_ATTACK_X10MS, DYNA_DEF_DUCK_HOLD_MS,
                                    DYNA_DEF_DUCK_RELEASE_MS),
              duck_bus_mask=DYNA_DEF_DUCK_BUS_MASK,
-             duck_vel=0, lim_on=0, lim_ceiling_x10db=DYNA_DEF_LIM_CEILING_X10DB,
+             duck_vel=0, duck_mode=0, lim_on=0, lim_ceiling_x10db=DYNA_DEF_LIM_CEILING_X10DB,
              lim_release_ms=DYNA_DEF_LIM_RELEASE_MS, lim_lookahead=DYNA_DEF_LIM_LOOKAHEAD)
     d['comp'] = [dict(on=0, thr_db=DYNA_DEF_COMP_THR_DB, ratio_x10=DYNA_DEF_COMP_RATIO_X10,
                       knee_db=DYNA_DEF_COMP_KNEE_DB,
@@ -752,8 +753,8 @@ def default_dyna():
 
 def w_dyna(d):
     """Bus dynamics (bus_dyn.h): one record, the duck fields, one record per bus's
-    compressor nested (FX_BUS_COUNT, fixed), then the limiter fields. Values are
-    written as given; the firmware clamps on load."""
+    compressor nested (FX_BUS_COUNT, fixed), the limiter fields, then the duck's
+    mode (appended). Values are written as given; the firmware clamps on load."""
     def comp(b, c):
         b.put(c, DYNA_COMP)
         b.block(_record(W.put, c['env'], DYNA_ENV))
@@ -766,6 +767,7 @@ def w_dyna(d):
         for c in d['comp']:
             b.block(_record(comp, c))
         b.put(d, DYNA_LIM)
+        b.put(d, DYNA_TAIL)
     assert len(d['comp']) == FX_BUS_COUNT
     w = W()
     w.block(_record(body))
@@ -783,7 +785,8 @@ def r_dyna(r):
         cb.fill(c, DYNA_COMP)
         cb.block().fill(c['env'], DYNA_ENV)
         cb.fill(c, DYNA_COMP_TAIL)
-    return b.fill(d, DYNA_LIM)
+    b.fill(d, DYNA_LIM)
+    return b.fill(d, DYNA_TAIL)
 
 
 PGEN_FIELDS = [(k, 'u8') for k in ('style', 'len', 'bars', 'ext', 'var')] + [('seed', 'u16')]

@@ -24,6 +24,7 @@ static const dyn_range_t k_duck_range[BUS_DYN_DUCK_FIELD_COUNT] = {
     [BUS_DYN_DUCK_DEPTH]   = { 0, 30 },
     [BUS_DYN_DUCK_MASK]    = { 0, (1 << FX_BUS_COUNT) - 1 },
     [BUS_DYN_DUCK_VEL]     = { 0, 1 },
+    [BUS_DYN_DUCK_MODE]    = { 0, 1 },
 };
 
 static const dyn_range_t k_comp_range[BUS_DYN_COMP_FIELD_COUNT] = {
@@ -82,6 +83,7 @@ void bus_dyn_defaults(bus_dyn_params_t *out)
         },
         .duck_bus_mask = BUS_DYN_DEF_DUCK_BUS_MASK,
         .duck_vel = 0,
+        .duck_mode = 0,
         .lim_on = 0,
         .lim_ceiling_x10db = BUS_DYN_DEF_LIM_CEILING_X10DB,
         .lim_release_ms = BUS_DYN_DEF_LIM_RELEASE_MS,
@@ -142,6 +144,7 @@ static void params_to_fields(const bus_dyn_params_t *p, dyn_fields_t *fl)
     duck[BUS_DYN_DUCK_DEPTH]   = p->duck_depth_db;
     duck[BUS_DYN_DUCK_MASK]    = p->duck_bus_mask;
     duck[BUS_DYN_DUCK_VEL]     = p->duck_vel;
+    duck[BUS_DYN_DUCK_MODE]    = p->duck_mode;
     env_to_fields(&p->duck_env, fl->env[BUS_DYN_ENV_DUCK]);
     for (uint8_t b = 0; b < FX_BUS_COUNT; b++) {
         const bus_dyn_comp_t *c = &p->comp[b];
@@ -172,6 +175,7 @@ static void fields_to_params(const dyn_fields_t *fl, bus_dyn_params_t *p)
     p->duck_depth_db   = (uint8_t)duck[BUS_DYN_DUCK_DEPTH];
     p->duck_bus_mask   = (uint8_t)duck[BUS_DYN_DUCK_MASK];
     p->duck_vel        = (uint8_t)duck[BUS_DYN_DUCK_VEL];
+    p->duck_mode       = (uint8_t)duck[BUS_DYN_DUCK_MODE];
     fields_to_env(fl->env[BUS_DYN_ENV_DUCK], &p->duck_env);
     for (uint8_t b = 0; b < FX_BUS_COUNT; b++) {
         bus_dyn_comp_t *c = &p->comp[b];

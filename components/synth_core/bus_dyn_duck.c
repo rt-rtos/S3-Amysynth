@@ -1,7 +1,9 @@
-/* bus_dyn_duck.c - the note-keyed duck stage (bus_dyn.h). The shared
- * envelope is stepped once per sub-block toward the hit's target while its
- * gate is open, then toward 0; each ducked bus ramps linearly from the
- * previous sub-block's gain to this one's. Render task only. */
+/* bus_dyn_duck.c - the note-keyed duck stage and its Gate mode (bus_dyn.h).
+ * The shared envelope is stepped once per sub-block toward the hit's target
+ * while its gate is open, then toward 0; the gain is the envelope's
+ * reduction (Duck) or the floor less it (Gate), and each masked bus ramps
+ * linearly from the previous sub-block's gain to this one's. Render task
+ * only. */
 
 #include "bus_dyn_internal.h"
 
@@ -17,6 +19,8 @@ static int32_t s_depth_ovr;       /* depth / 0.9: the gate's target */
 static int32_t s_gate_subs;       /* the attack time in whole sub-blocks, >= 1 */
 static uint32_t s_mask;           /* buses the envelope acts on */
 static bool    s_take_hits;       /* duck on and the Drums group split */
+static bool    s_gate_mode;       /* duck_mode Gate */
+static bool    s_floor_on;        /* Gate, taking hits, depth > 0: the buses sit below unity */
 
 /* Envelope and per-bus gain state. */
 static dyn_env_t s_env;
@@ -52,6 +56,8 @@ static void duck_sync(void)
     s_depth_ovr = (int32_t)((int64_t)s_depth_l2 * 10 / 9);
     s_mask      = (uint32_t)s_seen[BUS_DYN_DUCK_MASK] & ~(uint32_t)BUS_DYN_DUCK_NEVER_MASK;
     s_take_hits = s_seen[BUS_DYN_DUCK_ON] && s_seen_split;
+    s_gate_mode = s_seen[BUS_DYN_DUCK_MODE] != 0;
+    s_floor_on  = s_gate_mode && s_take_hits && s_depth_l2;
 }
 
 void bus_dyn_duck_apply(bus_dyn_block_t *blk, uint32_t key)
@@ -67,7 +73,7 @@ void bus_dyn_duck_apply(bus_dyn_block_t *blk, uint32_t key)
         s_target = -mul_s823(s_depth_ovr, vel);
         s_floor  = -mul_s823(s_depth_l2, vel);
     }
-    if (!s_gate && !s_env.r && !s_env.hold_left && !s_any_ducked) return;
+    if (!s_floor_on && !s_gate && !s_env.r && !s_env.hold_left && !s_any_ducked) return;
 
     for (int k = 0; k < BUS_DYN_NSUB; k++) {
         int32_t t = 0;
@@ -78,7 +84,14 @@ void bus_dyn_duck_apply(bus_dyn_block_t *blk, uint32_t key)
             int32_t lo = r0 < s_floor ? r0 : s_floor;
             if (s_env.r < lo) s_env.r = lo;
         }
-        int32_t g = s_env.r ? exp2_lut(s_env.r) : BUS_DYN_UNITY;
+        /* Gate: the floor opened by r, never above unity (r can sit below a
+         * Depth just lowered). Unity while not taking hits. */
+        int32_t x = s_env.r;
+        if (s_gate_mode) {
+            x = s_take_hits ? -s_depth_l2 - s_env.r : 0;
+            if (x > 0) x = 0;
+        }
+        int32_t g = x ? exp2_lut(x) : BUS_DYN_UNITY;
         for (uint8_t b = 0; b < blk->nb; b++) {
             int32_t target = (s_mask & (1u << b)) ? g : BUS_DYN_UNITY;
             if (target == BUS_DYN_UNITY && s_gain[b] == BUS_DYN_UNITY) continue;

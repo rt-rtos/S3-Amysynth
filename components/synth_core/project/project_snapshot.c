@@ -1495,8 +1495,9 @@ static void apply_mixr(const staged_mixr_t *m)
 
 /* Bus dynamics (bus_dyn.h): one record, the duck's fields, then one record
  * per bus's compressor (FX_BUS_COUNT of them, a fixed array length), then
- * the limiter's fields. The duck and each compressor carry their envelope
- * as a nested record (bus_dyn_env_t). Absent or skipped: every stage off. */
+ * the limiter's fields, then the duck's mode (appended). The duck and each
+ * compressor carry their envelope as a nested record (bus_dyn_env_t).
+ * Absent or skipped: every stage off. */
 #define DYNA_VERSION 2
 
 typedef bus_dyn_params_t staged_dyna_t;
@@ -1554,6 +1555,7 @@ static void ser_dyna(tlv_writer_t *w)
     tlv_put_i8(w, p.lim_ceiling_x10db);
     tlv_put_u16(w, p.lim_release_ms);
     tlv_put_u8(w, p.lim_lookahead);
+    tlv_put_u8(w, p.duck_mode);   /* the duck's, appended after the limiter */
     tlv_end_block(w, hb);
     tlv_end_section(w, h);
 }
@@ -1589,6 +1591,7 @@ static bool parse_dyna(tlv_reader_t *r, staged_dyna_t *d)
     tlv_get_i8(&b, &d->lim_ceiling_x10db);
     tlv_get_u16(&b, &d->lim_release_ms);
     tlv_get_u8(&b, &d->lim_lookahead);
+    tlv_get_u8(&b, &d->duck_mode);   /* the duck's, appended after the limiter */
     bus_dyn_clamp_params(d);
     return true;
 }

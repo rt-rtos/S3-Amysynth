@@ -20,7 +20,9 @@
  * the fields and the tempo before every input and on every draw, so the
  * graph and the Dynamics rows always show the same values. The segments are
  * straight: a schematic of the times, not the envelope's curve. In Sync the
- * release is the synced length and R does not move. */
+ * release is the synced length and R does not move. Gate mode draws the same
+ * shape: a rise is the gain let through from the -Depth floor, where in Duck
+ * it is the gain taken away. */
 
 /* The plot's top: duck_depth_db's maximum (bus_dyn.h). */
 #define DUCK_DEPTH_TOP_DB 30
@@ -239,10 +241,11 @@ uint32_t duck_view_signature(void)
     int32_t v[4];
     duck_read(v);
     uint16_t bpm = duck_bpm();
-    uint8_t state[3] = {
+    uint8_t state[4] = {
         (uint8_t)bus_dyn_get_duck(BUS_DYN_DUCK_ON),
         (uint8_t)bus_dyn_duck_needs_split(),
         (uint8_t)bus_dyn_get_duck(BUS_DYN_DUCK_SRC),
+        (uint8_t)bus_dyn_get_duck(BUS_DYN_DUCK_MODE),
     };
     uint32_t h = FNV1A_OFFSET;
     h = fnv1a_bytes(h, v, sizeof(v));
@@ -254,7 +257,7 @@ uint32_t duck_view_signature(void)
     return h;
 }
 
-/* The top bar: the source track, the selected point's values (">" marks the
+/* The top bar: the stage (DUCK or GATE) and source track, the selected point's values (">" marks the
  * one the encoder moves on the two-axis attack point), and in the small row
  * under the label the shape's length in beats, or OFF / SPLIT while the duck
  * does nothing. */
@@ -267,7 +270,8 @@ static void duck_build_view(env_view_t *ev, gpopup_t *plot)
     duck_seed(plot, v, bpm);
 
     memset(ev, 0, sizeof(*ev));
-    snprintf(ev->label, sizeof(ev->label), "DUCK Trk%u",
+    snprintf(ev->label, sizeof(ev->label), "%s Trk%u",
+             bus_dyn_get_duck(BUS_DYN_DUCK_MODE) ? "GATE" : "DUCK",
              (unsigned)(uint8_t)(bus_dyn_get_duck(BUS_DYN_DUCK_SRC) + 1));
 
     if (!bus_dyn_get_duck(BUS_DYN_DUCK_ON)) {
