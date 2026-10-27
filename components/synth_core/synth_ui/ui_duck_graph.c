@@ -16,9 +16,11 @@
  * widget in AHR style: points [origin, attack end, hold end, release end]
  * over a time axis of whole beats at the current tempo, depth in dB up the
  * Y axis. bus_dyn's fields are the model: a step writes one field through
- * bus_dyn_set_duck, and the points are derived again from the fields and
- * the tempo before every input and on every draw, so the graph and the
- * Dynamics rows always show the same values. */
+ * bus_dyn_set_duck or bus_dyn_set_env, and the points are derived again from
+ * the fields and the tempo before every input and on every draw, so the
+ * graph and the Dynamics rows always show the same values. The segments are
+ * straight: a schematic of the times, not the envelope's curve. In Sync the
+ * release is the synced length and R does not move. */
 
 /* The plot's top: duck_depth_db's maximum (bus_dyn.h). */
 #define DUCK_DEPTH_TOP_DB 30
@@ -28,11 +30,13 @@
 #define DUCK_XSTEP_RATIO  1.08f
 
 /* Index = point role: 0 the depth (the attack end's level), 1..3 the
- * segment that ends at that point. */
-static const bus_dyn_duck_field_t s_duck_field[4] = {
-    BUS_DYN_DUCK_DEPTH, BUS_DYN_DUCK_ATTACK, BUS_DYN_DUCK_HOLD, BUS_DYN_DUCK_RELEASE,
+ * segment that ends at that point. Values are the fields' units: dB,
+ * attack in 0.1 ms, hold and release in ms. */
+static const bus_dyn_env_field_t s_duck_env_field[4] = {
+    BUS_DYN_ENV_FIELD_COUNT, BUS_DYN_ENV_ATTACK, BUS_DYN_ENV_HOLD, BUS_DYN_ENV_RELEASE,
 };
 static const float s_duck_stride[4] = { 1.0f, 1.0f, 10.0f, 10.0f };
+static const float s_duck_unit_ms[4] = { 0.0f, 0.1f, 1.0f, 1.0f };
 
 static gpopup_t s_duck_popup;
 static bool     s_duck_inited = false;
@@ -43,9 +47,35 @@ static int32_t  s_duck_open_val[4];   /* the fields at open, for cancel */
 static uint8_t  s_duck_step_idx = 0;
 static int32_t  s_duck_step_val = 0;
 
+/* The fields as stored: release_ms is the Free value. */
+static void duck_read_raw(int32_t v[4])
+{
+    v[0] = bus_dyn_get_duck(BUS_DYN_DUCK_DEPTH);
+    for (uint8_t i = 1; i < 4; i++) v[i] = bus_dyn_get_env(BUS_DYN_ENV_DUCK, s_duck_env_field[i]);
+}
+
+/* The fields as drawn: the release in force. */
 static void duck_read(int32_t v[4])
 {
-    for (uint8_t i = 0; i < 4; i++) v[i] = bus_dyn_get_duck(s_duck_field[i]);
+    duck_read_raw(v);
+    v[3] = bus_dyn_env_release_ms(BUS_DYN_ENV_DUCK);
+}
+
+static void duck_write(uint8_t i, int32_t val)
+{
+    if (i == 0) bus_dyn_set_duck(BUS_DYN_DUCK_DEPTH, val);
+    else if (i < 4) bus_dyn_set_env(BUS_DYN_ENV_DUCK, s_duck_env_field[i], val);
+}
+
+static bool duck_rel_synced(void)
+{
+    return bus_dyn_get_env(BUS_DYN_ENV_DUCK, BUS_DYN_ENV_REL_SYNC) != 0;
+}
+
+/* Segment i (1..3) in ms. */
+static float duck_seg_ms(const int32_t v[4], uint8_t i)
+{
+    return (float)v[i] * s_duck_unit_ms[i];
 }
 
 static uint16_t duck_bpm(void)
@@ -55,7 +85,7 @@ static uint16_t duck_bpm(void)
 
 static uint32_t duck_total_ms(const int32_t v[4])
 {
-    return (uint32_t)(v[1] + v[2] + v[3]);
+    return (uint32_t)((v[1] + 9) / 10 + v[2] + v[3]);
 }
 
 /* Whole beats on the X axis: one, or the fewest that hold the shape. */
@@ -78,11 +108,12 @@ static void duck_seed(gpopup_t *p, const int32_t v[4], uint16_t bpm)
     uint32_t beats = duck_axis_beats(duck_total_ms(v), bpm);
     float span = (float)beats * 60000.0f / (float)bpm;
     float y = (float)v[0] / (float)DUCK_DEPTH_TOP_DB;
+    float a = duck_seg_ms(v, 1), h = duck_seg_ms(v, 2), r = duck_seg_ms(v, 3);
     gpopup_point_t pts[4] = {
         { 0.0f, 0.0f },
-        { (float)v[1] / span, y },
-        { (float)(v[1] + v[2]) / span, y },
-        { (float)(v[1] + v[2] + v[3]) / span, 0.0f },
+        { a / span, y },
+        { (a + h) / span, y },
+        { (a + h + r) / span, 0.0f },
     };
     graph_popup_set_points(p, pts, 4);
 
@@ -105,10 +136,11 @@ static void duck_seed(gpopup_t *p, const int32_t v[4], uint16_t bpm)
 /* The widget's X step hook: the segment ending at point idx scaled by
  * DUCK_XSTEP_RATIO per detent, by at least its stride, rounded to the
  * stride. The value is held for synth_ui_duck_handle_encoder to write (the
- * setter clamps it); the returned X places the point until the re-seed. */
+ * setter clamps it); the returned X places the point until the re-seed. A
+ * synced release does not step. */
 static float duck_xstep(uint8_t idx, float x, long delta)
 {
-    if (idx < 1 || idx > 3) return x;
+    if (idx < 1 || idx > 3 || (idx == 3 && duck_rel_synced())) return x;
     int32_t v[4];
     duck_read(v);
     float stride = s_duck_stride[idx];
@@ -124,7 +156,7 @@ static float duck_xstep(uint8_t idx, float x, long delta)
     if (seg < 0.0f) seg = 0.0f;
     s_duck_step_idx = idx;
     s_duck_step_val = (int32_t)seg;
-    return x + (seg - (float)v[idx]) / duck_span_ms(v, duck_bpm());
+    return x + (seg - (float)v[idx]) * s_duck_unit_ms[idx] / duck_span_ms(v, duck_bpm());
 }
 
 static void duck_ensure_init(void)
@@ -147,9 +179,11 @@ bool synth_ui_duck_is_active(void)
 void synth_ui_duck_open(void)
 {
     duck_ensure_init();
-    duck_read(s_duck_open_val);
+    int32_t v[4];
+    duck_read_raw(s_duck_open_val);
+    duck_read(v);
     graph_popup_open(&s_duck_popup, GPOPUP_MODE_EDIT, NULL);
-    duck_seed(&s_duck_popup, s_duck_open_val, duck_bpm());   /* cursor on A */
+    duck_seed(&s_duck_popup, v, duck_bpm());   /* cursor on A */
     s_force_redraw = true;
 }
 
@@ -165,7 +199,7 @@ bool synth_ui_duck_handle_encoder(long delta)
     s_duck_step_idx = 0;
     graph_popup_handle_encoder(&s_duck_popup, delta);
     if (s_duck_step_idx) {
-        bus_dyn_set_duck(s_duck_field[s_duck_step_idx], s_duck_step_val);
+        duck_write(s_duck_step_idx, s_duck_step_val);
     } else if (s_duck_popup.points[1].y != y0) {
         /* The widget moved the level, so the axis is Y: whole dB per detent. */
         bus_dyn_set_duck(BUS_DYN_DUCK_DEPTH, v[0] + (int32_t)delta);
@@ -181,7 +215,7 @@ bool synth_ui_duck_handle_button(bool is_long)
     gpopup_result_t r = is_long ? graph_popup_handle_button_long(&s_duck_popup)
                                 : graph_popup_handle_button(&s_duck_popup);
     if (r == GPOPUP_RESULT_CANCELLED) {
-        for (uint8_t i = 0; i < 4; i++) bus_dyn_set_duck(s_duck_field[i], s_duck_open_val[i]);
+        for (uint8_t i = 0; i < 4; i++) duck_write(i, s_duck_open_val[i]);
     }
     if (r != GPOPUP_RESULT_NONE) {
         graph_popup_close(&s_duck_popup);
@@ -251,9 +285,10 @@ static void duck_build_view(env_view_t *ev, gpopup_t *plot)
     bool adj = plot->editing_value;
     uint8_t depth = SEQ_CLAMP_U8(v[0], 0, DUCK_DEPTH_TOP_DB);
     if (c == 1) {
-        snprintf(ev->mid, sizeof(ev->mid), "A%s%ums %s%s%udB",
+        uint16_t att = SEQ_CLAMP_U16(v[1], 0, 999);
+        snprintf(ev->mid, sizeof(ev->mid), "A%s%u.%ums %s%s%udB",
                  (adj && !plot->adjust_axis_y) ? ">" : "",
-                 (unsigned)SEQ_CLAMP_U8(v[1], 0, 255),
+                 (unsigned)(att / 10u), (unsigned)(att % 10u),
                  (adj && plot->adjust_axis_y) ? ">" : "",
                  depth ? "-" : "", (unsigned)depth);
     } else if (c == 2) {

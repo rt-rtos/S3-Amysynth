@@ -2,7 +2,7 @@
 
 Mirrors components/synth_core/project/project_snapshot.c field for field:
 GLOB v7, LAYR v27, ARP v18, DROP v5, DRON v8, DSTD v5, PROG v2, CHRD v2, CLIP v3, MIXR v3,
-PGEN v2, WTCU v3, FMCU v2, DYNA v1,
+PGEN v2, WTCU v3, FMCU v2, DYNA v2,
 inside project_store.c's 32-byte header (magic "AMYP", fmt 1, name, len, CRC32).
 Field order IS the format, and the record layout follows the firmware's: every
 struct record is a block, {len u16, payload}, written with W.block() and opened
@@ -37,7 +37,7 @@ NAME_LEN = 16
 TAG = {k: struct.unpack('<I', k.encode())[0] for k in ('GLOB', 'LAYR', 'ARP ', 'DROP', 'DRON', 'DSTD', 'PROG', 'CHRD',
                                                        'CLIP', 'MIXR', 'PGEN', 'WTCU', 'FMCU', 'DYNA')}
 VER = {'GLOB': 7, 'LAYR': 27, 'ARP ': 18, 'DROP': 5, 'DRON': 8, 'DSTD': 5, 'PROG': 2, 'CHRD': 2,
-       'CLIP': 3, 'MIXR': 3, 'PGEN': 2, 'WTCU': 3, 'FMCU': 2, 'DYNA': 1}
+       'CLIP': 3, 'MIXR': 3, 'PGEN': 2, 'WTCU': 3, 'FMCU': 2, 'DYNA': 2}
 REQUIRED = ('GLOB', 'LAYR')   # another version of these refuses the file
 
 MAX_LAYERS = 4
@@ -698,17 +698,19 @@ def r_mixr(r):
     return m
 
 
-DYNA_DUCK = [('duck_on', 'u8'), ('duck_src', 'u8'), ('duck_depth_db', 'u8'), ('duck_attack_ms', 'u8'),
-             ('duck_hold_ms', 'u16'), ('duck_release_ms', 'u16'), ('duck_bus_mask', 'u8'),
-             ('duck_vel', 'u8')]
-DYNA_COMP = [('on', 'u8'), ('thr_db', 'i8'), ('ratio_x10', 'u8'), ('knee_db', 'u8'),
-             ('attack_x10ms', 'u16'), ('release_ms', 'u16'), ('makeup_db', 'u8'), ('mix_pct', 'u8'),
-             ('sc_src', 'u8'), ('sc_filt', 'i8')]
+# The duck record and each comp record: the fields before the nested env
+# record (bus_dyn_env_t, its own block), the env, then the fields after it.
+DYNA_ENV = [('attack_x10ms', 'u16'), ('hold_ms', 'u16'), ('release_ms', 'u16'),
+            ('rel_sync', 'u8'), ('rel_div', 'u8')]
+DYNA_DUCK = [('duck_on', 'u8'), ('duck_src', 'u8'), ('duck_depth_db', 'u8')]
+DYNA_DUCK_TAIL = [('duck_bus_mask', 'u8'), ('duck_vel', 'u8')]
+DYNA_COMP = [('on', 'u8'), ('thr_db', 'i8'), ('ratio_x10', 'u8'), ('knee_db', 'u8')]
+DYNA_COMP_TAIL = [('makeup_db', 'u8'), ('mix_pct', 'u8'), ('sc_src', 'u8'), ('sc_filt', 'i8')]
 DYNA_LIM = [('lim_on', 'u8'), ('lim_ceiling_x10db', 'i8'), ('lim_release_ms', 'u16'),
             ('lim_lookahead', 'u8')]
 # bus_dyn.h BUS_DYN_DEF_* (gen_templates.py checks them)
 DYNA_DEF_DUCK_DEPTH_DB = 9
-DYNA_DEF_DUCK_ATTACK_MS = 5
+DYNA_DEF_DUCK_ATTACK_X10MS = 50
 DYNA_DEF_DUCK_HOLD_MS = 20
 DYNA_DEF_DUCK_RELEASE_MS = 200
 DYNA_DEF_DUCK_BUS_MASK = 0x05
@@ -716,24 +718,34 @@ DYNA_DEF_COMP_THR_DB = -18
 DYNA_DEF_COMP_RATIO_X10 = 40
 DYNA_DEF_COMP_KNEE_DB = 6
 DYNA_DEF_COMP_ATTACK_X10MS = 50
+DYNA_DEF_COMP_HOLD_MS = 0
 DYNA_DEF_COMP_RELEASE_MS = 120
 DYNA_DEF_COMP_MIX_PCT = 100
 DYNA_DEF_LIM_CEILING_X10DB = -5
 DYNA_DEF_LIM_RELEASE_MS = 80
 DYNA_DEF_LIM_LOOKAHEAD = 1
+DYNA_DEF_ENV_REL_DIV = ECHO_DIV['1/8']   # BUS_DYN_DEF_ENV_REL_DIV, an enum name
+
+
+def _default_env(attack_x10ms, hold_ms, release_ms):
+    return dict(attack_x10ms=attack_x10ms, hold_ms=hold_ms, release_ms=release_ms,
+                rel_sync=0, rel_div=DYNA_DEF_ENV_REL_DIV)
 
 
 def default_dyna():
-    """bus_dyn_defaults(): every stage off. comp is FX_BUS_COUNT records."""
+    """bus_dyn_defaults(): every stage off. comp is FX_BUS_COUNT records; the
+    duck's envelope is d['duck_env'], each compressor's c['env']."""
     d = dict(duck_on=0, duck_src=0, duck_depth_db=DYNA_DEF_DUCK_DEPTH_DB,
-             duck_attack_ms=DYNA_DEF_DUCK_ATTACK_MS, duck_hold_ms=DYNA_DEF_DUCK_HOLD_MS,
-             duck_release_ms=DYNA_DEF_DUCK_RELEASE_MS, duck_bus_mask=DYNA_DEF_DUCK_BUS_MASK,
+             duck_env=_default_env(DYNA_DEF_DUCK_ATTACK_X10MS, DYNA_DEF_DUCK_HOLD_MS,
+                                   DYNA_DEF_DUCK_RELEASE_MS),
+             duck_bus_mask=DYNA_DEF_DUCK_BUS_MASK,
              duck_vel=0, lim_on=0, lim_ceiling_x10db=DYNA_DEF_LIM_CEILING_X10DB,
              lim_release_ms=DYNA_DEF_LIM_RELEASE_MS, lim_lookahead=DYNA_DEF_LIM_LOOKAHEAD)
     d['comp'] = [dict(on=0, thr_db=DYNA_DEF_COMP_THR_DB, ratio_x10=DYNA_DEF_COMP_RATIO_X10,
-                      knee_db=DYNA_DEF_COMP_KNEE_DB, attack_x10ms=DYNA_DEF_COMP_ATTACK_X10MS,
-                      release_ms=DYNA_DEF_COMP_RELEASE_MS, makeup_db=0,
-                      mix_pct=DYNA_DEF_COMP_MIX_PCT, sc_src=0, sc_filt=0)
+                      knee_db=DYNA_DEF_COMP_KNEE_DB,
+                      env=_default_env(DYNA_DEF_COMP_ATTACK_X10MS, DYNA_DEF_COMP_HOLD_MS,
+                                       DYNA_DEF_COMP_RELEASE_MS),
+                      makeup_db=0, mix_pct=DYNA_DEF_COMP_MIX_PCT, sc_src=0, sc_filt=0)
                  for _ in range(FX_BUS_COUNT)]
     return d
 
@@ -742,10 +754,17 @@ def w_dyna(d):
     """Bus dynamics (bus_dyn.h): one record, the duck fields, one record per bus's
     compressor nested (FX_BUS_COUNT, fixed), then the limiter fields. Values are
     written as given; the firmware clamps on load."""
+    def comp(b, c):
+        b.put(c, DYNA_COMP)
+        b.block(_record(W.put, c['env'], DYNA_ENV))
+        b.put(c, DYNA_COMP_TAIL)
+
     def body(b):
         b.put(d, DYNA_DUCK)
+        b.block(_record(W.put, d['duck_env'], DYNA_ENV))
+        b.put(d, DYNA_DUCK_TAIL)
         for c in d['comp']:
-            b.block(_record(W.put, c, DYNA_COMP))
+            b.block(_record(comp, c))
         b.put(d, DYNA_LIM)
     assert len(d['comp']) == FX_BUS_COUNT
     w = W()
@@ -757,8 +776,13 @@ def r_dyna(r):
     b = r.block()
     d = default_dyna()
     b.fill(d, DYNA_DUCK)
+    b.block().fill(d['duck_env'], DYNA_ENV)
+    b.fill(d, DYNA_DUCK_TAIL)
     for c in d['comp']:
-        b.block().fill(c, DYNA_COMP)
+        cb = b.block()
+        cb.fill(c, DYNA_COMP)
+        cb.block().fill(c['env'], DYNA_ENV)
+        cb.fill(c, DYNA_COMP_TAIL)
     return b.fill(d, DYNA_LIM)
 
 

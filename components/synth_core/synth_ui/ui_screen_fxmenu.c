@@ -126,7 +126,10 @@ typedef enum {
     FXI_COMP_THR,
     FXI_COMP_RATIO,
     FXI_COMP_KNEE,
-    FXI_COMP_ATTACK,
+    FXI_COMP_ATTACK,    /* the envelope rows, dyn_env_row_t order */
+    FXI_COMP_HOLD,
+    FXI_COMP_REL_MODE,
+    FXI_COMP_REL_NOTE,
     FXI_COMP_RELEASE,
     FXI_COMP_MAKEUP,
     FXI_COMP_MIX,
@@ -136,6 +139,9 @@ typedef enum {
     FXI_BACK,
     FXI_COUNT
 } fx_menu_item_id_t;
+
+_Static_assert(FXI_COMP_RELEASE - FXI_COMP_ATTACK + 1 == DYN_ENV_ROWS,
+               "the compressor's envelope rows must be the shared set");
 
 static menu_item_view_t s_fx_items[FXI_COUNT];
 
@@ -187,12 +193,10 @@ static void fx_menu_build_comp_items(uint8_t b)
     snprintf(it[FXI_COMP_KNEE].label, MENU_LABEL_LEN, "Comp Knee");
     snprintf(it[FXI_COMP_KNEE].value, MENU_VALUE_LEN, "%d dB",
              (int)bus_dyn_get_comp(b, BUS_DYN_COMP_KNEE));
-    unsigned att = (uint16_t)bus_dyn_get_comp(b, BUS_DYN_COMP_ATTACK);
-    snprintf(it[FXI_COMP_ATTACK].label, MENU_LABEL_LEN, "Comp Atk");
-    snprintf(it[FXI_COMP_ATTACK].value, MENU_VALUE_LEN, "%u.%u ms", att / 10, att % 10);
-    snprintf(it[FXI_COMP_RELEASE].label, MENU_LABEL_LEN, "Comp Rel");
-    snprintf(it[FXI_COMP_RELEASE].value, MENU_VALUE_LEN, "%d ms",
-             (int)bus_dyn_get_comp(b, BUS_DYN_COMP_RELEASE));
+    static const char *const k_env_labels[DYN_ENV_ROWS] = {
+        "Comp Atk", "Comp Hold", "Comp Rel Mode", "Comp Rel Note", "Comp Rel",
+    };
+    dyn_env_rows_build(BUS_DYN_ENV_COMP(b), k_env_labels, &it[FXI_COMP_ATTACK]);
     snprintf(it[FXI_COMP_MAKEUP].label, MENU_LABEL_LEN, "Comp Makeup");
     snprintf(it[FXI_COMP_MAKEUP].value, MENU_VALUE_LEN, "+%d dB",
              (int)bus_dyn_get_comp(b, BUS_DYN_COMP_MAKEUP));
@@ -344,10 +348,14 @@ bool fx_menu_item_is_value(uint8_t idx)
 {
     /* Every row except Back holds an editable value - bar Split on bus 0 and
      * the clip bus, which state where the bus sits rather than offering a
-     * choice, and whichever of Echo Note / Echo Time the mode is not using. */
+     * choice, and whichever of Echo Note / Echo Time, or Comp Rel Note /
+     * Comp Rel, the mode is not using. */
     if (idx >= FXI_BACK) return false;
     if (idx == FXI_ECHO_NOTE) return s_fx[s_page_bus].echo_sync;
     if (idx == FXI_ECHO_TIME) return !s_fx[s_page_bus].echo_sync;
+    if (idx >= FXI_COMP_ATTACK && idx <= FXI_COMP_RELEASE)
+        return dyn_env_row_is_value(BUS_DYN_ENV_COMP(s_page_bus),
+                                    (dyn_env_row_t)(idx - FXI_COMP_ATTACK));
     if (idx == FXI_SPLIT && (s_page_bus == FX_BUS_HOME || s_page_bus == FX_BUS_CLIPS))
         return false;
     return true;
@@ -358,13 +366,7 @@ bool fx_menu_item_is_back(uint8_t idx)
     return idx == FXI_BACK;
 }
 
-/* One detent on a scale whose step grows with the value: below tier[i].upto
- * (the last tier: anywhere above) the step is tier[i].step. A value off the
- * grid lands on the nearest grid value in the direction of the turn. v >= 0;
- * the setter clamps the result. */
-typedef struct { int upto, step; } fx_tier_t;
-
-static int fx_tier_step(int v, int dir, const fx_tier_t *t, int n)
+int fx_tier_step(int v, int dir, const fx_tier_t *t, int n)
 {
     int i = 0;
     if (dir > 0) {
@@ -377,10 +379,6 @@ static int fx_tier_step(int v, int dir, const fx_tier_t *t, int n)
 
 /* Ratio x10: 0.5 below 4:1, 1.0 up to 20:1, then inf. */
 static const fx_tier_t k_comp_ratio_tiers[] = { { 40, 5 }, { 200, 10 }, { 0, 1 } };
-/* Attack x10 ms: 0.1 ms below 2 ms, 0.5 ms below 10 ms, then 1 ms. */
-static const fx_tier_t k_comp_att_tiers[] = { { 20, 1 }, { 100, 5 }, { 0, 10 } };
-/* Release ms: 10 below 200, 50 below 1000, then 100. */
-static const fx_tier_t k_comp_rel_tiers[] = { { 200, 10 }, { 1000, 50 }, { 0, 100 } };
 /* Sidechain filter magnitude: 1 below 10, then 5. */
 static const fx_tier_t k_comp_scf_tiers[] = { { 10, 1 }, { 0, 5 } };
 
@@ -531,10 +529,11 @@ void fx_menu_edit_value(uint8_t idx, int delta)
             fx_comp_tier(bus, BUS_DYN_COMP_RATIO, dir, k_comp_ratio_tiers, 3);
             break;
         case FXI_COMP_ATTACK:
-            fx_comp_tier(bus, BUS_DYN_COMP_ATTACK, dir, k_comp_att_tiers, 3);
-            break;
+        case FXI_COMP_HOLD:
+        case FXI_COMP_REL_MODE:
+        case FXI_COMP_REL_NOTE:
         case FXI_COMP_RELEASE:
-            fx_comp_tier(bus, BUS_DYN_COMP_RELEASE, dir, k_comp_rel_tiers, 3);
+            dyn_env_row_edit(BUS_DYN_ENV_COMP(bus), (dyn_env_row_t)(idx - FXI_COMP_ATTACK), dir);
             break;
         case FXI_COMP_SCF: {
             /* LP 100 .. LP 1, OFF, HP 1 .. HP 100 as the value runs -100..100;

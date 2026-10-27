@@ -44,7 +44,7 @@ endif()
 idf_component_register(SRCS "live_play.c" "amy_helpers.c" "amy_fx.c" "fx_bus.c" "arp_core.c" "drop_core.c" "note_div.c" "quantizer.c" "prog_gen.c" "voice_config.c"
                             "synth_level.c" "mixer.c" "transport_stop.c"
                             "bus_dyn.c" "bus_dyn_duck.c" "bus_dyn_comp.c" "bus_dyn_lim.c"
-                            "bus_dyn_kernels.c"
+                            "bus_dyn_env.c" "bus_dyn_kernels.c"
                             "lfo_bank.c" "lfo_targets.c"
                             "filter_scope.c"
                             "synth_ui/synth_ui_state.c"

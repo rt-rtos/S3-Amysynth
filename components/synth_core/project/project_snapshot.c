@@ -1495,10 +1495,34 @@ static void apply_mixr(const staged_mixr_t *m)
 
 /* Bus dynamics (bus_dyn.h): one record, the duck's fields, then one record
  * per bus's compressor (FX_BUS_COUNT of them, a fixed array length), then
- * the limiter's fields. Absent or skipped: every stage off. */
-#define DYNA_VERSION 1
+ * the limiter's fields. The duck and each compressor carry their envelope
+ * as a nested record (bus_dyn_env_t). Absent or skipped: every stage off. */
+#define DYNA_VERSION 2
 
 typedef bus_dyn_params_t staged_dyna_t;
+
+static void ser_dyn_env(tlv_writer_t *w, const bus_dyn_env_t *e)
+{
+    size_t h = tlv_begin_block(w);
+    tlv_put_u16(w, e->attack_x10ms);
+    tlv_put_u16(w, e->hold_ms);
+    tlv_put_u16(w, e->release_ms);
+    tlv_put_u8(w, e->rel_sync);
+    tlv_put_u8(w, e->rel_div);
+    tlv_end_block(w, h);
+}
+
+/* Fields the record lacks keep *e's seed. */
+static void parse_dyn_env(tlv_reader_t *r, bus_dyn_env_t *e)
+{
+    tlv_reader_t b;
+    tlv_get_block(r, &b);
+    tlv_get_u16(&b, &e->attack_x10ms);
+    tlv_get_u16(&b, &e->hold_ms);
+    tlv_get_u16(&b, &e->release_ms);
+    tlv_get_u8(&b, &e->rel_sync);
+    tlv_get_u8(&b, &e->rel_div);
+}
 
 static void ser_dyna(tlv_writer_t *w)
 {
@@ -1509,9 +1533,7 @@ static void ser_dyna(tlv_writer_t *w)
     tlv_put_u8(w, p.duck_on);
     tlv_put_u8(w, p.duck_src);
     tlv_put_u8(w, p.duck_depth_db);
-    tlv_put_u8(w, p.duck_attack_ms);
-    tlv_put_u16(w, p.duck_hold_ms);
-    tlv_put_u16(w, p.duck_release_ms);
+    ser_dyn_env(w, &p.duck_env);
     tlv_put_u8(w, p.duck_bus_mask);
     tlv_put_u8(w, p.duck_vel);
     for (uint8_t b = 0; b < FX_BUS_COUNT; b++) {
@@ -1521,8 +1543,7 @@ static void ser_dyna(tlv_writer_t *w)
         tlv_put_i8(w, c->thr_db);
         tlv_put_u8(w, c->ratio_x10);
         tlv_put_u8(w, c->knee_db);
-        tlv_put_u16(w, c->attack_x10ms);
-        tlv_put_u16(w, c->release_ms);
+        ser_dyn_env(w, &c->env);
         tlv_put_u8(w, c->makeup_db);
         tlv_put_u8(w, c->mix_pct);
         tlv_put_u8(w, c->sc_src);
@@ -1547,9 +1568,7 @@ static bool parse_dyna(tlv_reader_t *r, staged_dyna_t *d)
     tlv_get_u8(&b, &d->duck_on);
     tlv_get_u8(&b, &d->duck_src);
     tlv_get_u8(&b, &d->duck_depth_db);
-    tlv_get_u8(&b, &d->duck_attack_ms);
-    tlv_get_u16(&b, &d->duck_hold_ms);
-    tlv_get_u16(&b, &d->duck_release_ms);
+    parse_dyn_env(&b, &d->duck_env);
     tlv_get_u8(&b, &d->duck_bus_mask);
     tlv_get_u8(&b, &d->duck_vel);
     for (uint8_t k = 0; k < FX_BUS_COUNT; k++) {
@@ -1560,8 +1579,7 @@ static bool parse_dyna(tlv_reader_t *r, staged_dyna_t *d)
         tlv_get_i8(&cb, &c->thr_db);
         tlv_get_u8(&cb, &c->ratio_x10);
         tlv_get_u8(&cb, &c->knee_db);
-        tlv_get_u16(&cb, &c->attack_x10ms);
-        tlv_get_u16(&cb, &c->release_ms);
+        parse_dyn_env(&cb, &c->env);
         tlv_get_u8(&cb, &c->makeup_db);
         tlv_get_u8(&cb, &c->mix_pct);
         tlv_get_u8(&cb, &c->sc_src);

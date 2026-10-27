@@ -1,8 +1,9 @@
 #pragma once
 
 /* bus_dyn's render side, shared by the dispatcher (bus_dyn.c), its stages
- * (bus_dyn_duck.c, bus_dyn_comp.c, bus_dyn_lim.c) and the kernels
- * (bus_dyn_kernels.c). Render task only, except where marked. */
+ * (bus_dyn_duck.c, bus_dyn_comp.c, bus_dyn_lim.c), their shared envelope
+ * (bus_dyn_env.c) and the kernels (bus_dyn_kernels.c). Render task only,
+ * except where marked. */
 
 #include <stdatomic.h>
 #include <stdint.h>
@@ -20,12 +21,17 @@
 _Static_assert(BUS_DYN_BS % BUS_DYN_SUB == 0, "sub-blocks must tile the block");
 _Static_assert(AMY_NCHANS == 2, "the kernels are stereo");
 
+/* env[stage][BUS_DYN_ENV_REL_IN_FORCE]: the release in force in ms, the only
+ * release word the stages read (bus_dyn_env_release_ms). */
+#define BUS_DYN_ENV_REL_IN_FORCE BUS_DYN_ENV_FIELD_COUNT
+
 /* The parameters as the render task sees them: one atomic word per field,
  * written (relaxed) by the UI task's setters, each valid alone. split_ok is
  * the Drums group's split flag (bus_dyn_service). */
 typedef struct {
     _Atomic int32_t duck[BUS_DYN_DUCK_FIELD_COUNT];
     _Atomic int32_t comp[FX_BUS_COUNT][BUS_DYN_COMP_FIELD_COUNT];
+    _Atomic int32_t env[BUS_DYN_ENV_STAGES][BUS_DYN_ENV_FIELD_COUNT + 1];
     _Atomic int32_t lim[BUS_DYN_LIM_FIELD_COUNT];
     _Atomic int32_t split_ok;
 } bus_dyn_rt_t;
@@ -55,6 +61,46 @@ void bus_dyn_lim_apply(bus_dyn_block_t *blk);
 /* The limiter's scratch and carries, one internal-RAM allocation; on
  * failure the limiter stays unavailable. bus_dyn_init, single-threaded. */
 void bus_dyn_lim_init(void);
+
+/* ── Envelope (bus_dyn_env.c; the model is in bus_dyn.h's block comment) ── */
+
+/* One stage's envelope: coefficients derived from its rt words, and state. */
+typedef struct {
+    int32_t seen[3];      /* attack_x10ms, hold_ms, release in force, as last seen */
+    bool    derived;
+    int32_t att, rel;     /* one-pole coefficients, s8.23 */
+    int32_t hold_subs;    /* hold in sub-blocks */
+    int32_t r;            /* reduction, log2 units s8.23, <= 0 */
+    int32_t hold_left;    /* sub-blocks of hold before the release resumes */
+} dyn_env_t;
+
+/* Re-derive e from stage's rt words when one of them changed; true if so.
+ * State (r, hold_left) is kept. */
+bool dyn_env_sync(dyn_env_t *e, uint8_t stage);
+
+/* 1 - e^-u for u (Q30) in 0..4, Q30. Parameter changes only. */
+int32_t dyn_one_minus_exp_neg(int64_t u);
+
+/* One sub-block toward target t (log2 s8.23, <= 0). Returns true when it
+ * took the attack branch (t <= r), where a target below 0 also restarts the
+ * hold; a step that rounds to 0 lands r on t. */
+static inline bool dyn_env_step(dyn_env_t *e, int32_t t)
+{
+    int32_t a;
+    bool attack = t <= e->r;
+    if (attack) {
+        if (t < 0) e->hold_left = e->hold_subs;
+        a = e->att;
+    } else if (e->hold_left > 0) {
+        e->hold_left--;
+        return false;
+    } else {
+        a = e->rel;
+    }
+    int32_t step = (int32_t)(((int64_t)(t - e->r) * a) >> 23);
+    e->r = step ? e->r + step : t;
+    return attack;
+}
 
 /* ── Kernels (bus_dyn_kernels.c): planar stereo s8.23, channel c of a bus
  * block at buf + c * BUS_DYN_BS. Gains are s8.23 (BUS_DYN_UNITY = 1.0). */

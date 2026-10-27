@@ -8,6 +8,7 @@
 #include "seq_clamp.h"
 #include "synth_level.h"                    /* synth_level_set_sw_lfo */
 #include "amy_fx.h"                         /* amy_fx_on_tempo_change */
+#include "bus_dyn.h"                        /* bus_dyn_on_tempo_change */
 #include "sdkconfig.h"
 #if CONFIG_SYNTH_WIRELESS
 #include "live_play.h"                      /* live_play_refresh_lfo_freq */
@@ -119,6 +120,7 @@ void sequencer_core_set_bpm(uint16_t new_bpm)
     lfo_bank_set_bpm(s_bpm);   /* the shared LFO synths */
     clip_player_on_tempo_change(s_bpm);
     amy_fx_on_tempo_change();
+    bus_dyn_on_tempo_change();
 }
 
 uint16_t sequencer_core_get_bpm(void) { return s_bpm; }

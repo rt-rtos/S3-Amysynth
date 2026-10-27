@@ -180,10 +180,10 @@ def constant_checks(fw):
         ('GATE_HOLD', S.GATE_HOLD, SEQ_CONFIG_H, d, 'SEQ_GATE_HOLD'),
         ('ARP_REST', S.ARP_REST, ARP_H, d, 'ARP_REST'),
     ]
-    for sym in ('DUCK_DEPTH_DB', 'DUCK_ATTACK_MS', 'DUCK_HOLD_MS', 'DUCK_RELEASE_MS',
+    for sym in ('DUCK_DEPTH_DB', 'DUCK_ATTACK_X10MS', 'DUCK_HOLD_MS', 'DUCK_RELEASE_MS',
                 'DUCK_BUS_MASK', 'COMP_THR_DB', 'COMP_RATIO_X10', 'COMP_KNEE_DB',
-                'COMP_ATTACK_X10MS', 'COMP_RELEASE_MS', 'COMP_MIX_PCT', 'LIM_CEILING_X10DB',
-                'LIM_RELEASE_MS', 'LIM_LOOKAHEAD'):
+                'COMP_ATTACK_X10MS', 'COMP_HOLD_MS', 'COMP_RELEASE_MS', 'COMP_MIX_PCT',
+                'LIM_CEILING_X10DB', 'LIM_RELEASE_MS', 'LIM_LOOKAHEAD'):
         checks.append(('DYNA_DEF_' + sym, getattr(C, 'DYNA_DEF_' + sym), BUS_DYN_H, d,
                        'BUS_DYN_DEF_' + sym))
     for k, v in C.ECHO_DIV.items():                 # '1/8D' -> NOTE_DIV_1_8D

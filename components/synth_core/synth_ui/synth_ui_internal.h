@@ -224,6 +224,26 @@ bool     dyn_menu_item_is_back(uint8_t idx);
 void     dyn_menu_edit_value(uint8_t idx, int delta);
 /* The Shape row: a click opens the duck shape graph (synth_ui.h). */
 bool     dyn_menu_item_is_shape(uint8_t idx);
+
+/* Envelope rows of one bus_dyn envelope stage (BUS_DYN_ENV_DUCK or
+ * BUS_DYN_ENV_COMP(b)), shared by the Dynamics page and the bus page: each
+ * page lists them contiguously in this order under its own labels
+ * (ui_screen_dyn.c). Rel Note is read-only in Free, Release in Sync. */
+typedef enum {
+    DYN_ENV_ATTACK = 0, DYN_ENV_HOLD, DYN_ENV_REL_MODE, DYN_ENV_REL_NOTE, DYN_ENV_RELEASE,
+    DYN_ENV_ROWS
+} dyn_env_row_t;
+void     dyn_env_rows_build(uint8_t stage, const char *const labels[DYN_ENV_ROWS],
+                            menu_item_view_t *first);
+bool     dyn_env_row_is_value(uint8_t stage, dyn_env_row_t row);
+void     dyn_env_row_edit(uint8_t stage, dyn_env_row_t row, int dir);
+
+/* One detent on a scale whose step grows with the value: below tier[i].upto
+ * (the last tier: anywhere above) the step is tier[i].step. A value off the
+ * grid lands on the nearest grid value in the direction of the turn. v >= 0;
+ * the caller's setter clamps the result (ui_screen_fxmenu.c). */
+typedef struct { int upto, step; } fx_tier_t;
+int      fx_tier_step(int v, int dir, const fx_tier_t *t, int n);
 /* Open the duck shape graph over the menu on the current duck fields, the
  * attack point selected. Menu input path. */
 void     synth_ui_duck_open(void);
