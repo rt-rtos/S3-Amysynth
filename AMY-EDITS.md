@@ -198,7 +198,8 @@ slots in `pcm.c` (`WAVETABLE_LADDER_ROM_MAX`), freed in `pcm_deinit`. The set
 is the base at 127, the four rungs, then a zeroed terminator.
 `render_wavetable` picks per block for the osc's sharpest copy and hands the
 set to `unison_prepare`, which picks per group; each copy reads
-`copies[i].lut->table`.
+`copies[i].lut->table`. It then clears `synth[osc]->lut`, so no osc keeps a
+pointer into a preset's set past its block.
 
 Build publishes the set and `pcm_wavetable_ladder_free()` and the preset's
 unload take it back under `amy_render_lock`; the DFT runs outside the lock.

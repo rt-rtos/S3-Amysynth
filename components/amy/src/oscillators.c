@@ -1334,6 +1334,9 @@ SAMPLE render_wavetable(SAMPLE* buf, uint16_t osc) {
         : NULL;
     unison_copy copies[AMY_UNISON_MAX];
     uint8_t n = unison_prepare(osc, copies, freq, last_amp, amp, lutset);
+    // LOCAL EDIT (S3-Amysynth): wavetable pitch ladder. The copies hold their
+    // tables now; the osc keeps no pointer into a preset's set past this block.
+    synth[osc]->lut = NULL;
     if (wavetable_samples == NULL || sample_length < (2 * WAVETABLE_SAMPLES_PER_CYCLE)) {
         // We need at least two cycles to have something to crossfade.
         return 0;
