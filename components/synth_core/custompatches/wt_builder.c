@@ -67,8 +67,12 @@ bool wt_builder_init(void)
     wt_synth_build_frames(&s_build, 0, WT_FRAMES, s_scratch);
     wt_synth_finish(s_scratch, (int16_t *)s_scratch, &s_preview);
     memcpy(s_live, s_scratch, WT_TABLE_SAMPLES * sizeof(int16_t));
+    if (pcm_wavetable_ladder_build((uint16_t)WT_BUILDER_PRESET) == 0) {
+        ESP_LOGW(TAG, "no RAM for the pitch ladder, patch %u plays from its base",
+                 (unsigned)SEQ_PATCH_WAVETABLE_CUSTOM);
+    }
     s_generation = 1;
-    s_rungs_pending = WT_RUNGS_ALL;
+    s_rungs_pending = 0;
     s_ready = true;
     ESP_LOGI(TAG, "custom wavetable on preset %u, patch %u",
              (unsigned)WT_BUILDER_PRESET, (unsigned)SEQ_PATCH_WAVETABLE_CUSTOM);
@@ -142,7 +146,7 @@ void wt_builder_service(void)
     if (s_next_frame == 0 && s_rungs_pending != 0) {
         uint8_t r = (uint8_t)__builtin_ctz(s_rungs_pending);
         s_rungs_pending &= (uint8_t)~(1u << r);
-        (void)pcm_wavetable_ladder_build((uint16_t)WT_BUILDER_PRESET, r);
+        (void)pcm_wavetable_ladder_rebuild_rung((uint16_t)WT_BUILDER_PRESET, r);
         return;
     }
 

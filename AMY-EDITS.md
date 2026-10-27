@@ -183,27 +183,47 @@ allocates its osc at play time, so a reset aimed at a never-allocated osc of
 a bus > 0 synth now allocates it. Not posted upstream; upstream
 `patches_event_has_voices()` (v1.2.200) still leaves the reset osc on bus 0.
 
-### `amy.h` + `pcm.c` + `oscillators.c` — wavetable pitch ladder (upstream PR candidate)
+### `amy.h` + `pcm.c` + `oscillators.c` + `amy.c` — wavetable pitch ladder (upstream PR candidate)
 
 Band-limited copies of a wavetable preset, picked by pitch the way the saw
-path picks from its LUT set. `pcm_wavetable_ladder_build(preset, rung)`
-computes one rung (harmonic limits 63, 31, 15, 7 by rung; per frame the
-Fourier series cut at the limit, mean kept, 2 x limit x 256 multiply-adds,
-overshoot clamped) from the preset's current table, allocating it on first
-use with `malloc_caps(ram_caps_sample)` and rebuilding in place after. The
-rungs live on `memorypcm_preset_t` (`wt_rung[]`, `wt_set[]`) and go with the
-preset; the ROM wavetables keep theirs in a static table in `pcm.c`. The set
-is base at 127 then one slot per rung, an unbuilt slot duplicating the
-nearest finer built entry, so `choose_from_lutset` walks a full set and a
-missing rung reads the next coarser built one, or the finest built. `render_wavetable`
-picks per block for the osc's sharpest copy and hands the set to
-`unison_prepare`, which picks per group; each copy reads
-`copies[i].lut->table`. `pcm_wavetable_ladder_free()` and the preset's unload
-drop the rungs. Build and free never run on the render task; the set is read
-unlocked, so a free waits until the oscs that played the preset are reset or
-rebuilt (the app's wavetable bank owns that order). The cosine table fills in
-`pcm_init`. Each hunk carries the marker `wavetable pitch ladder`; the branch
-for upstream is `feat/wavetable-ladder-frame-spread` on 1.2.206 (its first
+path picks from its LUT set. `pcm_wavetable_ladder_build(preset)` computes
+all four rungs (harmonic limits 63, 31, 15, 7, `static const` in `pcm.c`;
+per frame the Fourier series cut at the limit, mean kept, 2 x limit x 256
+multiply-adds against a float cosine table filled in `pcm_init`, overshoot
+clamped) into one `malloc_caps(ram_caps_sample)` allocation, rung after
+rung. A second call on a built preset rewrites the rungs in place from the
+current table. The rungs live on `memorypcm_preset_t` (`wt_rungs`,
+`wt_set[]`) and go with the preset; the ROM wavetables keep theirs in static
+slots in `pcm.c` (`WAVETABLE_LADDER_ROM_MAX`), freed in `pcm_deinit`. The set
+is the base at 127, the four rungs, then a zeroed terminator.
+`render_wavetable` picks per block for the osc's sharpest copy and hands the
+set to `unison_prepare`, which picks per group; each copy reads
+`copies[i].lut->table`.
+
+Build publishes the set and `pcm_wavetable_ladder_free()` and the preset's
+unload take it back under `amy_render_lock`; the DFT runs outside the lock.
+A block therefore reads the whole set or none, and the block after a free
+plays the base table. The drop returns before taking the lock when the
+preset has no rungs, which is what keeps the app's sample presets safe: they
+are loaded and unloaded under `amy_queue_lock`, and `pcm_load` unloads
+first. Build and free run on app tasks that do not hold `amy_queue_lock`,
+never the render task.
+
+`play_delta` clears `synth[osc]->lut` on a `WAVE` delta (its own marker), so
+a wave switched from WAVETABLE mid-note picks its own table instead of
+reading the rung set. `WAVETABLE_SAMPLES_PER_CYCLE` and its log2 are
+`#define`s in `amy.h` (they were `const int` in `oscillators.c`), with a
+`_Static_assert` beside the old definitions in `oscillators.c`.
+
+Local only, not in the upstream branch:
+`pcm_wavetable_ladder_rebuild_rung(preset, rung)` rewrites one rung of a
+built ladder in place, without allocating or locking (a block that plays it
+meanwhile may read a frame half old, half new); `wt_builder` calls it for
+one rung per idle wake after each table edit, after building the whole
+ladder once at init.
+
+Each hunk carries the marker `wavetable pitch ladder`; the branch for
+upstream is `feat/wavetable-ladder-frame-spread` on 1.2.206 (its first
 commit) with `tests/test_wavetable_ladder`.
 
 ### `amy.h` + `amy.c` + `oscillators.c` + `parse.c` + `patches.c` + `api.c` + `midi_mappings.c` — unison frame spread (upstream PR candidate)

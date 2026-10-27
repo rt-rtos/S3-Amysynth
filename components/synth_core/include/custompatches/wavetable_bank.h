@@ -60,23 +60,27 @@ const char *wavetable_bank_patch_name(uint16_t patch);
  * releases the one it played after the build that moved it off has sent
  * its events. Counts are per preset number.
  *
- * acquire: the first user (count 0 -> 1) builds the four rungs on the
- * calling task, about 50 ms of blocking per new preset on the S3. A preset
- * still retiring (below) keeps its rungs and builds nothing. A rung that
- * fails to build (store full, no RAM, no table) is logged once per acquire;
- * the preset stays playable from its base table.
+ * acquire: the first user (count 0 -> 1) builds the four rungs in one call
+ * on the calling task, about 50 ms of blocking per new preset on the S3 (on
+ * a preset that already has them, the builder's, they are rewritten in
+ * place). A preset still retiring (below) keeps its rungs and builds
+ * nothing. A ladder that fails to build (no RAM, no table) is logged once per
+ * acquire; the preset stays playable from its base table.
  *
  * release: the last user leaving (1 -> 0) puts the preset on a retire list;
  * wavetable_bank_service() frees its rungs once it has been retired for
- * 200 ms, past the application of the rebuild events that stopped the oscs
- * reading them. The builder's preset (WT_BUILDER_PRESET) never retires: its
- * rungs live with its table and are rebuilt in place (wt_builder.h).
- * Releasing a preset with no users does nothing.
+ * 200 ms, so a patch switched back within that keeps them without a rebuild.
+ * A block rendered after the free plays the base table. The builder's preset
+ * (WT_BUILDER_PRESET) never retires: its rungs live with its table and are
+ * rebuilt in place (wt_builder.h). Releasing a preset with no users does
+ * nothing.
  *
  * Execution context: acquire and release run on the tasks that apply
  * patches (UI, button and seq_ui tasks), the service on the seq_ui task
- * every wake; never the render task or an ISR. All four are no-ops when
- * AMY_WAVETABLE is off. */
+ * every wake; never the render task or an ISR. Acquire and the service take
+ * AMY's render lock to publish or free a ladder (a wait of up to one render
+ * block), so neither may be called with amy_queue_lock held. All four are
+ * no-ops when AMY_WAVETABLE is off. */
 void wavetable_bank_ladder_acquire(uint16_t preset);
 void wavetable_bank_ladder_release(uint16_t preset);
 void wavetable_bank_service(void);

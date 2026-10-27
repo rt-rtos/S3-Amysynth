@@ -109,9 +109,10 @@ const char *wavetable_bank_patch_name(uint16_t patch)
 }
 
 /* One entry per preset number wavetable_bank_preset_for_patch() can return
- * (vendored, bank, builder), so every user is counted; the engine's store
- * (AMY_WAVETABLE_LADDERS) bounds how many of them hold rungs. An entry is
- * free when it has no users and is not retiring. */
+ * (vendored, bank, builder), so every user is counted. Memory presets hold
+ * rungs as RAM allows, the vendored tables in pcm.c's static slots
+ * (WAVETABLE_LADDER_ROM_MAX, 8, above the five shipped). An entry is free
+ * when it has no users and is not retiring. */
 #define WT_LADDER_USES ((SEQ_PATCH_WAVETABLE_MAX - SEQ_PATCH_WAVETABLE_BASE + 1) \
                         + SEQ_PATCH_WAVETABLE_APP_SLOTS + 1)
 #define WT_LADDER_RETIRE_US 200000
@@ -157,13 +158,8 @@ void wavetable_bank_ladder_acquire(uint16_t preset)
         e->retiring = false;   /* back before the free: the rungs stay */
         return;
     }
-    bool built = true;
-    for (uint8_t r = 0; r < AMY_WAVETABLE_LADDER_RUNGS; r++) {
-        if (pcm_wavetable_ladder_build(preset, r) == 0) built = false;
-    }
-    if (!built) {
-        ESP_LOGW(TAG, "preset %u: ladder incomplete, plays from its base",
-                 (unsigned)preset);
+    if (pcm_wavetable_ladder_build(preset) == 0) {
+        ESP_LOGW(TAG, "preset %u: no ladder, plays from its base", (unsigned)preset);
     }
 }
 

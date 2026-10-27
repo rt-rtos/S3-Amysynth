@@ -1601,6 +1601,10 @@ SAMPLE render_external_audio_in(SAMPLE *buf, uint16_t osc, uint8_t channel);
 extern SAMPLE render_ks(SAMPLE * buf, uint16_t osc); 
 extern SAMPLE render_sine(SAMPLE * buf, uint16_t osc); 
 #ifdef AMY_WAVETABLE
+// LOCAL EDIT (S3-Amysynth): wavetable pitch ladder, upstream PR candidate (was const int in oscillators.c).
+// A wavetable is a run of single cycles of this length (waveeditonline's layout).
+#define WAVETABLE_SAMPLES_PER_CYCLE 256
+#define WAVETABLE_LOG2_SAMPLES_PER_CYCLE 8
 extern SAMPLE render_wavetable(SAMPLE * buf, uint16_t osc); 
 #endif
 extern SAMPLE render_fm_sine(SAMPLE *buf, uint16_t osc, SAMPLE *mod, SAMPLE feedback_level, uint16_t algo_osc, SAMPLE mod_amp);
@@ -1741,14 +1745,24 @@ extern void custom_mod_trigger(uint16_t osc);
 extern int16_t * pcm_load(uint16_t preset_number, uint32_t length, uint32_t samplerate, uint8_t channels, float midinote, uint32_t loopstart, uint32_t loopend);
 // LOCAL EDIT (S3-Amysynth): wavetable pitch ladder, upstream PR candidate.
 #ifdef AMY_WAVETABLE
-// Wavetable pitch ladders (docs/synth.md, WAVETABLE): build a rung off the audio
-// thread, free only after the oscs that played the preset are reset; unloading
-// the preset frees its rungs. build returns 0 when nothing was built.
+// Wavetable pitch ladders (docs/synth.md, WAVETABLE). build computes all of a
+// preset's rungs (a 64-frame table is a few million multiply-adds) and returns
+// 0 when nothing was built; called again, it rewrites them in place from the
+// current table. Call build and free from a thread other than the render
+// thread, one at a time per preset, without the queue lock: each takes the
+// render lock to publish or take back the set, so a block reads all of it or
+// none. Unloading the preset frees its rungs the same way.
 #define AMY_WAVETABLE_LADDER_RUNGS 4
-extern const uint8_t AMY_WAVETABLE_LADDER_LIMITS[AMY_WAVETABLE_LADDER_RUNGS];
-extern int pcm_wavetable_ladder_build(uint16_t preset_number, uint8_t rung);
+extern int pcm_wavetable_ladder_build(uint16_t preset_number);
 extern void pcm_wavetable_ladder_free(uint16_t preset_number);
 extern const LUT *pcm_wavetable_lutset(uint16_t preset_number);
+// LOCAL EDIT (S3-Amysynth): wavetable pitch ladder, local only. Rewrite rung
+// 0..AMY_WAVETABLE_LADDER_RUNGS-1 of a built ladder in place from the current
+// table; returns 0 (and does nothing) when the preset has no ladder or the
+// rung is out of range. No allocation and no lock: a block that plays the rung
+// meanwhile may read a frame half old, half new. Same threads as build, never
+// the render thread; may be called with or without amy_queue_lock.
+extern int pcm_wavetable_ladder_rebuild_rung(uint16_t preset_number, uint8_t rung);
 #endif
 extern const int16_t *pcm_get_sample_ram_for_preset(uint16_t preset_number, uint32_t *length);
 extern const int16_t *pcm_get_memory_preset(uint16_t preset_number, uint32_t *frames, uint8_t *channels, uint32_t *samplerate, float *midinote);

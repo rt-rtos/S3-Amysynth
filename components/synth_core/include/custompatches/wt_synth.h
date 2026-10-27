@@ -57,7 +57,7 @@ extern "C" {
  * the host. Callable from any task, never from the render path or an ISR. */
 
 #define WT_FRAMES          64
-#define WT_CYCLE           256     /* WAVETABLE_SAMPLES_PER_CYCLE, oscillators.c */
+#define WT_CYCLE           256     /* WAVETABLE_SAMPLES_PER_CYCLE, amy.h */
 #define WT_PREVIEW_POINTS  128
 #define WT_KEYS            3
 #define WT_MID_FRAME       32

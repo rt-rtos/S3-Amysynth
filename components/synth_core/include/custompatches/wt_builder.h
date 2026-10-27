@@ -23,13 +23,13 @@ extern "C" {
  * scratch, copies it into the live buffer outside amy_queue_lock, publishes
  * the previews and bumps the generation. A flag raised mid-build lets the
  * build finish and starts the next one. A full table takes five calls.
- * Every publish (the init build included) marks the preset's four pitch-
- * ladder rungs (amy.h, pcm_wavetable_ladder_build) stale; the next four idle
- * calls rebuild one each, lowest first, before a pending build starts, the
- * first time allocating them and in place after that. A publish while rungs
- * are pending restarts the set from rung 0. A note played between a publish
- * and the last rung reads the fresh base through a stale rung for at most
- * four wakes.
+ * The preset's four pitch-ladder rungs (amy.h, pcm_wavetable_ladder_build)
+ * are allocated and built by init. Every later publish marks them stale; the
+ * next four idle calls rebuild one each in place (pcm_wavetable_ladder_
+ * rebuild_rung), lowest first, before a pending build starts. A publish while
+ * rungs are pending restarts the set from rung 0. A note played between a
+ * publish and the last rung reads the fresh base through a stale rung for at
+ * most four wakes.
  *
  * Torn block: the S3 caches are shared by both cores, the preset's sample
  * pointer is fixed after pcm_load() and the copy never touches the preset
@@ -44,7 +44,8 @@ extern "C" {
  * invariant.
  *
  * Execution context: init on app_main after wavetable_bank_init(), before any
- * task can apply a patch. The parameter writers (setters, set_params,
+ * task can apply a patch, without amy_queue_lock (its ladder build takes
+ * AMY's render lock). The parameter writers (setters, set_params,
  * copy/reset_keyframe, blend_mid) run on any Core-0 task: encoder_task, button_task,
  * seq_ui on project load. The service, generation(), preview(),
  * frame_preview() and frame_harmonics() run on the seq_ui task only. wt_builder_preset() and get_params() are lock-free from
@@ -66,10 +67,12 @@ typedef enum {
 } wt_field_t;
 
 /* Allocate the scratch and the live preset, then build the default table
- * synchronously so the patch is valid from boot. On any allocation failure:
- * frees what was allocated, logs once, returns false and leaves the builder
- * disabled (preset() returns WT_BUILDER_PRESET_NONE, the setters still store
- * parameters, the service does nothing). */
+ * synchronously so the patch is valid from boot, and its pitch ladder. On an
+ * allocation failure of the scratch or the preset: frees what was allocated,
+ * logs once, returns false and leaves the builder disabled (preset() returns
+ * WT_BUILDER_PRESET_NONE, the setters still store parameters, the service
+ * does nothing). A ladder that does not build is logged and leaves the patch
+ * playing from its base table. */
 bool wt_builder_init(void);
 
 /* Store one field of keyframe 0 (A), 1 (M) or 2 (B; above 2 clamps to 2),

@@ -1304,8 +1304,9 @@ void wavetable_note_on(uint16_t osc, float freq) {
 
 // Structure of waveeditonlie wavetables.
 //const int CYCLES_PER_WAVETABLE = 64;
-const int WAVETABLE_SAMPLES_PER_CYCLE = 256;
-const int WAVETABLE_LOG2_SAMPLES_PER_CYCLE = 8;
+// LOCAL EDIT (S3-Amysynth): wavetable pitch ladder, upstream PR candidate (the constants moved to amy.h).
+_Static_assert((1 << WAVETABLE_LOG2_SAMPLES_PER_CYCLE) == WAVETABLE_SAMPLES_PER_CYCLE,
+               "WAVETABLE_LOG2_SAMPLES_PER_CYCLE (amy.h) is the log2 of WAVETABLE_SAMPLES_PER_CYCLE");
 
 #ifdef GAMMA9001
 #define PCM_WAVETABLE_BASE 19
