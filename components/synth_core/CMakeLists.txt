@@ -73,6 +73,8 @@ idf_component_register(SRCS "live_play.c" "amy_helpers.c" "amy_fx.c" "fx_bus.c" 
                             "synth_ui/ui_screen_bounce.c"
                             "synth_ui/ui_screen_mixer.c"
                             "synth_ui/ui_mixer_quick.c"
+                            "synth_ui/ui_quick_slots.c"
+                            "synth_ui/ui_ext_scheme.c"
                             "synth_ui/ui_screen_proggen.c"
                             "synth_ui/ui_screen_wireless.c"
                             "synth_ui/ui_screen_stepedit.c"
@@ -107,7 +109,7 @@ idf_component_register(SRCS "live_play.c" "amy_helpers.c" "amy_fx.c" "fx_bus.c" 
                             ${dev_srcs}
                        INCLUDE_DIRS "include" "sequencer_core" "project"
                        PRIV_INCLUDE_DIRS "."
-                       REQUIRES u8g2 display amy
+                       REQUIRES u8g2 display amy ext_ctrl_proto
                        PRIV_REQUIRES seq_clamp project_store usb_audio wireless diagnostics esp_app_format esp_partition)
 
 # Built-in project templates: gen_templates.py checks its codec against the

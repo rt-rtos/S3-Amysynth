@@ -198,6 +198,17 @@ bool mixer_page_mode_param(void)
     return s_mode == MIX_MODE_PARAM;
 }
 
+bool synth_ui_mixer_cursor_row(mix_src_t *src, char name_out[12])
+{
+    if (!synth_ui_mixer_is_active()) return false;
+    mix_row_t rows[MIX_PAGE_ROWS];
+    uint8_t n = sync_rows(rows);
+    if (n == 0 || rows[s_cursor].setting != MIX_SETTING_NONE) return false;
+    *src = rows[s_cursor].src;
+    snprintf(name_out, 12, "%s", rows[s_cursor].name);
+    return true;
+}
+
 void mixer_build_view(mixer_view_t *out)
 {
     mix_row_t rows[MIX_PAGE_ROWS];

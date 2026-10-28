@@ -14,6 +14,7 @@
 #include "display_fm.h"        /* fm_view_t (CONFIG_SYNTH_CUSTOM_FM) */
 #include "display_wt.h"        /* wt_view_t (CONFIG_SYNTH_CUSTOM_WT) */
 #include "display_mixer.h"     /* mixer_view_t */
+#include "mixer.h"             /* mix_src_t */
 #include "u8g2.h"              /* u8g2_t */
 #include "synth_ui/ui_voice_target.h"   /* voice_target_kind_t */
 
@@ -112,6 +113,10 @@ bool     mixer_page_in_dive(void);
 /* Mixer page: true in PARAM mode (the turn works the cursor row's quick
  * cells), false in LIST mode (hint strip). */
 bool     mixer_page_mode_param(void);
+/* Mixer page: the cursor row's source and name (truncated to 11 chars);
+ * false while the mixer is not active or the cursor is on a settings row.
+ * Input-side like the encoder handler: commits the clamped navigation. */
+bool     synth_ui_mixer_cursor_row(mix_src_t *src, char name_out[12]);
 uint32_t dev_view_signature(dev_view_t *out);       /* CONFIG_SYNTH_DEV_MENU */
 bool     synth_ui_dev_is_active(void);
 

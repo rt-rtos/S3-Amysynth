@@ -54,6 +54,7 @@
 #endif
 #include "harness.h"
 #include "project_xfer.h"
+#include "ext_ctrl.h"
 #include "input_dispatch.h"
 
 #ifndef CONFIG_AMYSYNTH_INPUT_DIAGNOSTICS
@@ -600,6 +601,10 @@ void app_main(void)
     } else {
         ESP_LOGW(TAG, "UART0 reader init failed; no project transfer or harness");
     }
+
+    // External control module on UART1; without it the firmware runs as
+    // before (ext_ctrl.h).
+    (void)ext_ctrl_init();
 
     // Defer rotary encoder init to a task to avoid early-boot conflicts.
     xTaskCreatePinnedToCore(encoder_init_task,
