@@ -231,8 +231,14 @@ section, so the upstream shape (no mask) stays visible.
 
 Each hunk carries the marker `wavetable pitch ladder`; the branch for
 upstream is `feat/wavetable-ladder-frame-spread` on 1.2.206 (its first
-commit) with `tests/test_wavetable_ladder`; a third commit there replaces the
-series builder with the FFT one.
+commit) with `tests/test_wavetable_ladder`. Its third commit replaces the
+series builder with a fixed-point FFT (Q26 twiddles from two int16 tables,
+64-bit products, no float; about 90 ms per 64-frame table on the S3), the
+one shape that serves AMY's FPU-less targets. This tree keeps the float FFT
+(about 60 ms on the S3, which has an FPU; the firmware ships nowhere else),
+a deliberate divergence: the two produce rungs within 1 LSB of each other
+and of the series. Realign to the upstream builder only if the S3 cost
+stops mattering or the divergence starts costing merges.
 
 ### `amy.h` + `amy.c` + `oscillators.c` + `parse.c` + `patches.c` + `api.c` + `midi_mappings.c` — unison frame spread (upstream PR candidate)
 
