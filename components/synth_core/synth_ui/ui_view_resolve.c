@@ -24,7 +24,6 @@ ui_view_id_t synth_ui_active_view(void)
         case UI_MODE_ARP:       return UI_VIEW_ARP;
         case UI_MODE_DROP:      return UI_VIEW_DROP;
         case UI_MODE_DRONE:     return UI_VIEW_DRONE;
-        case UI_MODE_DRONE_STD: return UI_VIEW_DRONE_STD;
         case UI_MODE_PROG:      return UI_VIEW_PROG;
 #if CONFIG_SYNTH_CUSTOM_FM
         case UI_MODE_FM:        return UI_VIEW_FM;
@@ -52,7 +51,6 @@ static uint32_t sig_menu(ui_view_vw_t *vw)      { return menu_view_signature(&vw
 static uint32_t sig_arp(ui_view_vw_t *vw)       { return arp_view_signature(&vw->arp); }
 static uint32_t sig_drop(ui_view_vw_t *vw)      { return drop_view_signature(&vw->drop); }
 static uint32_t sig_drone(ui_view_vw_t *vw)     { return drone_view_signature(&vw->drone); }
-static uint32_t sig_drone_std(ui_view_vw_t *vw) { return drone_std_view_signature(&vw->drone); }
 static uint32_t sig_prog(ui_view_vw_t *vw)      { return prog_view_signature(&vw->prog); }
 static uint32_t sig_mixer(ui_view_vw_t *vw)     { return mixer_view_signature(&vw->mixer); }
 static uint32_t sig_seq(ui_view_vw_t *vw)       { (void)vw; return seq_view_signature(); }
@@ -68,8 +66,7 @@ static void draw_duck(u8g2_t *g, ui_view_vw_t *vw)      { (void)vw; synth_ui_duc
 static void draw_menu(u8g2_t *g, ui_view_vw_t *vw)      { display_menu_draw_frame_titled(g, menu_page_title(), &vw->menu); }
 static void draw_arp(u8g2_t *g, ui_view_vw_t *vw)       { display_arp_draw_frame(g, &vw->arp); }
 static void draw_drop(u8g2_t *g, ui_view_vw_t *vw)      { display_drop_draw_frame(g, &vw->drop); }
-static void draw_drone(u8g2_t *g, ui_view_vw_t *vw)     { display_drone_draw_frame_titled(g, "STUTTER", &vw->drone); }
-static void draw_drone_std(u8g2_t *g, ui_view_vw_t *vw) { display_drone_draw_frame_titled(g, "DRONE", &vw->drone); }
+static void draw_drone(u8g2_t *g, ui_view_vw_t *vw)     { display_drone_draw_frame_titled(g, "DRONE", &vw->drone); }
 static void draw_prog(u8g2_t *g, ui_view_vw_t *vw)      { display_prog_draw_frame(g, &vw->prog); }
 static void draw_mixer(u8g2_t *g, ui_view_vw_t *vw)     { display_mixer_draw_frame(g, &vw->mixer); }
 static void draw_seq(u8g2_t *g, ui_view_vw_t *vw)       { (void)vw; display_seq_draw_frame(g, &seq_state, seq_get_bpm()); }
@@ -180,7 +177,6 @@ const ui_view_desc_t ui_view_table[UI_VIEW_COUNT] = {
     [UI_VIEW_ARP]       = { "ARP",    sig_arp,       draw_arp,       "Patch",  "-",     "Menu",  .badge_x =  52 },
     [UI_VIEW_DROP]      = { "DROP",   sig_drop,      draw_drop,      "Focus",  "Jackpt", "Menu", .badge_x = 108 },
     [UI_VIEW_DRONE]     = { "DRONE",  sig_drone,     draw_drone,     "Patch",  "-",     "Menu",  .badge_x =  52 },
-    [UI_VIEW_DRONE_STD] = { "DRONST", sig_drone_std, draw_drone_std, "Patch",  "-",     "Menu",  .badge_x =  52 },
     [UI_VIEW_PROG]      = { "PROG",   sig_prog,      draw_prog,      "Del",    "+Add",  "Menu",  .badge_x =  30 },
 #if CONFIG_SYNTH_CUSTOM_FM
     [UI_VIEW_FM]        = { "FM",     sig_fm,        draw_fm,        NULL,     "Mute",  NULL,    .badge_x =  64,

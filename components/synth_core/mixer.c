@@ -4,7 +4,6 @@
 #include "sequencer_core.h"
 #include "amy_fx.h"
 #include "custompatches/drone_core.h"
-#include "custompatches/drone_std_core.h"
 #include "custompatches/clip_player.h"
 #include "seq_core_config.h"   /* SEQ_TICKS_PER_BAR */
 #include "sequencer.h"         /* sequencer_ticks */
@@ -137,8 +136,7 @@ static uint8_t misc_index(mix_src_t s)
 {
     switch (s.kind) {
         case MIX_SRC_ARP:        return MIX_MISC_ARP;
-        case MIX_SRC_DRONE_STD:  return MIX_MISC_DRONE_STD;
-        case MIX_SRC_DRONE_STUT: return MIX_MISC_DRONE_STUT;
+        case MIX_SRC_DRONE:      return MIX_MISC_DRONE;
         case MIX_SRC_LIVE:       return MIX_MISC_LIVE;
         case MIX_SRC_CLIP:
             return (s.a < CLIP_SLOT_COUNT) ? (uint8_t)(MIX_MISC_CLIP0 + s.a) : (uint8_t)MIX_MISC_COUNT;
@@ -165,7 +163,7 @@ static int fade_index(mix_src_t s)
 static mix_src_t fade_src(int i)
 {
     static const uint8_t misc_kind[MIX_MISC_COUNT] = {
-        MIX_SRC_ARP, MIX_SRC_DRONE_STD, MIX_SRC_DRONE_STUT, MIX_SRC_LIVE, MIX_SRC_CLIP, MIX_SRC_CLIP,
+        MIX_SRC_ARP, MIX_SRC_DRONE, MIX_SRC_LIVE, MIX_SRC_CLIP, MIX_SRC_CLIP,
     };
     if (i == 0) return (mix_src_t){ .kind = MIX_SRC_MASTER };
     if (i < FADE_TRACK0) return (mix_src_t){ .kind = MIX_SRC_LAYER, .a = (uint8_t)(i - FADE_LAYER0) };
@@ -217,8 +215,7 @@ bool mixer_src_present(mix_src_t s)
         case MIX_SRC_LAYER:      return s.a < n;
         case MIX_SRC_TRACK:      return s.a < n && s.b < sequencer_core_get_layer_tracks(s.a);
         case MIX_SRC_ARP:        return true;
-        case MIX_SRC_DRONE_STD:  return drone_std_get_enabled();
-        case MIX_SRC_DRONE_STUT: return drone_get_enabled();
+        case MIX_SRC_DRONE:      return drone_get_enabled();
         case MIX_SRC_LIVE:       return live_ready();
         case MIX_SRC_CLIP:
             return s.a < CLIP_SLOT_COUNT && clip_player_slot_state(s.a) == CLIP_SLOT_LOADED;
@@ -241,8 +238,6 @@ bool mixer_synth_present(uint8_t synth)
     }
     switch (synth) {
         case SEQ_ARP_SYNTH:        return true;
-        case DRONE_STD_SYNTH_MAIN: return drone_std_get_enabled();
-        case DRONE_STD_SYNTH_SUB:  return drone_std_get_enabled() && drone_std_get_sub_enabled();
         case DRONE_SYNTH_MAIN:     return drone_get_enabled();
         case DRONE_SYNTH_SUB:      return drone_get_enabled() && drone_get_sub_enabled();
         case LIVE_SYNTH:           return live_ready();
@@ -543,12 +538,9 @@ void mixer_service(void)
         }
     }
     note_misc(MIX_MISC_ARP, SEQ_ARP_SYNTH, true);
-    bool std_on = drone_std_get_enabled();
-    note_misc(MIX_MISC_DRONE_STD, DRONE_STD_SYNTH_MAIN, std_on);
-    note_misc(MIX_MISC_DRONE_STD, DRONE_STD_SYNTH_SUB, std_on && drone_std_get_sub_enabled());
-    bool stut_on = drone_get_enabled();
-    note_misc(MIX_MISC_DRONE_STUT, DRONE_SYNTH_MAIN, stut_on);
-    note_misc(MIX_MISC_DRONE_STUT, DRONE_SYNTH_SUB, stut_on && drone_get_sub_enabled());
+    bool drone_on = drone_get_enabled();
+    note_misc(MIX_MISC_DRONE, DRONE_SYNTH_MAIN, drone_on);
+    note_misc(MIX_MISC_DRONE, DRONE_SYNTH_SUB, drone_on && drone_get_sub_enabled());
     note_misc(MIX_MISC_LIVE, LIVE_SYNTH, live_ready());
     for (uint8_t c = 0; c < CLIP_SLOT_COUNT; c++) {
         note_misc((uint8_t)(MIX_MISC_CLIP0 + c), (uint8_t)(CLIP_SYNTH_BASE + c),

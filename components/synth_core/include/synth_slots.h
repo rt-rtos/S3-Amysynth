@@ -20,17 +20,15 @@
  *   which belong to the LFO bank and are no consumer's slot. */
 
 #define SEQ_ARP_SYNTH          1    /* standalone arpeggiator                */
-#define DRONE_SYNTH_MAIN       2    /* stutter-house drone, chord voices     */
-#define DRONE_SYNTH_SUB        3    /* stutter-house drone, sub tone         */
-#define DRONE_STD_SYNTH_MAIN   4    /* normal (free-running) drone, chord    */
-#define DRONE_STD_SYNTH_SUB    5    /* normal drone, sub tone                */
-#define SEQ_DRUM_SYNTH_BASE    6    /* SEQ_TRACKS drum tracks: 6..10         */
-#define LIVE_SYNTH             (SEQ_DRUM_SYNTH_BASE + SEQ_TRACKS)   /* live-play (BLE/USB MIDI) voice: 11 */
-#define CLIP_SYNTH_BASE        (LIVE_SYNTH + 1)   /* bounce clip players: 12..12+CLIP_SLOT_COUNT-1 */
+#define DRONE_SYNTH_MAIN       2    /* drone, chord voices                   */
+#define DRONE_SYNTH_SUB        3    /* drone, sub tone                       */
+#define SEQ_DRUM_SYNTH_BASE    4    /* SEQ_TRACKS drum tracks: 4..8          */
+#define LIVE_SYNTH             (SEQ_DRUM_SYNTH_BASE + SEQ_TRACKS)   /* live-play (BLE/USB MIDI) voice: 9 */
+#define CLIP_SYNTH_BASE        (LIVE_SYNTH + 1)   /* bounce clip players: 10..10+CLIP_SLOT_COUNT-1 */
 #define CLIP_SLOT_COUNT        2    /* clip slots; the melodic arena is unaffected */
-#define DROP_SYNTH             (CLIP_SYNTH_BASE + CLIP_SLOT_COUNT)   /* ball drop, impact voice: 14 */
-#define DROP_SUB_SYNTH         (DROP_SYNTH + 1)   /* ball drop, jackpot (sub) voice: 15 */
-#define SEQ_MEL_SYNTH_BASE     (DROP_SUB_SYNTH + 1)   /* first melodic slot; arena from here up */
+#define DROP_SYNTH             (CLIP_SYNTH_BASE + CLIP_SLOT_COUNT)   /* ball drop, impact voice: 12 */
+#define DROP_SUB_SYNTH         (DROP_SYNTH + 1)   /* ball drop, jackpot (sub) voice: 13 */
+#define SEQ_MEL_SYNTH_BASE     (DROP_SUB_SYNTH + 1)   /* first melodic slot (14); arena from here up */
 
 #define SEQ_MEL_SLOT_COUNT     CONFIG_SEQ_MEL_SLOT_COUNT   /* melodic arena size; THE polyphony knob */
 #define SYNTH_SLOT_COUNT       (SEQ_MEL_SYNTH_BASE + SEQ_MEL_SLOT_COUNT)   /* end of the slot map */

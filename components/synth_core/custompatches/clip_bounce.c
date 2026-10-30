@@ -12,7 +12,6 @@
 #include "seq_core_config.h"
 #include "custompatches/clip_player.h"
 #include "custompatches/drone_core.h"
-#include "custompatches/drone_std_core.h"
 #include "arp_core.h"
 
 static const char *TAG = "clip_bounce";
@@ -58,7 +57,6 @@ static struct {
     uint8_t mutes[MAX_LAYERS];
     bool    arp;
     bool    drone;
-    bool    drone_std;
     seq_layer_t *layers;
     uint8_t      layer_count;
 } s_undo;
@@ -299,7 +297,6 @@ void clip_bounce_undo(void)
     sequencer_core_set_mute_masks(s_undo.mutes);
     arp_set_enabled(s_undo.arp);
     drone_set_enabled(s_undo.drone);
-    drone_std_set_enabled(s_undo.drone_std);
     if (clip_bounce_get_state() != CLIP_BOUNCE_IDLE && s_slot == s_undo.slot) {
         clip_bounce_cancel();
     } else {
@@ -338,7 +335,6 @@ void clip_bounce_service(void)
     sequencer_core_get_mute_masks(s_undo.mutes);
     s_undo.arp       = arp_get_enabled();
     s_undo.drone     = drone_get_enabled();
-    s_undo.drone_std = drone_std_get_enabled();
     s_undo.slot      = s_slot;
     s_undo.valid     = true;
     clip_after_t after = s_after;
@@ -358,7 +354,6 @@ void clip_bounce_service(void)
     }
     arp_set_enabled(false);
     drone_set_enabled(false);
-    drone_std_set_enabled(false);
     sequencer_core_freeze_clear();
     atomic_store_explicit(&s_state, CLIP_BOUNCE_IDLE, memory_order_release);
     ESP_LOGI(TAG, "slot %u committed", (unsigned)s_slot);

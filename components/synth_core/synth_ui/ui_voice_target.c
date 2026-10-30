@@ -6,7 +6,6 @@
 #include "arp_core.h"
 #include "drop_core.h"
 #include "custompatches/drone_core.h"
-#include "custompatches/drone_std_core.h"
 #if CONFIG_SYNTH_WIRELESS
 #include "live_play.h"
 #endif
@@ -33,8 +32,6 @@ float vt_get_level(voice_target_kind_t kind)
         return drop_get_amp_scale(drop_get_focus());
     case VT_DRONE:
         return drone_get_amp_trim();
-    case VT_DRONE_STD:
-        return drone_std_get_amp_trim();
 #if CONFIG_SYNTH_WIRELESS
     case VT_LIVE:
         return live_play_get_amp_scale();
@@ -59,9 +56,6 @@ void vt_set_level(voice_target_kind_t kind, float v)
         break;
     case VT_DRONE:
         drone_set_amp_trim(v);
-        break;
-    case VT_DRONE_STD:
-        drone_std_set_amp_trim(v);
         break;
 #if CONFIG_SYNTH_WIRELESS
     case VT_LIVE:
@@ -90,9 +84,6 @@ bool vt_get_filter(voice_target_kind_t kind, seq_filter_t *out)
     case VT_DRONE:
         drone_get_filter(out);
         return true;
-    case VT_DRONE_STD:
-        drone_std_get_filter(out);
-        return true;
 #if CONFIG_SYNTH_WIRELESS
     case VT_LIVE:
         live_play_get_filter(out);
@@ -120,9 +111,6 @@ void vt_set_filter(voice_target_kind_t kind, const seq_filter_t *f)
         break;
     case VT_DRONE:
         drone_set_filter(f);
-        break;
-    case VT_DRONE_STD:
-        drone_std_set_filter(f);
         break;
 #if CONFIG_SYNTH_WIRELESS
     case VT_LIVE:
@@ -248,7 +236,7 @@ void vt_set_gate_pct(voice_target_kind_t kind, uint16_t pct)
 
 bool vt_has_glide(voice_target_kind_t kind)
 {
-    if (kind == VT_DRONE || kind == VT_DRONE_STD) return false;
+    if (kind == VT_DRONE) return false;
 #if CONFIG_SYNTH_WIRELESS
     return true;
 #else
@@ -312,7 +300,6 @@ bool vt_has_unison(voice_target_kind_t kind)
     case VT_ARP:       return true;
     case VT_DROP:      return true;
     case VT_DRONE:     return true;
-    case VT_DRONE_STD: return true;
 #if CONFIG_SYNTH_WIRELESS
     case VT_LIVE:      return true;
 #endif
@@ -335,9 +322,6 @@ void vt_get_unison(voice_target_kind_t kind, voice_unison_t *out)
         break;
     case VT_DRONE:
         drone_get_unison(out);
-        break;
-    case VT_DRONE_STD:
-        drone_std_get_unison(out);
         break;
 #if CONFIG_SYNTH_WIRELESS
     case VT_LIVE:
@@ -362,8 +346,6 @@ uint8_t vt_unison_max(voice_target_kind_t kind)
         return drop_unison_max(drop_get_focus());
     case VT_DRONE:
         return drone_unison_max();
-    case VT_DRONE_STD:
-        return drone_std_unison_max();
 #if CONFIG_SYNTH_WIRELESS
     case VT_LIVE:
         return live_play_unison_max();
@@ -387,8 +369,6 @@ static uint16_t vt_unison_patch(voice_target_kind_t kind)
         return drop_get_patch(drop_get_focus());
     case VT_DRONE:
         return drone_get_patch();
-    case VT_DRONE_STD:
-        return drone_std_get_patch();
 #if CONFIG_SYNTH_WIRELESS
     case VT_LIVE:
         return live_play_get_patch();
@@ -429,9 +409,6 @@ void vt_set_unison(voice_target_kind_t kind, const voice_unison_t *u)
     case VT_DRONE:
         drone_set_unison(u);
         break;
-    case VT_DRONE_STD:
-        drone_std_set_unison(u);
-        break;
 #if CONFIG_SYNTH_WIRELESS
     case VT_LIVE:
         live_play_set_unison(u);
@@ -448,8 +425,7 @@ const char *vt_title(voice_target_kind_t kind)
     case VT_ARP:       return "ARP";
     case VT_DROP:      return drop_get_focus() == DROP_VOICE_SUB ? "SUB" : "DROP";
     case VT_LIVE:      return "LIVE";
-    case VT_DRONE:     return "STUTTER";
-    case VT_DRONE_STD: return "DRONE";
+    case VT_DRONE:     return "DRONE";
     default:           return NULL;
     }
 }

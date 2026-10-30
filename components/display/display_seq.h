@@ -13,12 +13,11 @@ extern "C" {
 typedef enum {
     UI_MODE_SEQUENCER = 0,
     UI_MODE_ARP       = 1,
-    UI_MODE_DRONE     = 2,   /* stutter drone screen */
+    UI_MODE_DRONE     = 2,   /* drone screen */
     UI_MODE_PROG      = 3,
     /* 4 was UI_MODE_TRACKOPTS; the screen is gone, the numbering is not
      * reused so the remaining values stay where they were. */
     UI_MODE_FM        = 5,
-    UI_MODE_DRONE_STD = 6,   /* normal (free-running) drone screen */
     UI_MODE_DEV       = 7,   /* DEV menu (CONFIG_SYNTH_DEV_MENU) */
     UI_MODE_WT        = 8,   /* custom wavetable editor (CONFIG_SYNTH_CUSTOM_WT) */
     UI_MODE_MIXER     = 9,   /* mixer page */

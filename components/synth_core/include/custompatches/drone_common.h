@@ -11,12 +11,11 @@ extern "C" {
 #endif
 
 /* ── Shared drone plumbing ────────────────────────────────────────────────
- * What the stutter drone (drone_core) and the standard drone (drone_std_core)
- * do the same way: the note emitter with its sounding-set bookkeeping, chord
+ * The drone's (drone_core) note plumbing: the note emitter with its sounding-set bookkeeping, chord
  * voicing, the envelope store, and the root and sub ranges.
  *
  * Execution context: the note functions send AMY events through amy_helpers,
- * so they run on a FreeRTOS task (the drones call them from synth_ui_task),
+ * so they run on a FreeRTOS task (the drone calls them from synth_ui_task),
  * never an ISR or the render path, and never with amy_queue_lock held. The
  * envelope helpers and drone_chord_tones() only touch the memory they are
  * given. */

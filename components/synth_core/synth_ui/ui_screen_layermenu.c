@@ -44,8 +44,8 @@
  *
  * The page's entries (s_lm_kind): the sequencer layer described above, the
  * arp ("ARP"), the drop's focused synth ("DROP"/"SUB"), the live-play voice
- * ("LIVE") and the drones ("STUTTER", "DRONE"). The voice entries show only
- * their per-voice rows, the Unison dive among them - on a drone that dive and
+ * ("LIVE") and the drone ("DRONE"). The voice entries show only
+ * their per-voice rows, the Unison dive among them - on the drone that dive and
  * Back alone; Level, Key, Mute, Solo, Gate and Glide here and the Unison
  * sub-page read and write through ui_voice_target.h on every entry. */
 
@@ -119,7 +119,7 @@ static uint8_t lm_row_list(uint8_t *rows)
         if (s_lm_kind == VT_LIVE) {
             src = live_rows;
             cnt = (uint8_t)sizeof(live_rows);
-        } else if (s_lm_kind == VT_DRONE || s_lm_kind == VT_DRONE_STD) {
+        } else if (s_lm_kind == VT_DRONE) {
             src = drone_rows;
             cnt = (uint8_t)sizeof(drone_rows);
         }

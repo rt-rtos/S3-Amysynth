@@ -101,7 +101,6 @@ uint32_t arp_view_signature(arp_view_t *out);
 uint32_t drop_view_signature(drop_view_t *out);
 uint32_t menu_view_signature(menu_view_t *out);
 uint32_t drone_view_signature(drone_view_t *out);
-uint32_t drone_std_view_signature(drone_view_t *out);
 uint32_t prog_view_signature(prog_view_t *out);
 uint32_t stepedit_view_signature(stepedit_view_t *out);
 uint32_t dropseg_view_signature(dropseg_view_t *out);
@@ -159,7 +158,7 @@ typedef union {
     mixer_view_t     mixer;
     arp_view_t       arp;
     drop_view_t      drop;
-    drone_view_t     drone;      /* DRONE and DRONE_STD */
+    drone_view_t     drone;
     prog_view_t      prog;
     stepedit_view_t  stepedit;
     dropseg_view_t   dropseg;
@@ -198,7 +197,6 @@ const char *synth_ui_lfo_hint_b2(void);
 
 /* ─── Build-view helpers called from synth_ui_task draw switch ────────── */
 void     drone_build_view(drone_view_t *out);
-void     drone_std_build_view(drone_view_t *out);
 void     prog_build_view(prog_view_t *out);
 void     menu_build_view(menu_view_t *out);
 void     arp_build_view(arp_view_t *out);
@@ -344,7 +342,7 @@ const char *layermenu_menu_title(void);
 /* Which entry the page shows: a sequencer layer (VT_MELODIC, every row
  * above), the arp or the drop (VT_ARP, VT_DROP: Level, Key, Mute, Solo,
  * ClrSolo, Unison, Gate, Glide), the live-play voice (VT_LIVE: Level, Key,
- * Unison, Glide) or a drone (VT_DRONE, VT_DRONE_STD: Unison). The voice rows
+ * Unison, Glide) or the drone (VT_DRONE: Unison). The voice rows
  * go through ui_voice_target.h. Set by the page router before it lands the
  * cursor, since the row list depends on it. */
 void     layermenu_menu_set_kind(voice_target_kind_t kind);

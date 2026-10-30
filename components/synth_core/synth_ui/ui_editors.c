@@ -4,7 +4,6 @@
 #include "arp_core.h"
 #include "drop_core.h"
 #include "custompatches/drone_core.h"
-#include "custompatches/drone_std_core.h"
 #if CONFIG_SYNTH_WIRELESS
 #include "live_play.h"     /* BLE MIDI live-play voice: VE_TGT_LIVE target */
 #endif
@@ -22,7 +21,7 @@
 #include "amy.h"              /* instrument_get_num_voices, amy_voice_base_osc */
 #endif
 #include "seq_core_config.h"  /* SEQ_SWING_MAX, SEQ_ARP_SYNTH */
-#include "synth_slots.h"      /* DRONE_SYNTH_MAIN, DRONE_STD_SYNTH_MAIN */
+#include "synth_slots.h"      /* DRONE_SYNTH_MAIN */
 #include "seq_clamp.h"
 #include "voice_config.h"  /* shared voice constants incl. envelope bounds */
 #include "esp_log.h"
@@ -53,8 +52,7 @@ typedef enum {
      * the synth picked at every call; the screen's input is blocked under
      * the editors, so the focus holds while one is open. */
     VE_TGT_DROP      = 5,
-    VE_TGT_DRONE_STD = 3,
-    /* BLE MIDI live-play voice (slot 11). Structurally the arp's twin - one
+    /* BLE MIDI live-play voice (LIVE_SYNTH). Structurally the arp's twin - one
      * voice, no layer/track scope - so it follows the arp branch everywhere. */
     VE_TGT_LIVE      = 4,
 } ve_target_t;
@@ -405,9 +403,6 @@ static bool adsr_read_target_env_idx(seq_env_t *env, uint8_t eg_index)
             case VE_TGT_DRONE:
                 drone_get_envelope2(env);
                 return true;
-            case VE_TGT_DRONE_STD:
-                drone_std_get_envelope2(env);
-                return true;
             case VE_TGT_ARP:
                 arp_get_envelope2(env);
                 return true;
@@ -428,9 +423,6 @@ static bool adsr_read_target_env_idx(seq_env_t *env, uint8_t eg_index)
     switch (s_ve_target) {
         case VE_TGT_DRONE:
             drone_get_envelope(env);
-            return true;
-        case VE_TGT_DRONE_STD:
-            drone_std_get_envelope(env);
             return true;
         case VE_TGT_ARP:
             arp_get_envelope(env);
@@ -458,9 +450,6 @@ static void adsr_write_target_env_idx(const seq_env_t *env, uint8_t eg_index)
             case VE_TGT_DRONE:
                 drone_set_envelope2(env);
                 break;
-            case VE_TGT_DRONE_STD:
-                drone_std_set_envelope2(env);
-                break;
             case VE_TGT_ARP:
                 arp_set_envelope2(env);
                 break;
@@ -482,9 +471,6 @@ static void adsr_write_target_env_idx(const seq_env_t *env, uint8_t eg_index)
     switch (s_ve_target) {
         case VE_TGT_DRONE:
             drone_set_envelope(env);
-            break;
-        case VE_TGT_DRONE_STD:
-            drone_std_set_envelope(env);
             break;
         case VE_TGT_ARP:
             arp_set_envelope(env);
@@ -524,8 +510,6 @@ void synth_ui_adsr_open_envelope(void)
 #endif
     if (seq_state.ui_mode == UI_MODE_DRONE) {
         s_ve_target = VE_TGT_DRONE;
-    } else if (seq_state.ui_mode == UI_MODE_DRONE_STD) {
-        s_ve_target = VE_TGT_DRONE_STD;
     } else if (seq_state.ui_mode == UI_MODE_ARP) {
         s_ve_target = VE_TGT_ARP;
     } else if (seq_state.ui_mode == UI_MODE_DROP) {
@@ -564,9 +548,6 @@ void synth_ui_adsr_open_envelope(void)
     switch (s_ve_target) {
         case VE_TGT_DRONE:
             s_adsr_amp_edit = drone_get_amp_trim();
-            break;
-        case VE_TGT_DRONE_STD:
-            s_adsr_amp_edit = drone_std_get_amp_trim();
             break;
         case VE_TGT_ARP:
             s_adsr_amp_edit = arp_get_amp_scale();
@@ -616,10 +597,6 @@ void synth_ui_adsr_open_envelope(void)
     } else if (s_ve_target == VE_TGT_DRONE) {
         seq_filter_t f;
         drone_get_filter(&f);
-        memcpy(s_adsr_eg_edit, f.eg_depth, sizeof(s_adsr_eg_edit));
-    } else if (s_ve_target == VE_TGT_DRONE_STD) {
-        seq_filter_t f;
-        drone_std_get_filter(&f);
         memcpy(s_adsr_eg_edit, f.eg_depth, sizeof(s_adsr_eg_edit));
 #if CONFIG_SYNTH_WIRELESS
     } else if (s_ve_target == VE_TGT_LIVE) {
@@ -689,10 +666,6 @@ static void adsr_live_push_env(void)
             if (s_adsr_eg_index == 1) drone_preview_envelope2(&env);
             else                       drone_preview_envelope(&env);
             break;
-        case VE_TGT_DRONE_STD:
-            if (s_adsr_eg_index == 1) drone_std_preview_envelope2(&env);
-            else                       drone_std_preview_envelope(&env);
-            break;
         case VE_TGT_ARP:
             if (s_adsr_eg_index == 1) arp_preview_envelope2(&env);
             else                       arp_preview_envelope(&env);
@@ -752,14 +725,6 @@ static void adsr_live_push_eg_depths(void)
         s_adsr_live_fenv = true;
         return;
     }
-    if (s_ve_target == VE_TGT_DRONE_STD) {
-        seq_filter_t f;
-        drone_std_get_filter(&f);
-        memcpy(f.eg_depth, s_adsr_eg_edit, sizeof(f.eg_depth));
-        drone_std_preview_filter(&f);
-        s_adsr_live_fenv = true;
-        return;
-    }
 #if CONFIG_SYNTH_WIRELESS
     if (s_ve_target == VE_TGT_LIVE) {
         seq_filter_t f;
@@ -786,7 +751,6 @@ static void adsr_amp_live_set(float v)
 {
     switch (s_ve_target) {
         case VE_TGT_DRONE:     drone_set_amp_trim(v);     break;
-        case VE_TGT_DRONE_STD: drone_std_set_amp_trim(v); break;
         case VE_TGT_ARP:       arp_set_amp_scale(v);      break;
         case VE_TGT_DROP:      drop_set_amp_scale(drop_get_focus(), v); break;
 #if CONFIG_SYNTH_WIRELESS
@@ -847,7 +811,7 @@ static bool adsr_eg_targets_available(void)
 #endif
     return s_ve_target == VE_TGT_MELODIC || s_ve_target == VE_TGT_ARP ||
            s_ve_target == VE_TGT_DROP ||
-           s_ve_target == VE_TGT_DRONE || s_ve_target == VE_TGT_DRONE_STD;
+           s_ve_target == VE_TGT_DRONE;
 }
 
 /* The SCAN stop exists only where the bound target plays a wavetable patch;
@@ -862,7 +826,6 @@ static bool adsr_eg_scan_available(void)
     if (s_ve_target == VE_TGT_ARP) patch = arp_get_patch();
     else if (s_ve_target == VE_TGT_DROP) patch = drop_get_patch(drop_get_focus());
     else if (s_ve_target == VE_TGT_DRONE) patch = drone_get_patch();
-    else if (s_ve_target == VE_TGT_DRONE_STD) patch = drone_std_get_patch();
     else if (s_ve_target == VE_TGT_MELODIC)
         patch = sequencer_core_get_melodic_track_patch(s_ve_layer, s_ve_track);
     else return false;
@@ -972,11 +935,6 @@ static void adsr_live_cancel_restore(void)
             drone_get_filter(&f);
             drone_preview_filter(&f);
         }
-        if (s_adsr_live_fenv && s_ve_target == VE_TGT_DRONE_STD) {
-            seq_filter_t f;
-            drone_std_get_filter(&f);
-            drone_std_preview_filter(&f);
-        }
 #if CONFIG_SYNTH_WIRELESS
         if (s_adsr_live_fenv && s_ve_target == VE_TGT_LIVE) {
             seq_filter_t f;
@@ -997,9 +955,6 @@ static void adsr_live_cancel_restore(void)
                 if (s_adsr_eg_index == 1) live_play_preview_envelope2(&env);
                 else                       live_play_preview_envelope(&env);
 #endif
-            } else if (s_ve_target == VE_TGT_DRONE_STD) {
-                if (s_adsr_eg_index == 1) drone_std_preview_envelope2(&env);
-                else                       drone_std_preview_envelope(&env);
             } else {
                 if (s_adsr_eg_index == 1) drone_preview_envelope2(&env);
                 else                       drone_preview_envelope(&env);
@@ -1025,9 +980,6 @@ static void adsr_commit_to_env(void)
     switch (s_ve_target) {
         case VE_TGT_DRONE:
             drone_set_amp_trim(s_adsr_amp_edit);
-            break;
-        case VE_TGT_DRONE_STD:
-            drone_std_set_amp_trim(s_adsr_amp_edit);
             break;
         case VE_TGT_ARP:
             arp_set_amp_scale(s_adsr_amp_edit);
@@ -1076,13 +1028,6 @@ static void adsr_commit_to_env(void)
         drone_get_filter(&f);
         memcpy(f.eg_depth, s_adsr_eg_edit, sizeof(f.eg_depth));
         drone_set_filter(&f);
-        s_adsr_eg_dirty = false;
-    }
-    if (s_adsr_eg_dirty && s_ve_target == VE_TGT_DRONE_STD) {
-        seq_filter_t f;
-        drone_std_get_filter(&f);
-        memcpy(f.eg_depth, s_adsr_eg_edit, sizeof(f.eg_depth));
-        drone_std_set_filter(&f);
         s_adsr_eg_dirty = false;
     }
 #if CONFIG_SYNTH_WIRELESS
@@ -1576,10 +1521,6 @@ static bool filter_tgt_is_drone(void)
 {
     return !filter_tgt_is_live() && seq_state.ui_mode == UI_MODE_DRONE;
 }
-static bool filter_tgt_is_drone_std(void)
-{
-    return !filter_tgt_is_live() && seq_state.ui_mode == UI_MODE_DRONE_STD;
-}
 static bool filter_tgt_is_arp(void)
 {
     return !filter_tgt_is_live() && seq_state.ui_mode == UI_MODE_ARP;
@@ -1593,7 +1534,7 @@ static bool filter_tgt_is_drop(void)
  * extra FB cursor (slot 2) for string feedback 0..1 and the DT cursor (slot 3)
  * for the pluck duty. Q stays editable - AMY
  * runs the biquad on KS oscs like any other wave. Covers the melodic and arp
- * KS patch; the drones exclude KS from their cycles. */
+ * KS patch; the drone excludes KS from its cycle. */
 static bool filter_target_is_feedback(void)
 {
 #if CONFIG_SYNTH_WIRELESS
@@ -1607,7 +1548,7 @@ static bool filter_target_is_feedback(void)
     if (filter_tgt_is_drop()) {
         return drop_get_patch(drop_get_focus()) == SEQ_PATCH_KS;
     }
-    if (filter_tgt_is_drone() || filter_tgt_is_drone_std()) {
+    if (filter_tgt_is_drone()) {
         return false;
     }
     /* Per-row patch: key on the cursor row, as the drum branches already do. */
@@ -1658,8 +1599,6 @@ static void filter_scope_bind_target(void)
         slot = (drop_get_focus() == DROP_VOICE_SUB) ? DROP_SUB_SYNTH : DROP_SYNTH;
     } else if (filter_tgt_is_drone()) {
         slot = DRONE_SYNTH_MAIN;
-    } else if (filter_tgt_is_drone_std()) {
-        slot = DRONE_STD_SYNTH_MAIN;
     } else {
         slot = sequencer_core_get_track_synth(seq_state.active_layer_idx,
                                               seq_state.selected_track);
@@ -1795,23 +1734,12 @@ static void filter_load_from_target(void)
 #endif
     if (filter_tgt_is_drone()) {
         drone_get_filter(&f);
-        /* Never-authored (a loaded project without one): seed as the
-         * standard drone does. */
+        /* Never-authored (a loaded project without one): seed sensible
+         * starting values but read "OFF" until the user enables. */
         if (f.cutoff_hz <= 0.0f) {
             f.filter_type = SEQ_FILTER_LPF24;
             f.cutoff_hz   = 1100.0f;
             f.resonance   = 1.5f;
-            f.enabled     = false;
-        }
-        snprintf(s_fgraph.label, sizeof(s_fgraph.label), "STUTR");
-    } else if (filter_tgt_is_drone_std()) {
-        drone_std_get_filter(&f);
-        /* Never-authored: seed sensible starting values but read "OFF" until
-         * the user enables. */
-        if (f.cutoff_hz <= 0.0f) {
-            f.filter_type = SEQ_FILTER_LPF24;
-            f.cutoff_hz   = 1200.0f;
-            f.resonance   = 1.0f;
             f.enabled     = false;
         }
         snprintf(s_fgraph.label, sizeof(s_fgraph.label), "DRONE");
@@ -1853,8 +1781,6 @@ static void filter_live_push(void)
 {
     if (filter_tgt_is_drone()) {
         drone_preview_filter(&s_filter_edit);
-    } else if (filter_tgt_is_drone_std()) {
-        drone_std_preview_filter(&s_filter_edit);
     } else if (filter_tgt_is_arp()) {
         arp_preview_filter(&s_filter_edit);
     } else if (filter_tgt_is_drop()) {
@@ -1882,13 +1808,6 @@ static void filter_live_cancel_restore(void)
         seq_filter_t f;
         drone_get_filter(&f);
         drone_preview_filter(&f);
-        return;
-    }
-    if (filter_tgt_is_drone_std()) {
-        /* Re-push the stored filter (bypass when it was never enabled). */
-        seq_filter_t f;
-        drone_std_get_filter(&f);
-        drone_std_preview_filter(&f);
         return;
     }
     if (filter_tgt_is_arp()) {
@@ -2102,12 +2021,6 @@ bool synth_ui_filter_close_commit(void)
                  s_filter_edit.filter_type,
                  (double)s_filter_edit.cutoff_hz, (double)s_filter_edit.resonance,
                  (int)s_filter_edit.enabled);
-    } else if (filter_tgt_is_drone_std()) {
-        drone_std_set_filter(&s_filter_edit);
-        ESP_LOGI(TAG, "filter commit drone_std: type%u %.0fHz Q%.2f en=%d",
-                 s_filter_edit.filter_type,
-                 (double)s_filter_edit.cutoff_hz, (double)s_filter_edit.resonance,
-                 (int)s_filter_edit.enabled);
     } else if (filter_tgt_is_arp()) {
         arp_set_filter(&s_filter_edit);
         ESP_LOGI(TAG, "filter commit arp: type%u %.0fHz Q%.2f",
@@ -2157,7 +2070,7 @@ void synth_ui_editors_live_service(void)
 /* ── LFO editor ──────────────────────────────────────────────────────────── */
 
 /* True when the editor targets a sequencer row (melodic preview, authority
- * badges); false for the live voice, the arp and the drones, which have no
+ * badges); false for the live voice, the arp and the drone, which have no
  * preview and commit on every exit. */
 static bool lfo_surface_is_track(void)
 {
@@ -2165,7 +2078,7 @@ static bool lfo_surface_is_track(void)
     if (s_lfo_live_target) return false;
 #endif
     return seq_state.ui_mode != UI_MODE_ARP && seq_state.ui_mode != UI_MODE_DROP &&
-           seq_state.ui_mode != UI_MODE_DRONE && seq_state.ui_mode != UI_MODE_DRONE_STD;
+           seq_state.ui_mode != UI_MODE_DRONE;
 }
 
 /* The patch the edited surface plays. */
@@ -2177,7 +2090,6 @@ static uint16_t lfo_surface_patch(void)
     if (seq_state.ui_mode == UI_MODE_ARP)       return arp_get_patch();
     if (seq_state.ui_mode == UI_MODE_DROP)      return drop_get_patch(drop_get_focus());
     if (seq_state.ui_mode == UI_MODE_DRONE)     return drone_get_patch();
-    if (seq_state.ui_mode == UI_MODE_DRONE_STD) return drone_std_get_patch();
     return sequencer_core_get_melodic_track_patch(s_lfo_view.layer_idx,
                                                   s_lfo_view.track_idx);
 }
@@ -2207,7 +2119,6 @@ static bool lfo2_bound(void)
     if (seq_state.ui_mode == UI_MODE_ARP)       return arp_lfo2_bound();
     if (seq_state.ui_mode == UI_MODE_DROP)      return drop_lfo2_bound(drop_get_focus());
     if (seq_state.ui_mode == UI_MODE_DRONE)     return drone_lfo2_bound();
-    if (seq_state.ui_mode == UI_MODE_DRONE_STD) return drone_std_lfo2_bound();
     return sequencer_core_track_lfo2_bound(s_lfo_view.layer_idx, s_lfo_view.track_idx);
 }
 
@@ -2236,8 +2147,6 @@ uint32_t lfo_view_signature(void)
         native = drop_lfo_bound(drop_get_focus());
     else if (seq_state.ui_mode == UI_MODE_DRONE)
         native = drone_lfo_bound();
-    else if (seq_state.ui_mode == UI_MODE_DRONE_STD)
-        native = drone_std_lfo_bound();
     else
         native = sequencer_core_track_lfo_bound(s_lfo_view.layer_idx,
                                                 s_lfo_view.track_idx);
@@ -2249,8 +2158,6 @@ uint32_t lfo_view_signature(void)
         native = false;   /* the drop has no native carriers */
     else if (seq_state.ui_mode == UI_MODE_DRONE)
         native = sequencer_core_lfo_native_layout(drone_get_patch(), NULL, NULL);
-    else if (seq_state.ui_mode == UI_MODE_DRONE_STD)
-        native = true;   /* drone_std always drives the native applier */
     else
         native = sequencer_core_get_layer_type(s_lfo_view.layer_idx)
                      == SEQ_LAYER_MELODIC
@@ -2360,9 +2267,6 @@ void synth_ui_lfo_open(void)
     } else if (seq_state.ui_mode == UI_MODE_DRONE) {
         drone_get_lfo(&existing);
         lfo2_open = drone_get_lfo2(&lfo2);
-    } else if (seq_state.ui_mode == UI_MODE_DRONE_STD) {
-        drone_std_get_lfo(&existing);
-        lfo2_open = drone_std_get_lfo2(&lfo2);
     } else {
         sequencer_core_get_melodic_lfo(li, tr, &existing);
         sequencer_core_get_melodic_lfo2(li, tr, &lfo2);
@@ -2381,8 +2285,6 @@ void synth_ui_lfo_open(void)
         drop_get_filter(drop_get_focus(), &flt);
     else if (seq_state.ui_mode == UI_MODE_DRONE)
         drone_get_filter(&flt);
-    else if (seq_state.ui_mode == UI_MODE_DRONE_STD)
-        drone_std_get_filter(&flt);
     else
         (void)sequencer_core_get_melodic_filter(li, tr, &flt);
     s_lfo_filter_hz = flt.enabled ? flt.cutoff_hz : 0.0f;
@@ -2400,8 +2302,7 @@ void synth_ui_lfo_open(void)
     s_lfo_view.target_label = (seq_state.ui_mode == UI_MODE_ARP)       ? "ARP"
                             : (seq_state.ui_mode == UI_MODE_DROP)
                                   ? (drop_get_focus() == DROP_VOICE_SUB ? "SUB" : "DROP")
-                            : (seq_state.ui_mode == UI_MODE_DRONE)     ? "STUTR"
-                            : (seq_state.ui_mode == UI_MODE_DRONE_STD) ? "DRONE"
+                            : (seq_state.ui_mode == UI_MODE_DRONE)     ? "DRONE"
                             : NULL;
 #if CONFIG_SYNTH_WIRELESS
     if (s_lfo_live_target) s_lfo_view.target_label = "LIVE";
@@ -2464,8 +2365,6 @@ static void lfo_store(uint8_t idx, const seq_lfo_t *l, bool open)
         else     drop_set_lfo(drop_get_focus(), l);
     } else if (seq_state.ui_mode == UI_MODE_DRONE) {
         if (idx) drone_set_lfo2(l, open); else drone_set_lfo(l);
-    } else if (seq_state.ui_mode == UI_MODE_DRONE_STD) {
-        if (idx) drone_std_set_lfo2(l, open); else drone_std_set_lfo(l);
     } else if (idx) {
         sequencer_core_set_melodic_lfo2(s_lfo_view.layer_idx, s_lfo_view.track_idx,
                                         l, open);
@@ -2726,8 +2625,6 @@ void synth_ui_dist_open(void)
         drop_get_dist(drop_get_focus(), &existing);
     else if (seq_state.ui_mode == UI_MODE_DRONE)
         drone_get_dist(&existing);
-    else if (seq_state.ui_mode == UI_MODE_DRONE_STD)
-        drone_std_get_dist(&existing);
     else
         sequencer_core_get_melodic_dist(li, tr, &existing);
     s_dist_view.dist         = existing;
@@ -2738,8 +2635,7 @@ void synth_ui_dist_open(void)
     s_dist_view.target_label = (seq_state.ui_mode == UI_MODE_ARP)       ? "ARP"
                              : (seq_state.ui_mode == UI_MODE_DROP)
                                    ? (drop_get_focus() == DROP_VOICE_SUB ? "SUB" : "DROP")
-                             : (seq_state.ui_mode == UI_MODE_DRONE)     ? "STUTR"
-                             : (seq_state.ui_mode == UI_MODE_DRONE_STD) ? "DRONE"
+                             : (seq_state.ui_mode == UI_MODE_DRONE)     ? "DRONE"
                              : NULL;
 #if CONFIG_SYNTH_WIRELESS
     if (s_dist_live_target) s_dist_view.target_label = "LIVE";
@@ -2768,8 +2664,6 @@ static void dist_live_push_preview(void)
         drop_preview_dist(drop_get_focus(), &s_dist_view.dist);
     else if (seq_state.ui_mode == UI_MODE_DRONE)
         drone_preview_dist(&s_dist_view.dist);
-    else if (seq_state.ui_mode == UI_MODE_DRONE_STD)
-        drone_std_preview_dist(&s_dist_view.dist);
     else
         sequencer_core_preview_melodic_dist(s_dist_view.layer_idx,
                                             s_dist_view.track_idx,
@@ -2788,8 +2682,6 @@ static void dist_preview_cancel_restore(void)
         drop_reapply_dist(drop_get_focus());
     else if (seq_state.ui_mode == UI_MODE_DRONE)
         drone_reapply_dist();
-    else if (seq_state.ui_mode == UI_MODE_DRONE_STD)
-        drone_std_reapply_dist();
     else
         sequencer_core_reapply_melodic_dist(s_dist_view.layer_idx,
                                             s_dist_view.track_idx);
@@ -2872,8 +2764,6 @@ bool synth_ui_dist_close_commit(void)
         drop_set_dist(drop_get_focus(), &s_dist_view.dist);
     } else if (seq_state.ui_mode == UI_MODE_DRONE) {
         drone_set_dist(&s_dist_view.dist);
-    } else if (seq_state.ui_mode == UI_MODE_DRONE_STD) {
-        drone_std_set_dist(&s_dist_view.dist);
     } else if (s_dist_dirty) {
         sequencer_core_set_melodic_dist(s_dist_view.layer_idx,
                                         s_dist_view.track_idx,
@@ -2906,7 +2796,7 @@ static editor_id_t editor_open_melodic(void)
     /* The live voice (Wireless page) has no track scope. */
     if (synth_ui_wireless_page_is_open()) return EDITOR_NONE;
     if (seq_state.ui_mode == UI_MODE_ARP || seq_state.ui_mode == UI_MODE_DROP ||
-        seq_state.ui_mode == UI_MODE_DRONE || seq_state.ui_mode == UI_MODE_DRONE_STD)
+        seq_state.ui_mode == UI_MODE_DRONE)
         return EDITOR_NONE;
     if (graph_popup_is_active(&s_adsr_popup))
         return (s_ve_target == VE_TGT_MELODIC) ? EDITOR_ADSR : EDITOR_NONE;
@@ -3108,8 +2998,6 @@ static void adsr_build_view(env_view_t *v)
         snprintf(v->label, sizeof(v->label), "%s %s",
                  drop_get_focus() == DROP_VOICE_SUB ? "SUB" : "DROP", eg_tag);
     } else if (s_ve_target == VE_TGT_DRONE) {
-        snprintf(v->label, sizeof(v->label), "STUTR %s", eg_tag);
-    } else if (s_ve_target == VE_TGT_DRONE_STD) {
         snprintf(v->label, sizeof(v->label), "DRONE %s", eg_tag);
 #if CONFIG_SYNTH_WIRELESS
     } else if (s_ve_target == VE_TGT_LIVE) {

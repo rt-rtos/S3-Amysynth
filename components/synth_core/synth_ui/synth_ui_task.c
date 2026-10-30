@@ -4,7 +4,6 @@
 #include "arp_core.h"
 #include "drop_core.h"
 #include "custompatches/drone_core.h"
-#include "custompatches/drone_std_core.h"
 #include "custompatches/fm_voice.h"
 #include "custompatches/additive_voice.h"
 #include "custompatches/sample_rec.h"
@@ -97,8 +96,6 @@ static void ui_services(void)
     /* Drone: drain its coalesced rebuild, schedule gates, push the BLIP
      * cutoff. Cheap no-op while the drone is disabled. */
     drone_core_service();
-    /* Normal drone: drain its coalesced rebuild (no tick machinery). */
-    drone_std_core_service();
     sequencer_core_lfo_service();
     /* Shared LFO synths: free released entries once their hold passes. */
     lfo_bank_service();
@@ -342,7 +339,7 @@ static void synth_ui_task(void *pvParameters)
 
 /* ── Public API ──────────────────────────────────────────────────────── */
 
-/* Sequencer solo is global, and the arp and drones are not sequencer tracks -
+/* Sequencer solo is global, and the arp and drone are not sequencer tracks -
  * they run off their own modules, which sequencer_core does not (and should
  * not) know about. This is the join: the core reports "something is soloed",
  * and the app layer silences the voices it owns. The arp is a member of the
@@ -356,15 +353,13 @@ static void ui_solo_change(bool any_solo)
     drop_set_solo_muted(DROP_VOICE_SUB,
                         any_solo && !sequencer_core_get_drop_solo(DROP_VOICE_SUB));
     drone_set_solo_muted(any_solo);
-    drone_std_set_solo_muted(any_solo);
 }
 
 /* The same join for the transport: the arp is re-armed by the core itself,
- * the drones are paused here. */
+ * the drone is paused here. */
 static void ui_transport_change(bool playing)
 {
     drone_set_paused(!playing);
-    drone_std_set_paused(!playing);
 }
 
 void synth_ui_init(u8g2_t *u8g2)
@@ -393,8 +388,6 @@ void synth_ui_init(u8g2_t *u8g2)
     DIAG_HEAP_CHECK("ui_init: after drop_core_init");
     drone_core_init();
     DIAG_HEAP_CHECK("ui_init: after drone_core_init");
-    drone_std_core_init();
-    DIAG_HEAP_CHECK("ui_init: after drone_std_core_init");
     /* After the three module inits: the hook may fire as soon as it is set. */
     sequencer_core_set_solo_change_cb(ui_solo_change);
     sequencer_core_set_transport_change_cb(ui_transport_change);

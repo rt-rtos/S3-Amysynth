@@ -1,6 +1,5 @@
 #include "sequencer_core/seq_core_internal.h"
 #include "custompatches/drone_core.h"
-#include "custompatches/drone_std_core.h"
 #include "drop_core.h"
 
 /* ── State definitions — owns chord progression ──────────────────────── */
@@ -161,7 +160,7 @@ static uint8_t chord_type_to_scale_index(chord_type_t ct)
  * entry lands immediately, so entries[current] runs ahead of what sounds.
  * Written by chord_progression_apply_current() and cleared by the service
  * drain, both on synth_ui_task, and read on synth_ui_task (arp refresh, the
- * arp view and the drones' follow) - one task, so no seqlock. */
+ * arp view and the drone's follow) - one task, so no seqlock. */
 static struct {
     bool         valid;
     uint8_t      root_pc;
@@ -171,13 +170,12 @@ static struct {
 } s_prog_applied;
 
 /* Everything that voices the applied chord outside the melodic rows re-reads
- * it: the arp on its next service frame, the drones right away. */
+ * it: the arp on its next service frame, the drone right away. */
 static void prog_applied_changed(void)
 {
     arp_core_mark_dirty();
     if (drop_get_quant_mode() == ARP_QUANT_CHORD) drop_core_mark_dirty();
     drone_core_follow_changed();
-    drone_std_core_follow_changed();
 }
 
 void chord_progression_apply_current(uint32_t land_tick)

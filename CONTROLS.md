@@ -35,7 +35,7 @@ button input; the rest are mode screens. Resolved in one place,
 6. ADSR (graph) editor
 7. Duck shape graph
 8. Menu
-9. Mode screen: Arp, Ball drop, Stutter drone, Normal drone, Prog, FM, DEV, WT, Mixer, Seq (default at boot)
+9. Mode screen: Arp, Ball drop, Drone, Prog, FM, DEV, WT, Mixer, Seq (default at boot)
 
 Screens are changed only through the Menu.
 
@@ -45,9 +45,9 @@ Screens are changed only through the Menu.
 |---|---|
 | SHIFT + Button 0 (press) | Sequencer screen, no menu: toggle solo on the selected track. Arpeggiator screen, no menu: toggle the arp's solo. A SOLO / SOLO OFF banner shows the result. Ball drop screen: reroll the seed on the release, unless a turn set a splitter's ratio during the press. Elsewhere: nothing |
 | SHIFT + Button 0 (hold) | Sequencer or Arpeggiator screen, no menu: clear every solo, the arp's included (SOLO CLR banner). Ball drop screen: freeze / unfreeze the seed on the release, unless a turn set a splitter's ratio during the hold. Elsewhere: nothing |
-| SHIFT + Button 1 | Open the ADSR editor on the current instrument (Seq, Arp, Ball drop, Drone screens, or the Wireless menu page; on the Ball drop screen the focused synth, DROP or SUB). With an editor open: commit and close it. Mixer screen: link or unlink the cursor row to the active link group |
+| SHIFT + Button 1 | Open the ADSR editor on the current instrument (Seq, Arp, Ball drop, Drone screen, or the Wireless menu page; on the Ball drop screen the focused synth, DROP or SUB). With an editor open: commit and close it. Mixer screen: link or unlink the cursor row to the active link group |
 | SHIFT + Button 2 | Sequencer screen, no menu: open the Step Trig popup. Ball drop screen, cursor on a segment: open its segment popup. Popup open: close it. Filter/LFO/DIST/ADSR editor open: release the open tab to the patch. Mixer screen: fade the cursor row and its link group (see Mixer screen) |
-| SHIFT + Button 3 | Sequencer screen, no menu: open the menu on the Layer page, on the row it was left on if the menu was closed on that page's layer entry, else on Gate. Arpeggiator screen, no menu: the same on the page's ARP entry, else on Level. Ball drop screen: the same on the entry of the focused synth (DROP or SUB). Drone screens: the same on the drone's entry (STUTTER or DRONE), else on Unison. Menu open on the Wireless page: switch to the Layer page's LIVE entry, on Level. Menu open on the Layer page: close it. Filter/LFO/DIST/ADSR editor open on a melodic row: flip the row between its own voice block and the layer's shared block |
+| SHIFT + Button 3 | Sequencer screen, no menu: open the menu on the Layer page, on the row it was left on if the menu was closed on that page's layer entry, else on Gate. Arpeggiator screen, no menu: the same on the page's ARP entry, else on Level. Ball drop screen: the same on the entry of the focused synth (DROP or SUB). Drone screen: the same on the page's DRONE entry, else on Unison. Menu open on the Wireless page: switch to the Layer page's LIVE entry, on Level. Menu open on the Layer page: close it. Filter/LFO/DIST/ADSR editor open on a melodic row: flip the row between its own voice block and the layer's shared block |
 | Button 3 (tap) | Toggle the menu; it reopens on the page and row it was closed on. With an editor open: next editor. With the Step Trig or segment popup open: close it. With the duck shape graph open: back to the Dynamics page |
 
 A SHIFT chord is latched on its digit's press and swallows the rest of that
@@ -66,7 +66,7 @@ from either shows it); a DEV status bar replaces it on every screen while on.
 | View | 1 | 2 | 3 |
 |---|---|---|---|
 | Seq | Patch | Pitch | Menu |
-| Arp, Stutter, Normal drone | Patch | - | Menu |
+| Arp, Drone | Patch | - | Menu |
 | Ball drop | Focus | Jackpt | Menu (the strip is hidden; the field uses its rows) |
 | FM | Link (page 1), - (page 2) | Mute | Menu (Done while linking) |
 | WT | Copy (- on HRM and the S tab) | Reset (Blend on keyframe M, off HRM; - on the S tab) | Menu |
@@ -143,9 +143,9 @@ Main list rows:
 | Kind | Rows |
 |---|---|
 | Transport (runs, the menu stays open) | Play / Stop, the first row: the transport toggle (as Button 0 hold). `Stop..` while a stop is armed or fading, when a click cancels it |
-| Screen (runs and closes the menu) | Sequencer, Mixer, Arpeggiator, Ball Drop, Drones (the normal drone, with the stutter drone behind its STUTTER row), Progression, FM (`CONFIG_SYNTH_CUSTOM_FM`), Wavetable (`CONFIG_SYNTH_CUSTOM_WT`), DEV (`CONFIG_SYNTH_DEV_MENU`) |
+| Screen (runs and closes the menu) | Sequencer, Mixer, Arpeggiator, Ball Drop, Drones (the drone screen), Progression, FM (`CONFIG_SYNTH_CUSTOM_FM`), Wavetable (`CONFIG_SYNTH_CUSTOM_WT`), DEV (`CONFIG_SYNTH_DEV_MENU`) |
 | Action (runs and closes the menu) | Add Layer, Del Layer |
-| Value (click to edit) | BPM, Quant, Scale, Root, Arp, Drone, Stutter, Drum Bank, Volume (5 % steps) |
+| Value (click to edit) | BPM, Quant, Scale, Root, Arp, Drone, Drum Bank, Volume (5 % steps) |
 | Dive (open a sub-page) | Layer, Chords, Bounce, Prog Gen, FX, Settings, Projects (`CONFIG_SYNTH_PROJECT_STORE`), Wireless (`CONFIG_SYNTH_WIRELESS`) |
 
 Sub-pages use the same click model: value rows edit on click, action rows run
@@ -163,7 +163,7 @@ FRM between 1 and 62 also narrows the LFO square into a pulse of that width
 
 | Page | Rows |
 |---|---|
-| Layer | Title `LAYER L<layer>/<layers> T<track>`. Track (the grid's selected track: turning it moves the cursor's row, and the rows below it edit that row), Level (the Track row's volume, 0-100 % in 5 % steps), Key (filter key tracking, 0-100 %, pivot = main menu Root in octave 4; melodic layers), Follow, Mute, Solo, ClrSolo (action, present only while something is soloed), Frame (wavetable tracks, see above), Unison (dive, melodic), PCM (dive, drum layer on the PCM engine), then the layer-wide rows Steps, Swing, Patch scope, Gate, Glide, Groove, Chord, Root, Type. Drum layers show `--` for melodic-only rows. The page has more entries, reached with SHIFT + Button 3. ARP (from the arp screen): Level, Key, Mute, Solo, ClrSolo, Unison (dive), Gate (10-100 %, 5 % steps), Glide. Mute silences the arp without switching it off; Solo makes the arp a member of the solo set, so it plays alongside soloed rows and mutes everything unsoloed. DROP or SUB (from the Ball drop screen, the focused synth): the same rows, each that synth's own. LIVE (from the Wireless page): Level, Key, Unison (dive), Glide; `< Back` returns to the Wireless page. STUTTER or DRONE (from the stutter or normal drone screen): Unison (dive) alone; the sub drone stays a single sine. Their Unison page edits that voice's own unison, with the same rows and limits as a track's (the arp's, the drop's and the drones' are saved with the project, the live voice's lasts the session) |
+| Layer | Title `LAYER L<layer>/<layers> T<track>`. Track (the grid's selected track: turning it moves the cursor's row, and the rows below it edit that row), Level (the Track row's volume, 0-100 % in 5 % steps), Key (filter key tracking, 0-100 %, pivot = main menu Root in octave 4; melodic layers), Follow, Mute, Solo, ClrSolo (action, present only while something is soloed), Frame (wavetable tracks, see above), Unison (dive, melodic), PCM (dive, drum layer on the PCM engine), then the layer-wide rows Steps, Swing, Patch scope, Gate, Glide, Groove, Chord, Root, Type. Drum layers show `--` for melodic-only rows. The page has more entries, reached with SHIFT + Button 3. ARP (from the arp screen): Level, Key, Mute, Solo, ClrSolo, Unison (dive), Gate (10-100 %, 5 % steps), Glide. Mute silences the arp without switching it off; Solo makes the arp a member of the solo set, so it plays alongside soloed rows and mutes everything unsoloed. DROP or SUB (from the Ball drop screen, the focused synth): the same rows, each that synth's own. LIVE (from the Wireless page): Level, Key, Unison (dive), Glide; `< Back` returns to the Wireless page. DRONE (from the drone screen): Unison (dive) alone; the sub drone stays a single sine. Their Unison page edits that voice's own unison, with the same rows and limits as a track's (the arp's, the drop's and the drone's are saved with the project, the live voice's lasts the session) |
 | Unison (dive from the Layer page's Unison row; LAYER scope writes every track, TRACK scope one; the ARP, LIVE, DROP/SUB and drone entries open the same page on their own voice) | Unison (On/Off, one detent; Off keeps every other row), Count (copies per voice, up to the patch's ceiling, steps in multiples of the Stack's note count), Detune (0-99 cents, 1 per detent: the spread of each note's copies; at 0 with more than one copy per note the copies sit at one pitch and comb, so one copy per note is the clean setting there), Stack (the notes the copies are dealt over, one detent each: Off, Oct, Sub, Oct+Sub, 5th, Power (root, fifth, octave), 2xOct, 4th, Major, Minor, Harm3 (1:2:3), Harm4 (1:2:3:4); changing it snaps Count down to a multiple of its note count), Shift (-100..+100 %, 1 % per detent: each note's copies from all flat through centred to all sharp), Spread (0-100 %, stereo width; n/a while Stereo is Off), Blend (0-100 %: level of a note's outer copies, 100 = equal), Frame (0-100 %, 1 % per detent: the part of the wavetable a note's copies fan over, each copy reading its own frame around the row's; wavetable rows only, n/a elsewhere), Stereo (On: each note's copies alternate between a left and a right cluster osc; Off: one centred osc), Phase (Fixed: every note restarts the copies the same way; Random: new start phases for every copy but the first on each note-on, so a note's level and image vary note to note; no effect where an osc carries a single copy, Stack Off at Count 2 with Stereo On). A fresh row reads Off, Oct+Sub, Count 3, Detune 0, so one detent On gives sub, note and octave. On a Juno patch the copies are mono clusters on the patch's pulse and saw oscs, Count up to 6 (so a two- or three-note Stack can carry a detuned pair per note), and Stereo and Spread read n/a |
 | PCM (dive from the Layer page's PCM row) | Mode: DFLT (the engine default, one-shot), PLAY, LOOP, LOOPST, FRVR, for the Track row's drum track |
 | Chords | Slot list CH1..CH8; a slot opens Root, Type, Clear. Every edit commits at once and auditions |
@@ -201,7 +201,7 @@ selected and adjusted with the encoder.
 | Encoder click | Enter / leave adjusting the selected point. The sustain point cycles level, then time (when explicit decay is on), then back to selecting. In a sub-mode (below): leave the sub-mode |
 | Encoder turn, adjusting | Change the point's value. Time steps scale with the segment length. The axis switches between a 2 s and a 15 s range on its own |
 | Button 1 (press) | Cycle the shown envelope's curve type: Normal, Linear, DX7, TrueExp |
-| Button 2 (press) | Cycle the sub-mode: off, AMP (amplitude trim, 5 % steps; live voice and drones only - a sequencer row sets its level on the Layer page's Level row, the arp and the drop synths on their entry's Level row), SWG (layer swing; melodic rows reading the layer block, EG0 page only), then one stop per routing target PIT / CUT / DRV / MIX, plus SCN on a wavetable patch, on every target. The EG1 page starts straight on the target stops |
+| Button 2 (press) | Cycle the sub-mode: off, AMP (amplitude trim, 5 % steps; live voice and drone only - a sequencer row sets its level on the Layer page's Level row, the arp and the drop synths on their entry's Level row), SWG (layer swing; melodic rows reading the layer block, EG0 page only), then one stop per routing target PIT / CUT / DRV / MIX, plus SCN on a wavetable patch, on every target. The EG1 page starts straight on the target stops |
 | SHOULDER (press) | Target stop up: flip the sign of that depth |
 | Button 3 (tap) | Next editor: EG0, EG1, Filter, LFO1, LFO2 (while open), DIST, back to EG0 |
 | Button 0 (tap) | Commit and close |
@@ -311,7 +311,7 @@ SHOULDER does nothing here.
 The overview starts with the transport row, named `PLAY` while stopped and
 `STOP` while playing; its value cell reads `..` while a stop is armed or
 fading. The page opens on the row below it. Then one row per sound source: MAST (master
-volume), DRUM (layer 0), L2..L4 (the melodic layers), ARP, DRON (normal drone), STUT (stutter drone), and LIVE and
+volume), DRUM (layer 0), L2..L4 (the melodic layers), ARP, DRON (the drone), and LIVE and
 CLP1 / CLP2 while the live voice and those clip slots exist, then FADE, the
 fade length, and LINK, the active link group A..C (both overview only). A
 layer row dives
@@ -335,8 +335,7 @@ shows its name (`MIXER  CUT`):
 | Drum layer | SWG: layer swing, 2 per detent, 0..66 | - | - |
 | Track (layer dive) | RPT: repeat rate 1, 2, 4, 8 loops, one value per detent, clamped; the row plays its first loop and is silent for the rest | - | - |
 | ARP | OCT: octaves 1..4 | GLD: glide ms, 5 per detent, 0..100 | RPT: repeat rate 1, 2, 4, 8, one value per detent, clamped; one loop is one bar, the arp plays the first bar of every N |
-| STUT | PAT: gate pattern | RT: root note | - |
-| DRON | RT: root note | CUT: filter cutoff, a semitone per detent | - |
+| DRON | RT: root note | CUT: filter cutoff, a semitone per detent | PAT: gate pattern |
 | LIVE | GLD: glide ms, 5 per detent, 0..100 | CUT: filter cutoff, a semitone per detent | - |
 
 | Input | Action |
@@ -423,31 +422,31 @@ spawner and a jackpot cell above it, so ON plays at once.
 | SHIFT + Button 3 | The Layer page's DROP or SUB entry, the focused synth's own: Level, Key, Mute, Solo, ClrSolo, Unison, Gate, Glide |
 | SHIFT + Button 2 | Cursor on a segment: open its popup, titled with the cell (`SEG C<col> R<row>`, row 1 at the top). Pitch: semitones added to the row's note, 1 per detent, +/- `SEQ_STEP_PITCH_OFS_MAX`. Vel: points added to the hit's velocity, 5 per detent, +/- `SEQ_STEP_VEL_ADJ_MAX` (the sum stays within 0..100 %, so a low enough value silences the hit). Turn, click and close as in the Step Trig popup: Button 0 (tap or hold), Button 3 (tap) or SHIFT + Button 2 close it. It closes on its own when the segment goes |
 
-## Drone screens
+## Drone screen
 
-Both are a scrollable parameter list.
+A scrollable parameter list.
 
 | Input | Action |
 |---|---|
 | Encoder turn, browsing | Move the cursor (clamped) |
-| Encoder click | Enter / leave editing. Normal drone, STUTTER row: open the stutter drone |
+| Encoder click | Enter / leave editing |
 | Encoder turn, editing | Change the value |
 | Button 1 hold + turn | Cycle the drone's patch; the full patch name shows in a banner while the button is held |
 | Button 0 (hold) | Play / stop. A tap does nothing |
 | Button 2 | Ignored |
-| Button 3 (tap) | Menu (the way back to the normal drone from the stutter drone) |
-| SHIFT + Button 3 | The Layer page's STUTTER or DRONE entry: the Unison dive for the drone's main synth |
+| Button 3 (tap) | Menu |
+| SHIFT + Button 3 | The Layer page's DRONE entry: the Unison dive for the drone's main synth |
 | SHIFT + Button 1 | Open the ADSR editor on the drone. Editors then cycle EG0, EG1, Filter, LFO1, LFO2 (while open), DIST |
 
-Each drone's PATCH row names its patch and, while editing, cycles the same
-patch list as Button 1 hold + turn. On the stutter drone, LEVEL and DUCK set
+The PATCH row names the drone's patch and, while editing, cycles the same
+patch list as Button 1 hold + turn. LEVEL and DUCK set
 the gate's on and off levels, and the PATTERN row draws its 8 steps (filled =
 open). Its STUTTER row switches the gate off: the drone then holds LEVEL, and
 DUCK, RATE, GATE, SWING, PATTERN and BLIP keep their values in parentheses
 until it is on again. Its filter, its sweep (the LFO editor's FILTER target) and its
 distortion live in the shared editors.
 
-The FOLLOW row after CHORD (both drones, wraps) sets how the drone follows
+The FOLLOW row after CHORD (wraps) sets how the drone follows
 the chord progression: OFF plays its own ROOT and CHORD, ROOT moves its own
 chord shape onto each progression chord's root nearest its ROOT, CHORD does
 the same with the progression chord's type (the CHORD row then reads
@@ -542,7 +541,7 @@ loop. An accepted click switches ALG to CUST and sounds at once.
 ## WT screen
 
 Requires `CONFIG_SYNTH_CUSTOM_WT`. Edits the one custom wavetable, patch 288
-(`Wavetable: Custom`), shared by every row, the arp and the drones on that
+(`Wavetable: Custom`), shared by every row, the arp and the drone on that
 patch and saved with the project. The table morphs through three keyframes:
 A (frame 0), M (frame 32) and B (frame 63). Each keyframe has five rows, plus
 one global row (HRM):

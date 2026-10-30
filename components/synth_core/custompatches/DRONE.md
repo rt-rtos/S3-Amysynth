@@ -1,10 +1,10 @@
 # Stutter House Drone — Architecture
 
 A standalone, tempo-synced **drone synth** translated from an AMYboard
-"stutter house drone" Python sketch. It is fully independent of the sequencer
-layers, the arp, and the chord progression — its own AMY synth slots, its own
-state, its own screen, reached from the normal drone's STUTTER row (the
-free-running drone is `Drones` in the menu). It was the first inhabitant
+"stutter house drone" Python sketch. It is independent of the sequencer
+layers and the arp and follows the chord progression under FOLLOW
+([Progression follow](#progression-follow)): its own AMY synth slots, its own
+state, its own screen, `Drones` in the menu. It was the first inhabitant
 of the `custompatches/` subfolder, now also home to the bass presets, the FM
 voice, and the resampler.
 
@@ -24,7 +24,7 @@ global BPM.
 | `custompatches/drone_core.c` / `include/custompatches/drone_core.h` | The engine: state, AMY synth config, note scheduling, tempo-locked service. |
 | `../synth_ui/ui_screen_drone.c` | The screen's input handling and view building. |
 | `../../display/display_drone.{c,h}` | The screen renderer (scrollable label:value list, with the PATTERN row's step glyph). |
-| `custompatches/drone_common.{c,h}` | Note emitter, chord voicing and truncation, envelope store, shared with the normal drone. |
+| `custompatches/drone_common.{c,h}` | Note emitter, chord voicing and truncation, envelope store. |
 | `main/main.c` | Sets `amy_cfg.max_synths` from `AMY_SYNTH_COUNT` (the slot map plus the shared LFO synths). |
 | `main/input_dispatch.c` | Routes drone-screen input. |
 
@@ -32,48 +32,11 @@ The module mirrors the **arp module** pattern 1:1 (standalone engine + own synth
 slots + own screen, driven from the menu). If you understand `arp_core`, you
 understand this.
 
-### The sibling: the normal (free-running) drone
-
-`custompatches/drone_std_core.c` is a second, independent drone engine on its
-own slots **4 / 5** (`DRONE_STD_SYNTH_MAIN` / `_SUB`), so both drones can sound
-at once. It shares this module's chord voicing and note emitter
-(`custompatches/drone_common.{c,h}`) but drops everything tempo-locked: no
-stutter gate, no PEAK/DUCK amp coupling, no pattern/blip/swing service, no
-swept filter.
-
-Its sound is one entry of the unified patch list (`SEQ_PATCH_*`, cycled in
-the `drone_patch_excluded()` domain), applied through the shared apply path
-(`sequencer_core_configure_synth_slot()`) like a melodic row, the arp or the
-live voice. The main synth gets as many voices as the patch's osc budget
-allows (`drone_voices_for()`), up to five; when fewer voices than chord tones
-fit, the drone keeps the root, then the fifth, then the top tone, then the
-rest in chord order (a Juno patch keeps five tones, an FM voice four, an
-additive voice two, the piano one). LEVEL is the amp CONST of the patch's
-head osc (osc 0 of a wave, the Juno SILENT head, the DX7 and FM ALGO osc, the
-additive partials' parent; both bass oscs, each scaled by the preset's own
-balance), replacing the patch's own head level; the piano keeps its own
-level. After every rebuild the drone re-imposes what the user authored, the
-way the live voice does: the envelopes, the filter with its envelope routing
-matrix (EG0/EG1 to cutoff, pitch, drive, mix, and scan on a wavetable), the
-distortion and the LFOs (LFO1, then LFO2 while open; shared LFO synths,
-`lfo_bank.h`). The sub is a fixed
-one-voice sine at SUB INT below the root (-1..-36): level and EG0 only, no
-filter, LFO or distortion. Unison follows the stutter drone's contract
-([Voice model](#voice-model)) on the main synth, from the Layer page's DRONE
-entry; under unison the level, distortion, LFO and SCAN rails address every
-cluster osc (`drone_std_set_unison()`, `drone_std_core.h`).
-
-Its screen rows: STUTTER (opens the stutter drone), DRONE, PATCH (name),
-ROOT, CHORD, FOLLOW, LEVEL, SUB, SUB INT.
-
-Everything below in this document describes the **stutter** drone unless it
-says otherwise.
-
 ## Signal flow
 
 ```mermaid
 flowchart TD
-  MENU["Main menu<br/>(Drones, STUTTER row)"] --> MODE["seq_state.ui_mode = UI_MODE_DRONE"]
+  MENU["Main menu<br/>(Drones)"] --> MODE["seq_state.ui_mode = UI_MODE_DRONE"]
   MODE --> SCREEN["Drone screen<br/>(display_drone, param list)"]
   SCREEN -->|encoder / button| GLUE["ui_screen_drone handlers"]
   GLUE --> CORE["drone_core (setters)"]
@@ -93,9 +56,9 @@ The main synth plays one `SEQ_PATCH_*` id from the unified patch list,
 applied through the shared apply path (`sequencer_core_configure_synth_slot()`,
 the one a melodic row, the arp and the live voice use) at as many voices as the
 patch's osc budget allows (`drone_voices_for()`), up to
-`DRONE_CHORD_MAX_NOTES`. The domain is `drone_stutter_patch_excluded()`: the
-normal drone's (`drone_patch_excluded()`: everything this build compiles in
-except NOISE and KS) minus the patches the gate has no osc for (the piano).
+`DRONE_CHORD_MAX_NOTES`. The domain is `drone_patch_excluded()`: everything
+this build compiles in except NOISE and KS, minus the patches the gate has no
+osc for (the piano).
 
 The gate, the filter and the LFO wiring address the oscs of the patch's
 **target map** - the
@@ -112,7 +75,7 @@ CONST replaces the head's own level with the drone's LEVEL.
 
 A raw-wave or wavetable voice is one osc at the default config
 (`CONFIG_SEQ_LFO_SHARED` reserves no LFO oscs in the voice); a bass preset is
-two. Unison (the Layer page's STUTTER entry, and DRONE on the normal drone)
+two. Unison (the Layer page's DRONE entry)
 builds a raw-wave or wavetable main voice as unison cluster oscs (one with
 Stereo off, a left/right pair with it on), which the gate,
 filter, blip, distortion and LFO all address, each gate edge writing every
@@ -122,13 +85,12 @@ drone's patch and built voice count (`sequencer_core_unison_copies_for()`). A
 change of the effective count, or of the stereo flag while the voice carries
 copies, rebuilds at the next service frame; any other change pushes live at
 the gate's last level (`drone_set_unison()`, `drone_core.h`). On the Layer
-page the STUTTER and DRONE entries show only the Unison dive and Back.
+page the DRONE entry shows only the Unison dive and Back.
 
 After every rebuild the drone re-imposes what is authored - the envelopes
 (EG0 at the patch's voice osc, EG1 at osc 0), the filter on the target oscs
 with its envelope routing matrix, the distortion - binds its LFO (a shared LFO
-synth over the same map, `lfo_bank_bind()`; none when the bank is full, as on
-the normal drone), and re-sends the gate's on level at once (the rebuild reset
+synth over the same map, `lfo_bank_bind()`; none when the bank is full), and re-sends the gate's on level at once (the rebuild reset
 amp CONST). A fresh drone's filter and LFO are authored: an LPF24 at 1100 Hz,
 resonance 1.5, swept +/-1 octave by a 4-bar sine (550-2200 Hz), close to the
 former fixed 600-2000 Hz sweep. The gate's amp CONST and an LFO AMP target
@@ -173,12 +135,12 @@ resumes. Every return to sounding (enable, solo release, transport play, the
 end of a silent start's pre-roll) is a rebuild, so it starts from the on level;
 when the drone stops sounding the level stays where the queued edges leave it.
 
-**When it sounds.** Both drones sound only while enabled, while nothing is
+**When it sounds.** The drone sounds only while enabled, while nothing is
 soloed, while the transport plays, and outside a silent start's pre-roll
 (`sequencer_core_in_silent_preroll()`); each condition is its own flag, so the
-user's DRONE switch survives the others. The drones are never part of the solo
-set: `ui_solo_change()` (`synth_ui_task.c`) silences both whenever anything is
-soloed (`drone_set_solo_muted()`, `drone_std_set_solo_muted()`).
+user's DRONE switch survives the others. The drone is never part of the solo
+set: `ui_solo_change()` (`synth_ui_task.c`) silences it whenever anything is
+soloed (`drone_set_solo_muted()`).
 
 **Stutter off.** The STUTTER row (`drone_set_stutter()`) switches the gate
 off: no edges are scheduled, the blip stops, and the drone holds the on level
@@ -259,7 +221,7 @@ cancellation, so the low end is kept mono.
 
 ### Progression follow
 
-The FOLLOW row (`drone_follow_t`, both drones) ties the drone to the chord
+The FOLLOW row (`drone_follow_t`) ties the drone to the chord
 progression's applied chord, the one the melodic rows are playing:
 
 - **OFF** — own ROOT and CHORD.
@@ -333,9 +295,9 @@ opens the editor bound to the drone; commit calls
 
 ## Patches
 
-Both drones play every patch-list entry this build compiles in except NOISE
-and KS (a held chord of noise or plucks does not drone); the stutter drone
-also leaves out the piano, which has no head osc for the gate. The FM and
+The drone plays every patch-list entry this build compiles in except NOISE
+and KS (a held chord of noise or plucks does not drone) and the piano, which
+has no head osc for the gate. The FM and
 additive voices are budgeted at their largest osc count (7 and 13 per voice)
 against the 32-osc track budget, so they hold four and two chord tones. On
 an additive voice the filter acts on the partials' parent only.
@@ -359,11 +321,10 @@ no interaction with the sequencer/arp/ratchet tag windows.
 
 ## Persistence
 
-Both drones are saved with the project: the stutter drone in the `DRON`
-section (`ser_drone()` / `parse_drone()`), the normal drone in `DSTD`
-(`ser_drone_std()` / `parse_drone_std()`, both `project/project_snapshot.c`),
-each a record of its `drone_params_t` / `drone_std_params_t` fields with the
-unison spec, then the whole voice-params block with its authored flags. The
+The drone is saved with the project in the `DRON` section (`ser_drone()` /
+`parse_drone()`, `project/project_snapshot.c`), a record of its
+`drone_params_t` fields with the unison spec, then the whole voice-params
+block with its authored flags. The
 stutter on/off flag is appended after the unison spec in `DRON` (no version
 bump); a file without it loads with stutter on. The solo, pause and pre-roll
 silencing is not saved.
@@ -377,7 +338,7 @@ lock; all config/notes must be deltas).
 
 ## Input map (drone screen)
 
-Inputs: [CONTROLS.md](../../../CONTROLS.md#drone-screens).
+Inputs: [CONTROLS.md](../../../CONTROLS.md#drone-screen).
 
 A drone-screen isolation guard in `main/input_dispatch.c` (mirroring the arp guard) suppresses
 the sequencer's editing gestures while the drone screen is up, but keeps the
@@ -413,7 +374,7 @@ Reverb** with their extended parameters (feedback, time, tone, rate, depth,
 liveness, damping, crossover), plus a bus distortion — are edited per AMY bus
 on the menu's **FX** pages (a hub with one row per bus, then the bus's page;
 `synth_ui/ui_screen_fxmenu.c`). They are driven by single `amy_event` field
-sends and cached in the firmware for display (AMY exposes no FX getters). Both
-drones belong to the DRONES group (`fx_bus.h`): they render on bus 0 ("Main") with every
-group not split off, through its FX, until the DRONES Split flag moves them to their own
-bus, whose FX then apply to the drones alone.
+sends and cached in the firmware for display (AMY exposes no FX getters). The
+drone belongs to the DRONES group (`fx_bus.h`): it renders on bus 0 ("Main") with every
+group not split off, through its FX, until the DRONES Split flag moves it to its own
+bus, whose FX then apply to the drone alone.

@@ -4,7 +4,6 @@
 #include "arp_core.h"
 #include "drop_core.h"
 #include "custompatches/drone_core.h"
-#include "custompatches/drone_std_core.h"
 #include "patch_names.h"
 #include "patch_cycle.h"
 #include "sdkconfig.h"
@@ -83,12 +82,6 @@ static const patch_domain_t s_melodic_domain = {
  * drone_set_patch()'s snap-back. */
 static const patch_domain_t s_drone_domain = {
     PATCH_DOMAIN_CATALOG, .excluded = drone_patch_excluded
-};
-
-/* Stutter drone: the drone domain minus patches its gate has no osc map for
- * (drone_stutter_patch_excluded()). */
-static const patch_domain_t s_stutter_domain = {
-    PATCH_DOMAIN_CATALOG, .excluded = drone_stutter_patch_excluded
 };
 
 void synth_ui_cycle_melodic_patch(int delta)
@@ -279,12 +272,12 @@ void synth_ui_cycle_live_patch(int delta)
 }
 #endif
 
-/* Cycle the stutter drone's patch (hold+turn on its screen, or its PATCH row). */
+/* Cycle the drone's patch (hold+turn on its screen, or its PATCH row). */
 void synth_ui_drone_cycle_patch(int delta)
 {
     if (delta == 0) return;
     int dir = (delta > 0) ? 1 : -1;
-    uint16_t next = patch_domain_step(&s_stutter_domain, drone_get_patch(), dir);
+    uint16_t next = patch_domain_step(&s_drone_domain, drone_get_patch(), dir);
     drone_set_patch(next);
 
     const char *name = patch_name_for(next);
@@ -292,24 +285,6 @@ void synth_ui_drone_cycle_patch(int delta)
         ESP_LOGI(TAG, "drone patch cycle -> %u (%s)", (unsigned)next, name);
     } else {
         ESP_LOGI(TAG, "drone patch cycle -> %u", (unsigned)next);
-    }
-    s_force_redraw = true;
-}
-
-/* Same gesture on the normal drone screen: the two drones share the patch
- * domain, only the store differs. */
-void synth_ui_drone_std_cycle_patch(int delta)
-{
-    if (delta == 0) return;
-    int dir = (delta > 0) ? 1 : -1;
-    uint16_t next = patch_domain_step(&s_drone_domain, drone_std_get_patch(), dir);
-    drone_std_set_patch(next);
-
-    const char *name = patch_name_for(next);
-    if (name) {
-        ESP_LOGI(TAG, "drone_std patch cycle -> %u (%s)", (unsigned)next, name);
-    } else {
-        ESP_LOGI(TAG, "drone_std patch cycle -> %u", (unsigned)next);
     }
     s_force_redraw = true;
 }

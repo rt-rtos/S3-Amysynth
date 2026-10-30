@@ -11,7 +11,7 @@
 /* ════════════════════════════════════════════════════════════════════════
  *  DRONE SCREEN
  * ════════════════════════════════════════════════════════════════════════
- * Standalone stutter-drone synth (custompatches/drone_core): a scrollable
+ * Standalone drone synth (custompatches/drone_core): a scrollable
  * parameter list. Controls: CONTROLS.md. */
 
 static uint8_t s_drone_cursor   = 0;

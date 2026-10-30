@@ -2,7 +2,6 @@
 #include "custompatches/drum_cache.h"
 #include "custompatches/wavetable_bank.h"
 #include "custompatches/drone_core.h"       /* drone_core_*_voice_changed */
-#include "custompatches/drone_std_core.h"   /* drone_std_core_*_voice_changed */
 #include "voice_config.h"
 #include "seq_clamp.h"
 #include "display_seq.h"   /* DISPLAY_ALGO_BANNER_CUSTOM */
@@ -816,7 +815,7 @@ uint16_t sequencer_core_clamp_patch_voices(uint16_t patch, uint16_t want)
 
 /* Apply one routable patch (0..SEQ_PATCH_FULL_MAX) to a synth slot. The SINGLE
  * kind dispatch for every consumer (melodic tracks, the arp, live play and
- * both drones; the stutter drone gates the built oscs' amp CONST). Ranges: the SEQ_PATCH_* map in sequencer_core.h.
+ * the drone, which gates the built oscs' amp CONST). Ranges: the SEQ_PATCH_* map in sequencer_core.h.
  *   raw wave / wavetable -> direct oscillator config (no patch string)
  *   bass preset          -> bass_preset_configure_track
  *   FM/ALGO              -> fm preset / live-editable custom voice
@@ -1138,11 +1137,10 @@ void sequencer_core_fm_voice_changed(uint8_t what)
             fm_voice_push(layer->synth_id[t], &s_fm_voice, what);
         }
     }
-    /* The arp and both drones can play FM_CUSTOM too; each checks its own
+    /* The arp and the drone can play FM_CUSTOM too; each checks its own
      * patch. */
     arp_core_fm_voice_changed(what);
     drone_core_fm_voice_changed(what);
-    drone_std_core_fm_voice_changed(what);
 }
 #endif
 
@@ -1273,11 +1271,10 @@ void sequencer_core_additive_voice_changed(void)
             additive_voice_push_live(layer->synth_id[t], &s_additive_voice);
         }
     }
-    /* The arp and both drones can play ADDITIVE_CUSTOM too; each checks its
+    /* The arp and the drone can play ADDITIVE_CUSTOM too; each checks its
      * own patch. */
     arp_core_additive_voice_changed();
     drone_core_additive_voice_changed();
-    drone_std_core_additive_voice_changed();
 }
 #endif
 

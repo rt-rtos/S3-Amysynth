@@ -20,7 +20,7 @@
  * ════════════════════════════════════════════════════════════════════════
  * Rows over the mixer model (mixer.h): the overview lists the transport row
  * (named PLAY or STOP by its state), master, the drum layer, each melodic layer, the arp,
- * both drones, and the live voice and clip slots while they exist, then the
+ * the drone, and the live voice and clip slots while they exist, then the
  * FADE settings row (the fade length) and the LINK settings row (the active
  * link group); a layer row dives into its track rows. Source rows carry up
  * to MIXER_QUICK_MAX quick cells (ui_mixer_quick.h), two of them visible: in
@@ -29,9 +29,9 @@
  * vanish with their sources. Rendered by display_mixer.c. Controls:
  * CONTROLS.md. */
 
-/* Overview ceiling: PLAY, MAST, every layer, ARP/DRON/STUT, LIVE, the clips,
+/* Overview ceiling: PLAY, MAST, every layer, ARP/DRON, LIVE, the clips,
  * FADE, LINK. */
-#define MIX_PAGE_ROWS  (1u + 1u + MAX_LAYERS + 3u + 1u + CLIP_SLOT_COUNT + 2u)
+#define MIX_PAGE_ROWS  (1u + 1u + MAX_LAYERS + 2u + 1u + CLIP_SLOT_COUNT + 2u)
 #define MIX_LEVEL_STEP 5
 #define MIX_NO_DIVE    0xFFu
 #define MIX_SRC_NONE   0xFFu   /* src.kind of a settings row: no mixer source */
@@ -108,8 +108,7 @@ static uint8_t build_rows(mix_row_t *rows, uint8_t dive)
         add_row(rows, &n, MIX_SRC_LAYER, L, 0, name, MIXER_NO_DRUM);
     }
     add_row(rows, &n, MIX_SRC_ARP, 0, 0, "ARP", MIXER_NO_DRUM);
-    add_row(rows, &n, MIX_SRC_DRONE_STD, 0, 0, "DRON", MIXER_NO_DRUM);
-    add_row(rows, &n, MIX_SRC_DRONE_STUT, 0, 0, "STUT", MIXER_NO_DRUM);
+    add_row(rows, &n, MIX_SRC_DRONE, 0, 0, "DRON", MIXER_NO_DRUM);
 #if CONFIG_SYNTH_WIRELESS
     if (live_play_is_ready()) add_row(rows, &n, MIX_SRC_LIVE, 0, 0, "LIVE", MIXER_NO_DRUM);
 #endif

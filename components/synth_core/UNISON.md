@@ -139,7 +139,7 @@ DCOs; the spec's `stereo` flag is ignored, and no pan, amp or
 ```mermaid
 flowchart TD
     P["Unison page<br/>layer_uni_menu_edit_value()"] --> V["vt_set_unison()<br/>ui_voice_target.c"]
-    V --> O["owner setter, clamps and stores voice_unison_t<br/>row / arp / live / drones / drop"]
+    V --> O["owner setter, clamps and stores voice_unison_t<br/>row / arp / live / drone / drop"]
     O --> C{"effective count or stereo moved?<br/>sequencer_core_unison_copies_for()"}
     C -->|"yes: pool shape moves"| B["owner rebuild<br/>voice_build_wave()"]
     C -->|"no, copies > 1"| L["voice_push_unison_live()"]
@@ -163,18 +163,14 @@ configurators. The page is one: the Layer page's Unison dive
 | Melodic row | `seq_layer_t.track_unison[]`, one per track | `sequencer_core_get_track_unison()`, `sequencer_core_set_track_unison()`, `sequencer_core_set_layer_unison()` (`seq_core_synth.c`) | `sequencer_configure_synth_rows()` | the layer's entry; LAYER patch scope writes every track, TRACK scope the Layer page's track | LAYR, per row |
 | Arp | `s_arp.unison` (`arp_core.c`) | `arp_get_unison()`, `arp_set_unison()` | `arp_rebuild()` -> `sequencer_core_arp_configure()` | ARP | ARP |
 | Live BLE voice (`CONFIG_SYNTH_WIRELESS`) | `s_unison` (`live_play.c`) | `live_play_get_unison()`, `live_play_set_unison()` | `live_rebuild()` -> `sequencer_core_configure_synth_slot()` | LIVE | not saved; lasts the session |
-| Stutter drone, main synth | `s_d.unison` (`custompatches/drone_core.c`) | `drone_get_unison()`, `drone_set_unison()` | `drone_rebuild()` | STUTTER | DRON |
-| Standard drone, main synth | `s_ds.unison` (`custompatches/drone_std_core.c`) | `drone_std_get_unison()`, `drone_std_set_unison()` | `drone_std_rebuild()` | DRONE | DSTD |
+| Drone, main synth | `s_d.unison` (`custompatches/drone_core.c`) | `drone_get_unison()`, `drone_set_unison()` | `drone_rebuild()` | DRONE | DRON |
 | Ball drop impact and jackpot voices | `s_drop.voice[w].unison` (`drop_core.c`) | `drop_get_unison()`, `drop_set_unison()`, per `drop_which_t` | `drop_rebuild()` -> `sequencer_core_drop_configure()` | DROP or SUB, the focused synth | DROP, per voice |
 
-The drone subs stay single sines (built with no unison spec). On the drones
-the rebuild happens at the next service frame (`drone_core_service()`,
-`drone_std_core_service()`). Under unison the stutter drone's gate, filter,
-blip, dist and LFO writes and the standard drone's level, dist, LFO and SCAN
-writes address each cluster osc (`sequencer_core_voice_layout()`); the stutter
-gate scales each
-osc's level by `voice_unison_osc_level()` and the standard drone re-pushes
-the unison at its current level, so a stereo pair keeps its balance.
+The drone sub stays a single sine (built with no unison spec). On the drone
+the rebuild happens at the next service frame (`drone_core_service()`).
+Under unison the drone's gate, filter, blip, dist and LFO writes address each
+cluster osc (`sequencer_core_voice_layout()`); the gate scales each osc's
+level by `voice_unison_osc_level()`, so a stereo pair keeps its balance.
 
 ## Which patches carry it
 
@@ -188,7 +184,7 @@ reads n/a elsewhere.
 - NOISE is a raw-wave patch, so the clamp lets it carry copies, but the
   engine ignores the cluster on NOISE: stereo off plays one noise osc, and
   stereo on with two or more copies per note builds the pair as two noise
-  oscs panned apart. The drones exclude NOISE as a patch.
+  oscs panned apart. The drone excludes NOISE as a patch.
 - The Juno patch strings (ids 0..127) carry a mono cluster on their pulse
   and saw oscs (voice-relative oscs 2 and 3), Count up to 6; Stereo and
   Spread read n/a. The sub osc and the noise osc are left as the patch sets
@@ -226,9 +222,9 @@ Every saved owner writes the same record: `ser_unison()` / `de_unison()`
 detune, spread, blend, stereo, bypass, shift, the retired interval written as
 0, stack, phase_random, frame_spread_pct), mirrored by `UNISON_FIELDS` in `project/templates/amp_codec.py`.
 It nests in the LAYR row records, the ARP section, each DROP voice and the
-DRON and DSTD sections. `de_unison()` clamps every field and keeps count 0
+DRON section. `de_unison()` clamps every field and keeps count 0
 (never set) through the round trip. A field the file lacks keeps the seed
 its owner's defaults left in place: `voice_unison_defaults()` for rows
-(`seq_layer_defaults()`) and drones, and count 0 with stereo 1 and shift 100
+(`seq_layer_defaults()`) and the drone, and count 0 with stereo 1 and shift 100
 for the arp and the drop voices, whose getters then serve
 `voice_unison_defaults()`.

@@ -11,13 +11,13 @@
 extern "C" {
 #endif
 
-/* ── Stutter house drone ──────────────────────────────────────────────────
+/* ── Drone ────────────────────────────────────────────────────────────────
  * A standalone drone synth, independent of the sequencer layers and the arp:
  * its own AMY synth slots (2/3, synth_slots.h), state and screen.
  *
  * Sound design:
  *   - The main synth plays one SEQ_PATCH_* id from the unified patch list
- *     (drone_stutter_patch_excluded() domain), applied through the shared
+ *     (drone_patch_excluded() domain), applied through the shared
  *     apply path at the voice count the patch's osc budget allows, up to
  *     DRONE_CHORD_MAX_NOTES; a chord with more tones than voices is truncated
  *     (drone_chord_tones).
@@ -60,8 +60,8 @@ typedef enum {
     DRONE_PAT_COUNT
 } drone_pattern_t;
 
-/* Chord progression follow, shared by both drones. Append-only: the stutter
- * drone's value persists in project snapshots.
+/* Chord progression follow. Append-only: the value persists in project
+ * snapshots.
  *   OFF   - root_note + own chord, the progression is ignored.
  *   ROOT  - own chord shape on the applied progression chord's root, placed at
  *           the pitch nearest root_note (-6..+5 semitones, kept in 24..72).
@@ -77,7 +77,7 @@ typedef enum {
     DRONE_FOLLOW_COUNT
 } drone_follow_t;
 
-/* The stutter drone's persisted state (the project's DRON section): the
+/* The drone's persisted state (the project's DRON section): the
  * drone_get_* / drone_set_* values. */
 typedef struct {
     bool            enabled;
@@ -99,7 +99,7 @@ typedef struct {
     bool            stutter;
 } drone_params_t;
 
-/* Fallback values of the project format for the stutter drone: off, root A2
+/* Fallback values of the project format for the drone: off, root A2
  * alone, SAW_DOWN at 1/16 with the sub an octave down, stutter on, a full
  * gate pattern, the authored LPF24 sweep, and unison at count 1 (inert) with
  * the row defaults. Pure; any task; fills every field. Never
@@ -117,7 +117,7 @@ void drone_core_init(void);
 void drone_core_service(void);
 
 /* Re-push the native LFO carrier frequency after a BPM change (called from
- * sequencer_core_set_bpm, like drone_std_core_refresh_lfo_freq). A no-op with
+ * sequencer_core_set_bpm). A no-op with
  * CONFIG_SEQ_LFO_SHARED (no per-voice carriers). UI task. */
 void drone_core_refresh_lfo_freq(void);
 
@@ -177,17 +177,14 @@ void drone_set_stutter(bool on);
 bool drone_get_stutter(void);
 void drone_set_patch(uint16_t patch);     /* excluded ids -> TRIANGLE              */
 
-/* The drones' opt-out from the shared patch catalog (patch_cycle.h): true for
- * the ranges compiled out of this build (sequencer_core_patch_compiled_out())
- * and for NOISE and KS, which do not hold as a chord. Raw waves, wavetables,
- * Juno, DX7, the piano, bass, FM and additive play. The normal drone's
- * cycling domain and both drones' snap-back. Pure; any task. */
+/* The drone's domain, its opt-out from the shared patch catalog
+ * (patch_cycle.h): true for the ranges compiled out of this build
+ * (sequencer_core_patch_compiled_out()), for NOISE and KS, which do not hold
+ * as a chord, plus every patch with no osc map for the gate (the piano). Raw
+ * waves, wavetables, Juno, DX7, bass, FM and additive play. Feeds the drone
+ * screen's cycling domain, drone_set_patch()'s snap-back and the project
+ * loader. Pure; any task. */
 bool drone_patch_excluded(uint16_t patch);
-/* The stutter drone's own domain: drone_patch_excluded(), plus every patch
- * with no osc map for the gate (the piano). Feeds the stutter screen's
- * cycling domain, drone_set_patch()'s snap-back and the project loader. Pure;
- * any task. */
-bool drone_stutter_patch_excluded(uint16_t patch);
 void drone_set_sub_enabled(bool on);      /* sub drone on/off                     */
 void drone_set_sub_interval(int8_t st);   /* sub interval, semitones (e.g. -12)   */
 void drone_set_gate_len(float frac);      /* 0.05..0.95 open time, fraction of a step */

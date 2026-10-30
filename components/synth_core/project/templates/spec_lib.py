@@ -284,20 +284,9 @@ def drone(enabled, chord, root, patch=P_SAW_DOWN, peak=0.6, duck=0.0, rate=NOTE_
                       melodic=False))
 
 
-def drone_std_off():
-    """drone_std_core_init(): off, editor seeds unauthored."""
-    v = vp(melodic=False)
-    v['env'] = env(200, 300, 100, 600); v['env1'] = env(15, 400, 25, 400)
-    v['filter'].update(filter_type=FILTER_LPF, cutoff_hz=1200.0, resonance=1.0)
-    v['lfo'].update(wave=LFO_SINE, rate=NOTE_DIV_1_1, depth=50, targets=LFO_TGT_FILTER)
-    return dict(enabled=False, chord=CHORD_OFF, root=45, follow=DRONE_FOLLOW_OFF, level=0.5,
-                patch=P_SAW_DOWN, sub_enabled=True, sub_interval=-12, vp=v, **C.DRONE_UNISON_SEED)
-
-
 def project(glob_, layers, arp_=None, drone_=None, progression=None, chords=None):
     chords = chords or {}
     return dict(glob=glob_, layers=layers, arp=arp_ or arp_off(), drone=drone_ or drone_off(),
-                drone_std=drone_std_off(),
                 prog=dict(enabled=bool(progression), entries=progression or []),
                 chords=[chords.get(i, []) for i in range(C.SEQ_CHORD_SLOTS)],
                 clip=dict(bars=4, stereo=False, tail=2, level=[100, 100], mode=[0, 0], after=0),

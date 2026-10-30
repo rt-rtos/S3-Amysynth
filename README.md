@@ -1,7 +1,7 @@
 # S3-Amysynth
 
 A pocket-sized groovebox built on the ESP32-S3. Drums, melodic step
-sequences, an arpeggiator and two tempo-locked drones all play at once,
+sequences, an arpeggiator and a tempo-locked drone all play at once,
 synthesized on the chip in real time by the
 [AMY](https://github.com/shorepine/amy) engine (which this project feeds
 back into: [upstream contributions](https://rt-rtos.github.io/#oss)). The
@@ -64,13 +64,12 @@ melodic layer, running at 108 BPM. From there:
   glide, a repeat rate, and its own scale/root quantizer (or the global one,
   or the progression chord). See
   [ARP-ARCHITECTURE.md](components/synth_core/ARP-ARCHITECTURE.md).
-- **Two drones** - a free-running drone (a chord on an entry of the patch
-  list plus a sine sub) and a stutter drone: a chord on an entry of the
-  patch list chopped by a tempo-locked gate with swing, gate length and
-  rhythmic step patterns, a slowly sweeping filter with per-step "blip"
-  zaps, and a sine sub up to three octaves below. Both can follow the chord
-  progression and both have the full envelope / filter / LFO / distortion
-  editor set and unison. See
+- **Drone** - a chord on an entry of the patch list, either sustained or
+  chopped by a tempo-locked gate with swing, gate length and rhythmic step
+  patterns, a slowly sweeping filter with per-step "blip" zaps, and a sine
+  sub up to three octaves below. It can follow the chord progression and
+  has the full envelope / filter / LFO / distortion editor set and unison.
+  See
   [DRONE.md](components/synth_core/custompatches/DRONE.md).
 - **Ball drop (very early prototype)** - a 15 x 8 field where balls fall from
   a spawner, bounce off segments you place and play a note on each hit, with
@@ -86,7 +85,7 @@ melodic layer, running at 108 BPM. From there:
 - **Chord progression and chord presets** - up to 8 chords (root, type,
   duration in bars) that auto-advance with playback, re-voicing the melodic
   rows (each row by its Follow setting), the arp when its quantizer follows
-  the chord, and the drones set to follow; plus an 8-slot chord preset bank
+  the chord, and the drone when set to follow; plus an 8-slot chord preset bank
   with live audition. Fifteen chord types.
 - **Voice editors** - graphical on-OLED editors for ADSR envelopes (two per
   voice, each with a choice of four curve types and per-target routing
@@ -187,7 +186,7 @@ flowchart TD
     end
 
     subgraph Core0["Core 0 (everything else)"]
-        UITask["synth_ui_task<br/>(arp / drones / LFO /<br/>progression + OLED)"]
+        UITask["synth_ui_task<br/>(arp / drone / LFO /<br/>progression + OLED)"]
         BLE["NimBLE host<br/>(BLE MIDI in)"]
         Encoder["encoder_task"]
         Buttons["button_handler_task"]
@@ -211,10 +210,10 @@ A few design decisions worth calling out:
   sequencer tick runs once per rendered block on the audio core, slaved to the
   sample clock, so tempo cannot drift against the audio.
 - **Per-row / per-instrument synths.** Each drum track, each melodic row, the
-  arp, the drones and the ball drop own their own AMY synth slots. Fixed
-  consumers pack the bottom of the slot space (arp 1, stutter drone 2-3,
-  free-running drone 4-5, drums 6-10, live play 11, clip players 12-13, ball
-  drop 14-15) and the melodic rows are an open-ended arena on top (from 16,
+  arp, the drone and the ball drop own their own AMY synth slots. Fixed
+  consumers pack the bottom of the slot space (arp 1, drone 2-3, drums 4-8,
+  live play 9, clip players 10-11, ball drop 12-13) and the melodic rows are
+  an open-ended arena on top (from 14,
   `CONFIG_SEQ_MEL_SLOT_COUNT` slots); the shared LFO synths sit above the
   slot map. The whole map lives in one header, `synth_slots.h`, and growing
   melodic polyphony is a single-constant change.
@@ -231,7 +230,7 @@ A few design decisions worth calling out:
 - **Two voice blocks per melodic row.** Each row stores its own voice
   settings and the layer stores one shared set; a per-row selector says which
   one the row reads and the editors write (same section of ENGINE-SEMANTICS.md).
-- **A shared voice-parameter layer.** The melodic rows, the arp, both drones,
+- **A shared voice-parameter layer.** The melodic rows, the arp, the drone,
   both ball drop synths and the BLE live voice all embed one `voice_params_t`
   block and share the code that builds WAVE voices and wires their LFOs, so a
   fix in one instrument's voice model lands in every instrument.
@@ -246,7 +245,7 @@ A few design decisions worth calling out:
 ### Project storage
 
 Full session snapshots (patterns and per-row voice params, arp, ball drop,
-both drones, chord progression and its generator settings, chord presets,
+the drone, chord progression and its generator settings, chord presets,
 mixer, per-bus FX, tempo and transport settings, the custom wavetable and FM
 voice, the bounce and clip settings) can be saved to 32 named slots on an 8 MB LittleFS
 `storage` partition occupying the flash above the app and the 4 MB `drums`
@@ -566,7 +565,7 @@ is open, `MY_BUTTON_3` cycles editor pages instead of toggling the menu.
 | Mixer | A fader and a mute per sound source (see [Mixer](#mixer)) |
 | Arpeggiator | Arpeggiator |
 | Ball Drop | Ball drop screen, an early prototype (see [Ball drop](#ball-drop-early-prototype)) |
-| Drones | Free-running drone (the stutter drone is a dive row inside it) |
+| Drones | Drone screen (see [Drones](#drones)) |
 | Progression | Chord progression editor |
 | FM | 6-op FM operator editor for patch 276 (with `CONFIG_SYNTH_CUSTOM_FM`) - see [VOICE-BUILDERS.md](VOICE-BUILDERS.md#fm-custom-patch-276) |
 | Wavetable | Wavetable builder for patch 288 (with `CONFIG_SYNTH_CUSTOM_WT`, default on) - see [VOICE-BUILDERS.md](VOICE-BUILDERS.md#custom-wavetable-patch-288) |
@@ -621,7 +620,7 @@ the arp screen (Level, Key, Mute, Solo, Unison, Gate, Glide; a soloed arp
 plays alongside soloed rows), on a **DROP** or **SUB** entry from the ball
 drop screen (the same rows, for the focused drop synth), on a **LIVE** entry
 from the Wireless page (Level, Key, Unison, Glide for the BLE live-play
-voice), and on a **STUTTER** or **DRONE** entry from a drone screen (the
+voice), and on a **DRONE** entry from the drone screen (the
 Unison dive alone). Their Unison page
 stacks detuned copies on that voice the way a melodic track's
 does: Count copies dealt over the notes of a **Stack** (octave, sub, fifth,
@@ -675,7 +674,7 @@ The first row is the transport row (**PLAY** while stopped, **STOP**
 while playing; a click is the transport toggle), and the page opens on the
 row below it. Then one row per sound source: master, the drum layer, each
 melodic layer, the
-arp, both drones, and the live voice and the clip slots while they exist,
+arp, the drone, and the live voice and the clip slots while they exist,
 then a **FADE** row that sets the fade length (1, 2, 4, 8, 16 or 32 bars,
 default 4) and a **LINK** row that picks the active link group (A, B or
 C). A layer row dives into its track rows. The ball drop synths have no
@@ -717,8 +716,7 @@ session-only).
 | Drum layer | SWG: layer swing, 2 % per detent | - | - |
 | Track (in a layer's track rows) | RPT: repeat rate 1, 2, 4 or 8 loops: the row plays its first loop and is silent for the rest | - | - |
 | ARP | OCT: octaves, 1-4 | GLD: glide, 0-100 ms in 5 ms steps | RPT: repeat rate 1, 2, 4 or 8; one loop is one bar, so at N the arp plays the first bar of every N |
-| STUT | PAT: gate pattern | RT: root note | - |
-| DRON | RT: root note | CUT: filter cutoff, one semitone per detent | - |
+| DRON | RT: root note | CUT: filter cutoff, one semitone per detent | PAT: gate pattern |
 | LIVE | GLD: glide, 0-100 ms in 5 ms steps | CUT: filter cutoff, one semitone per detent | - |
 
 MAST, the clips and FADE have none. CUT changes the stored
@@ -756,15 +754,14 @@ Hint strip: `1:Mute 2:Param 3:Menu LB:Main`; `2:List` in PARAM mode and
 |---|---|
 | Play / Stop | the transport toggle, as `MY_BUTTON_0` hold; `Stop..` while a stop waits or fades (a click cancels it) |
 | DEV | Developer screen (with `CONFIG_SYNTH_DEV_MENU`) |
-| Layer | opens the active layer's page: first **Track**, the grid's selected track (turning it moves the cursor's row too), and the per-track level/key/follow/mute/solo it drives, then the layer-wide steps, swing, patch scope, gate/glide/groove and chord. **Level** is the row's volume, 0-100 % in 5 % steps (50 % = -6 dB); the arp, the ball drop synths and the live voice have a Level row on their own entry of the page, the drones set theirs with the envelope editor's AMP stop. **Key** (filter key tracking, 0-100 %, pivot = main menu Root in octave 4) moves the row's cutoff with the played note, 100 % one octave per octave; the filter's cutoff is then the cutoff at the pivot note. Melodic layers only. **Gate** from 10 to 100 % is a share of one step (drum layers start at 50 %, melodic at 92 %). Above that it is whole steps, `2 st` to `8 st`. `Hold` keeps the note until the row's next trig. At any setting a note ends at least one tick before the next active step on its row fires, even when that step's conditions keep it silent this loop. **Glide** (ms, AMY-native portamento) and **Groove** (0-100 % accent / humanize) are melodic only |
+| Layer | opens the active layer's page: first **Track**, the grid's selected track (turning it moves the cursor's row too), and the per-track level/key/follow/mute/solo it drives, then the layer-wide steps, swing, patch scope, gate/glide/groove and chord. **Level** is the row's volume, 0-100 % in 5 % steps (50 % = -6 dB); the arp, the ball drop synths and the live voice have a Level row on their own entry of the page, the drone sets its own with the envelope editor's AMP stop. **Key** (filter key tracking, 0-100 %, pivot = main menu Root in octave 4) moves the row's cutoff with the played note, 100 % one octave per octave; the filter's cutoff is then the cutoff at the pivot note. Melodic layers only. **Gate** from 10 to 100 % is a share of one step (drum layers start at 50 %, melodic at 92 %). Above that it is whole steps, `2 st` to `8 st`. `Hold` keeps the note until the row's next trig. At any setting a note ends at least one tick before the next active step on its row fires, even when that step's conditions keep it silent this loop. **Glide** (ms, AMY-native portamento) and **Groove** (0-100 % accent / humanize) are melodic only |
 | Sequencer / Mixer / Arpeggiator / Ball Drop / Drones / Progression / FM / Wavetable | Switch mode screen |
 | BPM | 40-300 |
 | Quant | ON / OFF |
 | Scale | Chromatic, Major (Ionian), Natural Minor, Dorian, Phrygian, Lydian, Mixolydian, Minor Pentatonic, Major Pentatonic, Harmonic Minor, Locrian, Whole Tone |
 | Root | C ... B |
 | Arp | ON / OFF |
-| Drone | ON / OFF - the free-running drone |
-| Stutter | ON / OFF - the stutter drone |
+| Drone | ON / OFF |
 | Drum Bank | 808 (built-in, default) / 909 / Linn / MR12 / SynFX / Power / Perc / Misc - the Gamma9001 banks are listed while the `drums` partition is mounted; Synth (DX7/Juno patches) appears first when built with `CONFIG_SYNTH_DRUM_SYNTH_MODE` |
 | Add Layer / Del Layer | add or remove a melodic layer |
 | Chords | opens the chord preset bank (see below) |
@@ -899,7 +896,7 @@ line Play started on), so the clip begins on the pattern's first step; a
 click while waiting cancels it. Recording shows `Rec <bars>/<max>`; a
 click stops it at the next pattern-period boundary (`End`), so a clip is
 always a whole number of periods. Then `Tail` while the ring-out is folded
-in, and `Done`. The commit turns the arp and the drones off and mutes or
+in, and `Done`. The commit turns the arp and the drone off and mutes or
 clears the tracks per After. **Cancel** aborts a bounce in progress, and
 **Undo bounce** brings back what the last commit replaced and drops its
 clip (one level).
@@ -979,46 +976,27 @@ at least one slot is filled.
 
 ### Drones
 
-Two independent drone instruments, each on its own pair of synth slots
-(chord carrier + sine sub), each with its own ON/OFF row in the menu
-(**Drone** and **Stutter**). Both are independent of the sequencer grid;
-each follows the chord progression only as its FOLLOW row says, and timing
-derives from the same AMY musical clock. `Drones` in the menu opens the free-running drone; its **STUTTER** row
-dives into the stutter drone's screen.
-
-**Free-running drone** - a sustained chord, no gating. Rows:
-
-| Row | Range / notes |
-|---|---|
-| STUTTER | dive into the stutter drone (also shows whether it is on) |
-| DRONE | ON / OFF |
-| PATCH | patch-list entry by name (raw waves, wavetables, Juno, DX7, piano, bass, FM, additive; no noise or KS); the chord keeps as many tones as the patch's voices fit |
-| ROOT | C1-C5 |
-| CHORD | one of the fifteen chord types, or OFF (the root alone, the default) |
-| FOLLOW | OFF / ROOT / CHORD - chord progression follow |
-| LEVEL | 0.0-1.0 |
-| SUB | ON / OFF - sine voice below the root |
-| SUB INT | -1 to -36 semitones below chord root |
-
-Its envelope, filter, LFOs and distortion are edited with the shared voice
-editors (`MY_BUTTON_SHIFT` + `MY_BUTTON_1`), as on the stutter drone. On
-either drone `MY_BUTTON_SHIFT` + `MY_BUTTON_3` opens the Layer page's entry
-for it, whose Unison dive stacks copies on the chord (the sub stays a single
-sine).
-
-**Stutter drone** - a chord carrier chopped by a tempo-locked gate.
-Controls: [CONTROLS.md](CONTROLS.md#drone-screens); `MY_BUTTON_SHIFT` +
-`MY_BUTTON_1` opens its envelope, filter, LFO and distortion editors.
+A drone instrument on its own pair of synth slots (chord carrier + sine
+sub), with its own ON/OFF row in the menu (**Drone**). It is independent of
+the sequencer grid; it follows the chord progression only as its FOLLOW row
+says, and timing derives from the same AMY musical clock. `Drones` in the
+menu opens its screen. Controls: [CONTROLS.md](CONTROLS.md#drone-screen);
+`MY_BUTTON_SHIFT` + `MY_BUTTON_1` opens its envelope, filter, LFO and
+distortion editors, and `MY_BUTTON_SHIFT` + `MY_BUTTON_3` the Layer page's
+entry for it, whose Unison dive stacks copies on the chord (the sub stays a
+single sine).
 
 | Parameter | Range / notes |
 |---|---|
+| DRONE | ON / OFF |
+| STUTTER | ON / OFF - the gate; off holds LEVEL and the gate rows wait |
 | PATCH | patch-list entry by name (raw waves, wavetables, Juno, DX7, bass, FM, additive; no piano, noise or KS); the chord keeps as many tones as the patch's voices fit |
 | ROOT | C1-C5 (chromatic; shifts the entire voicing) |
 | CHORD | one of the fifteen chord types, or OFF (the root alone, the default); carrier capped at 5 voices |
 | FOLLOW | OFF / ROOT / CHORD - chord progression follow |
 | LEVEL | 0.0-1.0 - gate on level |
 | DUCK | 0.0-1.0 - gate off level, 0 to 40 dB below LEVEL |
-| STUTTER rate | the arp's Rate divisions, tempo-locked |
+| RATE | the arp's Rate divisions, tempo-locked |
 | GATE | 0.05-0.95 - open time per step |
 | SWING | 0-66 % |
 | PATTERN | FULL (all 8), FOUR (4-on-the-floor), OFFBT (upbeats), GALOP (short-short-long), DUB (dub push); 8-step masks against stutter subdivisions, drawn as step cells |
@@ -1113,11 +1091,11 @@ setting is on the Settings page.
 global scale or root in the menu re-snaps all active melodic step pitches on the
 next sequencer tick. The stored pitches are updated in place - there is no undo.
 
-**The arp and drones can ignore the global quantizer.** With the Arp
+**The arp and drone can ignore the global quantizer.** With the Arp
 screen's Q field on OWN the arp snaps its slots to its private scale
 (Chromatic at the Kconfig default) whatever the menu's Quant / Scale / Root or the chord
 progression say; on CHRD it follows the progression chord in place of the
-global scale. The drones play their own ROOT and CHORD unless their FOLLOW
+global scale. The drone plays its own ROOT and CHORD unless its FOLLOW
 row (OFF by default) takes the progression's.
 
 **`MY_BUTTON_1` and `MY_BUTTON_2` change role per context.** Outside editors
@@ -1131,7 +1109,7 @@ jackpot cell; on the FM screen they are link and operator mute; on the WT
 screen keyframe copy and reset; in a project rename they are save / discard.
 
 **All oscillators share a fixed pool of 250.** Melodic layers, the arp, drum
-tracks, the drones, the ball drop and the live voice all draw from a single pool. Heavy
+tracks, the drone, the ball drop and the live voice all draw from a single pool. Heavy
 polyphonic patches across many layers can exhaust it and cause voice-stealing.
 
 **Layer cycling resets the grid cursor.** `MY_BUTTON_0` single-click cycles
@@ -1145,7 +1123,7 @@ Step Trig popup.
 Four modal editors - envelope, filter, LFO, distortion - reachable from any
 instrument screen with `MY_BUTTON_SHIFT` + `MY_BUTTON_1` and cycled with
 `MY_BUTTON_3` (EG0, EG1, Filter, LFO1, LFO2 while open, DIST). They bind to whichever
-instrument opened them (a melodic row, the arp, either drone, either ball
+instrument opened them (a melodic row, the arp, the drone, either ball
 drop synth, or the BLE live voice) and audition every change live. Inputs:
 [CONTROLS.md](CONTROLS.md#adsr-graph-editor).
 
@@ -1171,7 +1149,7 @@ Each voice carries **two envelopes**: EG0 shapes amplitude; EG1 is free for
 modulation and is what the custom bass presets use to sweep their filter.
 Both are edited on the same graph; the first `MY_BUTTON_3` from EG0 opens
 the EG1 page. `MY_BUTTON_2` steps through the page's sub-modes: the
-amplitude trim (live voice and drones), the layer swing (a melodic row's EG0
+amplitude trim (live voice and drone), the layer swing (a melodic row's EG0
 page, while the row reads the layer block), then one routing depth per
 target - **PIT**, **CUT**, **DRV**, **MIX**, and **SCN** on a wavetable
 patch - for how far the shown envelope moves pitch, cutoff, distortion drive
@@ -1317,7 +1295,7 @@ and implementation: [VOICE-BUILDERS.md](VOICE-BUILDERS.md). Controls:
 - [UNISON.md](components/synth_core/UNISON.md) - unison: the Stack modes, detune, phase and stereo on top of the engine's per-osc cluster
 - [SEQUENCER-ARCHITECTURE.md](SEQUENCER-ARCHITECTURE.md) - sequencer core, layers, tags, timing
 - [ARP-ARCHITECTURE.md](components/synth_core/ARP-ARCHITECTURE.md) - the standalone arpeggiator
-- [DRONE.md](components/synth_core/custompatches/DRONE.md) - the stutter drone (voice model, chords, tempo sync)
+- [DRONE.md](components/synth_core/custompatches/DRONE.md) - the drone (voice model, chords, tempo sync)
 - [VOICE-BUILDERS.md](VOICE-BUILDERS.md) - the FM and wavetable builders: user guide and implementation
 - [AMY-EDITS.md](AMY-EDITS.md) - local patches to the vendored AMY engine
 - [UAC-EDITS.md](UAC-EDITS.md) - local patches to the vendored USB audio class driver
@@ -1353,7 +1331,7 @@ and real-time firmware. The interesting problems it has run into so far:
 - surviving allocation failure on a part with ~100 KB of internal RAM free,
   and getting that resilience merged into the engine upstream
 - learning AMY's voice/patch/envelope model well enough to extend it - the arp,
-  drones, voice builders, live BLE voice and resampler are built entirely
+  drone, voice builders, live BLE voice and resampler are built entirely
   on its public event API
 - fitting a usable UI on a 128x64 display with one encoder and a few buttons,
   including editors that show what the engine is actually doing (the live

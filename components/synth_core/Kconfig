@@ -271,7 +271,7 @@ config SEQ_MEL_SLOT_COUNT
 	range 8 200
 	help
 		AMY synth slots in the melodic sequencer's arena, above the static
-		slots (arp, drones, drums, live voice, clip players). Each melodic
+		slots (arp, drone, drums, live voice, clip players). Each melodic
 		row claims one slot. The real ceiling is AMY's osc pool (max_oscs);
 		the slot map plus LFO_SYNTH_MAX must fit AMY's 8-bit synth number.
 

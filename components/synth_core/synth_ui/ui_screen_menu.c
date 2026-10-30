@@ -4,7 +4,6 @@
 #include "sequencer_core.h"
 #include "arp_core.h"
 #include "custompatches/drone_core.h"
-#include "custompatches/drone_std_core.h"
 #include "custompatches/clip_player.h"
 #include "quantizer.h"
 #include "amy_fx.h"
@@ -58,8 +57,7 @@ typedef enum {
     MI_QUANT_SCALE,
     MI_QUANT_ROOT,
     MI_ARP_ENABLED,
-    MI_DRONE_ENABLED,     /* normal drone (drone_std_core) */
-    MI_STUTTER_ENABLED,   /* stutter drone (drone_core)    */
+    MI_DRONE_ENABLED,
     MI_DRUM_ENGINE,
     MI_ADD_LAYER,
     MI_REMOVE_LAYER,
@@ -303,10 +301,6 @@ void menu_build_view(menu_view_t *out)
 
     snprintf(s_menu_items[MI_DRONE_ENABLED].label, MENU_LABEL_LEN, "Drone");
     snprintf(s_menu_items[MI_DRONE_ENABLED].value, MENU_VALUE_LEN, "%s",
-             drone_std_get_enabled() ? "ON" : "OFF");
-
-    snprintf(s_menu_items[MI_STUTTER_ENABLED].label, MENU_LABEL_LEN, "Stutter");
-    snprintf(s_menu_items[MI_STUTTER_ENABLED].value, MENU_VALUE_LEN, "%s",
              drone_get_enabled() ? "ON" : "OFF");
 
     snprintf(s_menu_items[MI_DRUM_ENGINE].label, MENU_LABEL_LEN, "Drum Bank");
@@ -411,7 +405,6 @@ static bool menu_item_is_value(menu_item_id_t id)
         case MI_QUANT_ROOT:
         case MI_ARP_ENABLED:
         case MI_DRONE_ENABLED:
-        case MI_STUTTER_ENABLED:
         case MI_DRUM_ENGINE:
         case MI_VOLUME:
             return true;
@@ -453,9 +446,6 @@ static void menu_edit_value(menu_item_id_t id, int delta)
             if (dir != 0) arp_set_enabled(!arp_get_enabled());
             break;
         case MI_DRONE_ENABLED:
-            if (dir != 0) drone_std_set_enabled(!drone_std_get_enabled());
-            break;
-        case MI_STUTTER_ENABLED:
             if (dir != 0) drone_set_enabled(!drone_get_enabled());
             break;
         case MI_DRUM_ENGINE:
@@ -647,7 +637,6 @@ void synth_ui_menu_toggle_layer_page(void)
     voice_target_kind_t kind = (seq_state.ui_mode == UI_MODE_ARP)       ? VT_ARP
                              : (seq_state.ui_mode == UI_MODE_DROP)      ? VT_DROP
                              : (seq_state.ui_mode == UI_MODE_DRONE)     ? VT_DRONE
-                             : (seq_state.ui_mode == UI_MODE_DRONE_STD) ? VT_DRONE_STD
                              : VT_MELODIC;
     if (!s_layer_page || layermenu_menu_kind() != kind) {
         /* Not closed on the Layer page, or closed on another entry: dive as
@@ -658,7 +647,7 @@ void synth_ui_menu_toggle_layer_page(void)
         layermenu_menu_set_kind(kind);
         s_layer_page = true;
         uint8_t land = (kind == VT_MELODIC) ? LM_GATE
-                     : (kind == VT_DRONE || kind == VT_DRONE_STD) ? LM_UNISON : LM_LEVEL;
+                     : (kind == VT_DRONE) ? LM_UNISON : LM_LEVEL;
         seq_state.menu_cursor = layermenu_menu_row_index(land);
     }
     synth_ui_menu_toggle();
@@ -937,9 +926,7 @@ bool synth_ui_menu_handle_button(void)
                 seq_state.menu_open = false;
                 break;
             case MI_SCREEN_DRONE:
-                /* Opens the normal drone; its STUTTER row dives to the
-                 * stutter screen (UI_MODE_DRONE). */
-                seq_state.ui_mode = UI_MODE_DRONE_STD;
+                seq_state.ui_mode = UI_MODE_DRONE;
                 seq_state.menu_open = false;
                 break;
             case MI_SCREEN_PROG:

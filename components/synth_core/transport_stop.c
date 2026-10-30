@@ -87,7 +87,7 @@ static void for_each_sequenced(void (*fn)(uint8_t))
 {
     static const uint8_t fixed[] = {
         SEQ_ARP_SYNTH, DROP_SYNTH, DROP_SUB_SYNTH,
-        DRONE_SYNTH_MAIN, DRONE_SYNTH_SUB, DRONE_STD_SYNTH_MAIN, DRONE_STD_SYNTH_SUB,
+        DRONE_SYNTH_MAIN, DRONE_SYNTH_SUB,
     };
     uint8_t n = sequencer_core_get_num_layers();
     if (n > MAX_LAYERS) n = MAX_LAYERS;

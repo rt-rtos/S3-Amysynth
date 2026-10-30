@@ -1,8 +1,8 @@
 #pragma once
 
 /* Whole-session save/load: walks every persistable subsystem (GLOB global
- * mix and FX, LAYR sequencer layers, ARP arp, DROP ball drop, DRON and DSTD
- * drones, PROG chord progression, CHRD chord presets, CLIP bounce clips,
+ * mix and FX, LAYR sequencer layers, ARP arp, DROP ball drop, DRON drone,
+ * PROG chord progression, CHRD chord presets, CLIP bounce clips,
  * MIXR mixer, PGEN progression generator, WTCU custom wavetable, FMCU custom
  * FM voice, DYNA bus dynamics) through the TLV container (project_tlv.h) and the atomic slot
  * store (project_store.h). synth_ui task ONLY - it is the layers applier
@@ -36,7 +36,7 @@ bool project_snapshot_load_buffer(const uint8_t *payload, size_t len, const char
 /* Project file sections, for the partial-load report below. */
 typedef enum {
     PROJECT_SECT_GLOB = 0, PROJECT_SECT_LAYR, PROJECT_SECT_ARP, PROJECT_SECT_DROP,
-    PROJECT_SECT_DRON, PROJECT_SECT_DSTD, PROJECT_SECT_PROG, PROJECT_SECT_CHRD,
+    PROJECT_SECT_DRON, PROJECT_SECT_PROG, PROJECT_SECT_CHRD,
     PROJECT_SECT_CLIP, PROJECT_SECT_MIXR, PROJECT_SECT_PGEN, PROJECT_SECT_WTCU,
     PROJECT_SECT_FMCU, PROJECT_SECT_DYNA,
     PROJECT_SECT_COUNT

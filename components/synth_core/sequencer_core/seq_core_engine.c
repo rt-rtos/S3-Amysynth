@@ -2,7 +2,6 @@
 #include "seq_clamp.h"
 #include "custompatches/clip_player.h"
 #include "custompatches/drone_core.h"
-#include "custompatches/drone_std_core.h"
 #include "drop_core.h"
 
 /* ── State definitions — owns step cache, source notes, bar baseline ── */
@@ -102,8 +101,6 @@ void sequencer_core_freeze_release_apply(void)
     sequencer_kill_synth_voices(DROP_SUB_SYNTH);
     sequencer_kill_synth_voices(DRONE_SYNTH_MAIN);
     sequencer_kill_synth_voices(DRONE_SYNTH_SUB);
-    sequencer_kill_synth_voices(DRONE_STD_SYNTH_MAIN);
-    sequencer_kill_synth_voices(DRONE_STD_SYNTH_SUB);
 }
 
 void sequencer_core_mute_all_tracks(void)
@@ -1342,7 +1339,7 @@ seq_follow_t sequencer_core_get_track_follow(uint8_t layer_idx, uint8_t track)
 
 /* Re-emit every layer and hard-kill whatever just went inaudible: a note
  * already sounding on a now-silenced row would otherwise ring on to its
- * scheduled note-off. Ducking the arp and drones is the hook's job
+ * scheduled note-off. Ducking the arp and drone is the hook's job
  * (sequencer_core.h). */
 static void sequencer_apply_solo_change(void)
 {

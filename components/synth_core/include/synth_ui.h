@@ -149,9 +149,9 @@ bool synth_ui_menu_handle_button(void);        /* true if consumed */
  * on the main list. UI input task only. */
 bool synth_ui_menu_go_main(void);
 /* Layer-page shortcut. Menu closed: open it on the Layer page's entry for the
- * current screen (the active layer, or ARP / DROP / STUTTER / DRONE on the
+ * current screen (the active layer, or ARP / DROP / DRONE on the
  * arp, drop and drone screens) - on the row it was left on if the menu was
- * closed on that same entry, else on Gate (layer), Unison (a drone) or Level
+ * closed on that same entry, else on Gate (layer), Unison (the drone) or Level
  * (arp, drop), with the main list's cursor on the Layer row. Menu open on
  * the Layer page: close it. Menu open on the Wireless page: switch to the
  * page's LIVE entry on Level. Menu open on any other page, or the ADSR editor
@@ -213,21 +213,13 @@ bool synth_ui_drop_button_long(uint8_t btn);
 void synth_ui_drop_shift0_edge(bool down);
 
 /* ── Drone screen ────────────────────────────────────────────────────────
- * Standalone "stutter house drone" synth (custompatches/drone_core). Active
+ * The drone synth (custompatches/drone_core). Active
  * when seq_state.ui_mode == UI_MODE_DRONE and no overlay is up. */
 bool synth_ui_drone_is_active(void);
 void synth_ui_drone_handle_encoder(long delta);
 void synth_ui_drone_handle_button(void);
-/* Cycle the stutter drone's patch (hold+turn gesture on its screen). */
+/* Cycle the drone's patch (hold+turn gesture on its screen). */
 void synth_ui_drone_cycle_patch(int delta);
-
-/* ── Normal drone screen ─────────────────────────────────────────────────
- * Free-running drone (custompatches/drone_std_core). Active when
- * seq_state.ui_mode == UI_MODE_DRONE_STD and no overlay is up. */
-bool synth_ui_drone_std_is_active(void);
-void synth_ui_drone_std_handle_encoder(long delta);
-void synth_ui_drone_std_handle_button(void);
-void synth_ui_drone_std_cycle_patch(int delta);
 
 /* Chord-progression screen — active when seq_state.ui_mode == UI_MODE_PROG and no
  * overlay (menu/ADSR) is up.  Returns false if not active (caller should fall through). */
@@ -529,7 +521,6 @@ typedef enum {
     UI_VIEW_ARP,
     UI_VIEW_DROP,
     UI_VIEW_DRONE,
-    UI_VIEW_DRONE_STD,
     UI_VIEW_PROG,
     UI_VIEW_FM,
     UI_VIEW_DEV,

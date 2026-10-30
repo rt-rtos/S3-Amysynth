@@ -20,7 +20,6 @@ static const char *const s_view_names[] = {
     [UI_VIEW_ARP]       = "ARP",
     [UI_VIEW_DROP]      = "DROP",
     [UI_VIEW_DRONE]     = "DRON",
-    [UI_VIEW_DRONE_STD] = "DRNS",
     [UI_VIEW_PROG]      = "PROG",
     [UI_VIEW_FM]        = "FM",
     [UI_VIEW_DEV]       = "DEV",

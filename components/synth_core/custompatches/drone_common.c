@@ -1,5 +1,5 @@
-/* drone_common.c - note emitter, chord voicing and envelope store shared by
- * the stutter and standard drones. Contract: drone_common.h. */
+/* drone_common.c - note emitter, chord voicing and envelope store for the
+ * drone. Contract: drone_common.h. */
 
 #include "custompatches/drone_common.h"
 #include "quantizer.h"      /* quantizer_chord_intervals/_note_count */

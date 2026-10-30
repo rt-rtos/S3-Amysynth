@@ -4,7 +4,6 @@
 #include "seq_core_config.h"               /* SEQ_SWING_MAX */
 #include "arp_core.h"
 #include "custompatches/drone_core.h"
-#include "custompatches/drone_std_core.h"
 #include "custompatches/drone_common.h"    /* DRONE_ROOT_MIN/MAX */
 #include "display_text.h"                  /* display_hz_label */
 #include "seq_clamp.h"
@@ -40,8 +39,7 @@ static const uint8_t s_melodic[MIXER_QUICK_MAX] = { Q_CUT, Q_GAT,  Q_NONE };
 static const uint8_t s_drum[MIXER_QUICK_MAX]    = { Q_SWG, Q_NONE, Q_NONE };
 static const uint8_t s_track[MIXER_QUICK_MAX]   = { Q_RPT, Q_NONE, Q_NONE };
 static const uint8_t s_arp[MIXER_QUICK_MAX]     = { Q_OCT, Q_GLD,  Q_RPT };
-static const uint8_t s_stut[MIXER_QUICK_MAX]    = { Q_PAT, Q_RT,   Q_NONE };
-static const uint8_t s_std[MIXER_QUICK_MAX]     = { Q_RT,  Q_CUT,  Q_NONE };
+static const uint8_t s_drone[MIXER_QUICK_MAX]   = { Q_RT,  Q_CUT,  Q_PAT };
 #if CONFIG_SYNTH_WIRELESS
 static const uint8_t s_live[MIXER_QUICK_MAX]    = { Q_GLD, Q_CUT,  Q_NONE };
 #endif
@@ -63,8 +61,7 @@ static q_param_t param_of(mix_src_t s, uint8_t slot)
             break;
         case MIX_SRC_TRACK:      t = s_track; break;
         case MIX_SRC_ARP:        t = s_arp;  break;
-        case MIX_SRC_DRONE_STUT: t = s_stut; break;
-        case MIX_SRC_DRONE_STD:  t = s_std;  break;
+        case MIX_SRC_DRONE:      t = s_drone; break;
 #if CONFIG_SYNTH_WIRELESS
         case MIX_SRC_LIVE:       t = s_live; break;
 #endif
@@ -95,7 +92,7 @@ static float cut_get(mix_src_t s)
     seq_filter_t f = { 0 };
     switch (s.kind) {
         case MIX_SRC_LAYER:     sequencer_core_get_melodic_filter(s.a, 0, &f); break;
-        case MIX_SRC_DRONE_STD: drone_std_get_filter(&f); break;
+        case MIX_SRC_DRONE:     drone_get_filter(&f); break;
 #if CONFIG_SYNTH_WIRELESS
         case MIX_SRC_LIVE:      live_play_get_filter(&f); break;
 #endif
@@ -126,10 +123,10 @@ static void cut_step(mix_src_t s, int detents)
             }
             break;
         }
-        case MIX_SRC_DRONE_STD:
-            drone_std_get_filter(&f);
+        case MIX_SRC_DRONE:
+            drone_get_filter(&f);
             f.cutoff_hz = cut_ratio(f.cutoff_hz, ratio);
-            drone_std_set_filter(&f);
+            drone_set_filter(&f);
             break;
 #if CONFIG_SYNTH_WIRELESS
         case MIX_SRC_LIVE:
@@ -153,7 +150,8 @@ static uint16_t gld_get(mix_src_t s)
 
 static uint8_t rt_get(mix_src_t s)
 {
-    return (s.kind == MIX_SRC_DRONE_STUT) ? drone_get_root_note() : drone_std_get_root_note();
+    (void)s;
+    return drone_get_root_note();
 }
 
 static uint8_t rpt_get(mix_src_t s)
@@ -248,8 +246,7 @@ void mixer_quick_step(mix_src_t s, uint8_t slot, int detents)
         }
         case Q_RT: {
             int v = SEQ_CLAMP_INT((int)rt_get(s) + detents, DRONE_ROOT_MIN, DRONE_ROOT_MAX);
-            if (s.kind == MIX_SRC_DRONE_STUT) drone_set_root_note((uint8_t)v);
-            else                              drone_std_set_root_note((uint8_t)v);
+            drone_set_root_note((uint8_t)v);
             break;
         }
         case Q_RPT: {

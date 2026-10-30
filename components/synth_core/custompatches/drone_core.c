@@ -1,4 +1,4 @@
-/* drone_core.c - standalone "stutter house drone" synth.
+/* drone_core.c - standalone drone synth.
  * Design notes: drone_core.h.
  *
  * Race safety: every AMY interaction goes through the amy_helpers ingress seam
@@ -84,7 +84,7 @@ typedef struct {
     float          amp_peak;    /* 0..1 on-beat level knob (linear: peak_lin = amp_peak) */
     float          amp_duck;    /* 0..1 duck depth knob  (duck_db = amp_duck * 40 dB)   */
     note_div_t     rate;
-    uint16_t       patch;       /* SEQ_PATCH_* id, drone_stutter_patch_excluded() domain */
+    uint16_t       patch;       /* SEQ_PATCH_* id, drone_patch_excluded() domain */
     uint8_t        voices;      /* main voices as built: the chord is truncated
                                    to this many tones */
     uint16_t       mask;        /* main's gate/filter oscs as built: the
@@ -167,7 +167,7 @@ static inline float s_amp_off_lin(void)
  * n): the coupled oscs of a wave layout (osc 0 on a wave voice), else a
  * patch string's lfo_targets voice mask (the SILENT head on a Juno, its VCA;
  * the ALGO control osc on DX7/FM). False for a patch with neither, which the
- * stutter drone cannot gate. Not every osc: a Juno patch sets each osc's
+ * drone cannot gate. Not every osc: a Juno patch sets each osc's
  * level through amp CONST, so a synth-wide gate write would switch silent
  * oscs on. mask may be NULL. */
 static bool drone_voice_mask(uint16_t patch, uint16_t *mask)
@@ -291,11 +291,10 @@ static inline bool drone_lfo_on(void)
     return s_d.vp.lfo_authored && s_d.vp.lfo.enabled;
 }
 
-/* Apply the drone's LFO to the main synth as currently built, as the
- * standard drone does (drone_std_core.c): with CONFIG_SEQ_LFO_SHARED a
- * shared LFO synth over the wave layout's coupled oscs or a patch string's
+/* Apply the drone's LFO to the main synth as currently built: with
+ * CONFIG_SEQ_LFO_SHARED a shared LFO synth over the wave layout's coupled oscs or a patch string's
  * lfo_targets map; when the bank is full or the LFO is off the main has no
- * LFO (drones have no stepper). Without it the native carriers on a wave
+ * LFO (the drone has no stepper). Without it the native carriers on a wave
  * layout (NULL clears a stale COEF_MOD - voice_config.h); a patch string has
  * no LFO. The LFO rides COEF_MOD1, apart from the gate's amp CONST. */
 #if CONFIG_SEQ_LFO_SHARED
@@ -896,22 +895,19 @@ bool drone_patch_excluded(uint16_t patch)
     /* The Kconfig-gated ranges (wavetables without AMY_WAVETABLE, FM,
      * additive, the custom table) through the single compile-awareness
      * point; then NOISE and KS: a held chord of noise or plucks is not a
-     * drone. Everything else in the routable catalog plays. */
+     * drone; then a patch the gate has no osc map for. Everything else in
+     * the routable catalog plays. */
     if (sequencer_core_patch_compiled_out(patch)) return true;
     if (patch == SEQ_PATCH_NOISE || patch == SEQ_PATCH_KS) return true;
-    return patch > SEQ_PATCH_ROUTABLE_MAX;
-}
-
-bool drone_stutter_patch_excluded(uint16_t patch)
-{
-    return drone_patch_excluded(patch) || !drone_voice_mask(patch, NULL);
+    if (patch > SEQ_PATCH_ROUTABLE_MAX) return true;
+    return !drone_voice_mask(patch, NULL);
 }
 
 void drone_set_patch(uint16_t patch)
 {
     /* Cycling never offers an excluded patch; this snap defends direct
      * programmatic callers. */
-    if (drone_stutter_patch_excluded(patch)) patch = SEQ_PATCH_TRIANGLE;
+    if (drone_patch_excluded(patch)) patch = SEQ_PATCH_TRIANGLE;
     if (s_d.patch == patch) return;
     s_d.patch = patch;
     drone_mark_rebuild();

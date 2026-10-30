@@ -3,7 +3,7 @@
  * Field order IS the format: every ser_ writer and its de_/parse_ reader must
  * walk fields in the same sequence or saved projects corrupt on load. The
  * shared env/filter/lfo/dist/vp helpers keep LAYR's voice_params_t and the
- * ARP/DROP/DRON/DSTD sections from drifting apart.
+ * ARP/DROP/DRON sections from drifting apart.
  *
  * Format rules:
  * - Records: every struct a section writes field by field is a block
@@ -45,7 +45,6 @@
 #include "arp_core.h"
 #include "drop_core.h"
 #include "custompatches/drone_core.h"
-#include "custompatches/drone_std_core.h"
 #include "custompatches/drone_common.h"   /* DRONE_SUB_INTERVAL_MIN/MAX */
 #include "custompatches/clip_bounce.h"
 #include "custompatches/clip_player.h"
@@ -79,7 +78,6 @@ static const char *TAG = "project_snapshot";
 #define TAG_ARP  0x20505241u
 #define TAG_DROP 0x504F5244u
 #define TAG_DRON 0x4E4F5244u
-#define TAG_DSTD 0x44545344u
 #define TAG_PROG 0x474F5250u
 #define TAG_CHRD 0x44524843u
 #define TAG_CLIP 0x50494C43u
@@ -92,7 +90,7 @@ static const char *TAG = "project_snapshot";
 #define PROJECT_SER_BUF_CAP (64 * 1024)
 
 /* ── Shared env/filter/lfo record codecs ─────────────────────────────────
- * Used by voice_params_t (LAYR per track, DROP, DRON, DSTD) and directly by
+ * Used by voice_params_t (LAYR per track, DROP, DRON) and directly by
  * ARP, so the engines' persisted shapes cannot drift apart. */
 
 static void ser_env(tlv_writer_t *w, const seq_env_t *e)
@@ -275,7 +273,7 @@ static bool de_lfo(tlv_reader_t *r, seq_lfo_t *l)
     return true;
 }
 
-/* ── Shared voice_params_t codec (LAYR per track, DRON, DSTD) ───────────── */
+/* ── Shared voice_params_t codec (LAYR per track, DRON) ─────────────────── */
 
 static void ser_vp(tlv_writer_t *w, const voice_params_t *vp)
 {
@@ -321,8 +319,8 @@ static bool de_vp(tlv_reader_t *r, voice_params_t *vp)
     return true;
 }
 
-/* ── Shared voice_unison_t codec (LAYR per track, ARP, DROP voices, DRON,
- * DSTD) ─────────────────────────────────────────────────────────────────── */
+/* ── Shared voice_unison_t codec (LAYR per track, ARP, DROP voices, DRON)
+ * ─────────────────────────────────────────────────────────────────────── */
 
 static void ser_unison(tlv_writer_t *w, const voice_unison_t *u)
 {
@@ -1238,7 +1236,7 @@ static void apply_drone(const staged_drone_t *d)
 {
     drone_set_chord(d->chord);
     drone_set_root_note(d->root);
-    if (!drone_stutter_patch_excluded(d->patch)) drone_set_patch(d->patch);
+    if (!drone_patch_excluded(d->patch)) drone_set_patch(d->patch);
     drone_set_amp_peak(d->amp_peak);
     drone_set_amp_duck(d->amp_duck);
     drone_set_rate(d->rate);
@@ -1253,74 +1251,6 @@ static void apply_drone(const staged_drone_t *d)
     drone_set_voice_params(&d->vp);
     drone_set_stutter(d->stutter);
     drone_set_enabled(d->enabled);
-}
-
-/* ── DSTD section (normal drone) ──────────────────────────────────────────── */
-
-typedef drone_std_params_t staged_drone_std_t;   /* drone_std_core.h */
-
-/* Records as DRON: the scalars, then the voice block. */
-#define DSTD_VERSION 5
-
-static void ser_drone_std(tlv_writer_t *w)
-{
-    size_t h = tlv_begin_section(w, TAG_DSTD, DSTD_VERSION);
-    size_t hb = tlv_begin_block(w);
-    tlv_put_u8(w, drone_std_get_enabled() ? 1 : 0);
-    tlv_put_u8(w, (uint8_t)drone_std_get_chord());
-    tlv_put_u8(w, drone_std_get_root_note());
-    tlv_put_u8(w, (uint8_t)drone_std_get_follow());
-    tlv_put_f32(w, drone_std_get_level());
-    tlv_put_u16(w, drone_std_get_patch());
-    tlv_put_u8(w, drone_std_get_sub_enabled() ? 1 : 0);
-    tlv_put_i8(w, drone_std_get_sub_interval());
-    voice_unison_t u; drone_std_get_unison(&u); ser_unison(w, &u);
-    tlv_end_block(w, hb);
-    voice_params_t vp; drone_std_get_voice_params(&vp); ser_vp(w, &vp);
-    tlv_end_section(w, h);
-}
-
-/* Seed: fallback default (drone_std_params_defaults); a field appended to
- * either record takes its value from this seed. */
-static bool parse_drone_std(tlv_reader_t *r, staged_drone_std_t *d)
-{
-    tlv_reader_t b;
-    tlv_get_block(r, &b);
-    drone_std_params_defaults(d);
-    uint8_t v;
-    tlv_get_bool(&b, &d->enabled);
-    v = (uint8_t)d->chord;
-    tlv_get_u8(&b, &v);
-    d->chord = (v >= CHORD_TYPE_COUNT) ? CHORD_MAJ : (chord_type_t)v;
-    tlv_get_u8(&b, &d->root);
-    v = (uint8_t)d->follow;
-    tlv_get_u8(&b, &v);
-    d->follow = (v >= DRONE_FOLLOW_COUNT) ? DRONE_FOLLOW_OFF : (drone_follow_t)v;
-    tlv_get_f32(&b, &d->level);
-    d->level = SEQ_CLAMP_F32(d->level, 0.0f, 1.0f);
-    tlv_get_u16(&b, &d->patch);
-    d->patch = clamp_patch(d->patch);
-    tlv_get_bool(&b, &d->sub_enabled);
-    tlv_get_i8(&b, &d->sub_interval);
-    d->sub_interval = (int8_t)SEQ_CLAMP_INT(d->sub_interval, DRONE_SUB_INTERVAL_MIN,
-                                            DRONE_SUB_INTERVAL_MAX);
-    if (!de_unison(&b, &d->unison)) return false;
-    return de_vp(r, &d->vp);
-}
-
-/* As apply_drone(): enabled LAST, an unplayable patch leaves the live one. */
-static void apply_drone_std(const staged_drone_std_t *d)
-{
-    drone_std_set_chord(d->chord);
-    drone_std_set_root_note(d->root);
-    drone_std_set_follow(d->follow);
-    drone_std_set_level(d->level);
-    if (!drone_patch_excluded(d->patch)) drone_std_set_patch(d->patch);
-    drone_std_set_sub_interval(d->sub_interval);
-    drone_std_set_sub_enabled(d->sub_enabled);
-    drone_std_set_unison(&d->unison);
-    drone_std_set_voice_params(&d->vp);
-    drone_std_set_enabled(d->enabled);
 }
 
 /* ── CLIP section ─────────────────────────────────────────────────────────── */
@@ -1412,7 +1342,7 @@ static void apply_clip(const staged_clip_t *c)
  * master volume, not stored here (its link group is). A fade in progress is
  * not stored. One record, the track_pos row of each layer a record nested
  * in it; the link groups are flat u8s at its tail. */
-#define MIXR_VERSION 3
+#define MIXR_VERSION 4
 
 typedef mixer_snapshot_t staged_mixr_t;
 
@@ -1901,7 +1831,7 @@ static bool parse_chrd(tlv_reader_t *r, seq_chord_t slots[SEQ_CHORD_SLOTS])
 
 static const char *const k_sect_name[PROJECT_SECT_COUNT] = {
     [PROJECT_SECT_GLOB] = "GLOB", [PROJECT_SECT_LAYR] = "LAYR", [PROJECT_SECT_ARP]  = "ARP",
-    [PROJECT_SECT_DROP] = "DROP", [PROJECT_SECT_DRON] = "DRON", [PROJECT_SECT_DSTD] = "DSTD",
+    [PROJECT_SECT_DROP] = "DROP", [PROJECT_SECT_DRON] = "DRON",
     [PROJECT_SECT_PROG] = "PROG", [PROJECT_SECT_CHRD] = "CHRD", [PROJECT_SECT_CLIP] = "CLIP",
     [PROJECT_SECT_MIXR] = "MIXR", [PROJECT_SECT_PGEN] = "PGEN", [PROJECT_SECT_WTCU] = "WTCU",
     [PROJECT_SECT_FMCU] = "FMCU", [PROJECT_SECT_DYNA] = "DYNA",
@@ -1912,7 +1842,7 @@ static const char *const k_sect_name[PROJECT_SECT_COUNT] = {
 static const uint8_t k_sect_ver[PROJECT_SECT_COUNT] = {
     [PROJECT_SECT_GLOB] = GLOB_VERSION, [PROJECT_SECT_LAYR] = LAYR_VERSION,
     [PROJECT_SECT_ARP]  = ARP_VERSION,  [PROJECT_SECT_DROP] = DROP_VERSION,
-    [PROJECT_SECT_DRON] = DRON_VERSION, [PROJECT_SECT_DSTD] = DSTD_VERSION,
+    [PROJECT_SECT_DRON] = DRON_VERSION,
     [PROJECT_SECT_PROG] = PROG_VERSION, [PROJECT_SECT_CHRD] = CHRD_VERSION,
     [PROJECT_SECT_CLIP] = CLIP_VERSION, [PROJECT_SECT_MIXR] = MIXR_VERSION,
     [PROJECT_SECT_PGEN] = PGEN_VERSION,
@@ -1998,7 +1928,6 @@ bool project_snapshot_save(uint8_t slot, const char *name)
     ser_arp(&w);
     ser_drop(&w);
     ser_drone(&w);
-    ser_drone_std(&w);
     ser_prog(&w);
     ser_chrd(&w);
     ser_clip(&w);
@@ -2027,11 +1956,10 @@ bool project_snapshot_load_buffer(const uint8_t *payload, size_t len, const char
     if (!payload) return false;
     if (!name) name = "";
 
-    /* Heap, not stack: the drones' voice_params_t blocks (and the dynamics
+    /* Heap, not stack: the drone and drop voice_params_t blocks (and the dynamics
      * record) would put this frame past the 1 KB -Wstack-usage limit. */
     typedef struct {
         staged_drone_t     drone;
-        staged_drone_std_t dstd;
         staged_drop_t      drop;
         staged_dyna_t      dyna;
     } staged_drones_t;
@@ -2059,7 +1987,6 @@ bool project_snapshot_load_buffer(const uint8_t *payload, size_t len, const char
     drop_section_defaults(&sd->drop);
     bus_dyn_defaults(&sd->dyna);
     drone_params_defaults(&sd->drone);
-    drone_std_params_defaults(&sd->dstd);
     uint8_t staged_layer_count = 0;
     bool got_glob = false;
 #if CONFIG_SYNTH_CUSTOM_WT
@@ -2102,10 +2029,6 @@ bool project_snapshot_load_buffer(const uint8_t *payload, size_t len, const char
         case TAG_DRON:
             act = sect_check(&st, PROJECT_SECT_DRON, ver);
             if (act == SECT_PARSE) ok = parse_drone(&body, &sd->drone);
-            break;
-        case TAG_DSTD:
-            act = sect_check(&st, PROJECT_SECT_DSTD, ver);
-            if (act == SECT_PARSE) ok = parse_drone_std(&body, &sd->dstd);
             break;
         case TAG_PROG:
             act = sect_check(&st, PROJECT_SECT_PROG, ver);
@@ -2203,7 +2126,6 @@ bool project_snapshot_load_buffer(const uint8_t *payload, size_t len, const char
     apply_arp(&staged_arp);
     apply_drop(&sd->drop);
     apply_drone(&sd->drone);
-    apply_drone_std(&sd->dstd);
     apply_prog(&staged_prog);
     apply_pgen(&staged_pgen);
     apply_clip(&staged_clip);
@@ -2215,7 +2137,7 @@ bool project_snapshot_load_buffer(const uint8_t *payload, size_t len, const char
 #if CONFIG_SYNTH_CUSTOM_FM
     /* The layers imported above configured their FM rows from the session's
      * voice; the push re-sends the loaded one to them, the arp and the
-     * drones. */
+     * drone. */
     s_fm_voice = staged_fmcu;
     sequencer_core_fm_voice_changed(FM_PUSH_ALL);
 #endif

@@ -21,7 +21,7 @@ fx_group_t fx_group_of_slot(uint8_t slot)
 {
     if (slot >= CLIP_SYNTH_BASE && slot < CLIP_SYNTH_BASE + CLIP_SLOT_COUNT)
         return FX_GROUP_CLIPS;
-    if (slot >= DRONE_SYNTH_MAIN && slot <= DRONE_STD_SYNTH_SUB)
+    if (slot == DRONE_SYNTH_MAIN || slot == DRONE_SYNTH_SUB)
         return FX_GROUP_DRONES;
     if (slot >= SEQ_DRUM_SYNTH_BASE && slot < SEQ_DRUM_SYNTH_BASE + SEQ_TRACKS)
         return FX_GROUP_DRUMS;
@@ -115,9 +115,7 @@ uint8_t fx_group_slots(fx_group_t g, uint8_t out[8])
         case FX_GROUP_DRONES:
             out[0] = DRONE_SYNTH_MAIN;
             out[1] = DRONE_SYNTH_SUB;
-            out[2] = DRONE_STD_SYNTH_MAIN;
-            out[3] = DRONE_STD_SYNTH_SUB;
-            return 4;
+            return 2;
         default:
             return 0;
     }

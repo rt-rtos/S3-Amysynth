@@ -2,7 +2,6 @@
 #include "custompatches/clip_player.h"
 #include "voice_config.h"                   /* SEQ_LFO_PITCH_BASE_HZ */
 #include "custompatches/drone_core.h"       /* drone_core_refresh_lfo_freq */
-#include "custompatches/drone_std_core.h"   /* drone_std_core_refresh_lfo_freq */
 #include "drop_core.h"                       /* drop_core_mark_dirty */
 #include "lfo_bank.h"                       /* lfo_bank_set_bpm */
 #include "seq_clamp.h"
@@ -112,7 +111,6 @@ void sequencer_core_set_bpm(uint16_t new_bpm)
      * owner has none active, and always with CONFIG_SEQ_LFO_SHARED). */
     arp_core_refresh_lfo_freq();
     drone_core_refresh_lfo_freq();
-    drone_std_core_refresh_lfo_freq();
     melodic_lfo_refresh_native_freq();
 #if CONFIG_SYNTH_WIRELESS
     live_play_refresh_lfo_freq();

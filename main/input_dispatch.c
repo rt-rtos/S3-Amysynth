@@ -150,7 +150,7 @@ void input_dispatch_button(my_button_id_t button_id, button_event_t event)
         if (button_id == MY_BUTTON_1) {
             bool open_from_screen = (sv == UI_VIEW_SEQ || sv == UI_VIEW_ARP ||
                                      sv == UI_VIEW_DROP ||
-                                     sv == UI_VIEW_DRONE || sv == UI_VIEW_DRONE_STD);
+                                     sv == UI_VIEW_DRONE);
 #if CONFIG_SYNTH_WIRELESS
             /* Wireless overlay page: same chord, bound to the BLE live-play
              * voice (synth_ui_adsr_open_envelope picks the target). */
@@ -199,8 +199,7 @@ void input_dispatch_button(my_button_id_t button_id, button_event_t event)
                 sv == UI_VIEW_FILTER) {
                 synth_ui_toggle_editor_source();
             } else if (sv == UI_VIEW_SEQ || sv == UI_VIEW_ARP || sv == UI_VIEW_DROP ||
-                       sv == UI_VIEW_DRONE || sv == UI_VIEW_DRONE_STD ||
-                       sv == UI_VIEW_MENU) {
+                       sv == UI_VIEW_DRONE || sv == UI_VIEW_MENU) {
                 synth_ui_menu_toggle_layer_page();
             }
         }
@@ -401,8 +400,8 @@ void input_dispatch_button(my_button_id_t button_id, button_event_t event)
         }
     }
 
-    /* Drone screens: same isolation as the arp guard above. */
-    if (synth_ui_drone_is_active() || synth_ui_drone_std_is_active()) {
+    /* Drone screen: same isolation as the arp guard above. */
+    if (synth_ui_drone_is_active()) {
         switch (button_id) {
             case MY_BUTTON_2:
                 s_drum_select_held = false;
@@ -545,9 +544,6 @@ void input_dispatch_button(my_button_id_t button_id, button_event_t event)
             case UI_VIEW_DRONE:
                 if (event == BUTTON_PRESS_DOWN)  synth_ui_drone_handle_button();
                 return;
-            case UI_VIEW_DRONE_STD:
-                if (event == BUTTON_PRESS_DOWN)  synth_ui_drone_std_handle_button();
-                return;
             case UI_VIEW_PROG:
                 if (event == BUTTON_PRESS_DOWN) synth_ui_prog_handle_button();
                 return;
@@ -648,8 +644,6 @@ void input_dispatch_encoder_steps(long steps)
         // layer that is the SELECTED track's own patch.
         if (v == UI_VIEW_DRONE) {
             synth_ui_drone_cycle_patch((int)steps);
-        } else if (v == UI_VIEW_DRONE_STD) {
-            synth_ui_drone_std_cycle_patch((int)steps);
         } else if (v == UI_VIEW_ARP) {
             synth_ui_arp_cycle_patch((int)steps);
         } else if (v == UI_VIEW_DROP) {
@@ -662,8 +656,6 @@ void input_dispatch_encoder_steps(long steps)
         }
     } else if (v == UI_VIEW_DRONE) {
         synth_ui_drone_handle_encoder(steps);
-    } else if (v == UI_VIEW_DRONE_STD) {
-        synth_ui_drone_std_handle_encoder(steps);
     } else if (v == UI_VIEW_DROP) {
         // SHIFT+Turn cycles the type of the segment under the cursor;
         // SHOULDER+Turn steps the cursor by rows.

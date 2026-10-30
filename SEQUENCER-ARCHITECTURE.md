@@ -119,7 +119,7 @@ Two structural points worth noting:
   own AMY synth slot, which is what keeps same-pitch notes on different rows
   from collapsing into one voice and lets each drum track carry its own patch.
 - **`voice_params_t` is the shared voice-config block.** The same struct is
-  embedded by the arp (`s_arp.vp`), both drones (`s_d.vp`, `s_ds.vp`), each
+  embedded by the arp (`s_arp.vp`), the drone (`s_d.vp`), each
   ball drop voice and the live voice, so the editors and the deferred-authority
   rules behave identically across the engines. A melodic layer holds one more,
   `vp_layer`, read by every row whose `vp_src` is LAYER
@@ -351,13 +351,12 @@ an open-ended arena on top.
 |---|---|---|---|
 | (sentinel) | **0** - reserved, "no such row" in row lookups | - | - |
 | Arp | **1** | `CONFIG_SEQ_ARP_DEFAULT_PATCH` | 4 |
-| Stutter drone | **2 / 3** (carrier / sub) | build-your-own or AMY preset | up to 5 (`drone_voices_for()`) / 1 |
-| Normal drone (free-running) | **4 / 5** (carrier / sub) | build-your-own or AMY preset | up to 5 (`drone_voices_for()`) / 1 |
-| Drum layer (layer 0) | **6-10** (one per track) | per-track from the curated drum list (defaults 58/245/221/220) or per-track PCM presets in PCM mode | 1 |
-| Live play | **11** | live-play patch | 4 |
-| Clip players | **12-13** (`CLIP_SYNTH_BASE`) | bounce clips (runtime PCM) | 1 |
-| Ball drop | **14 / 15** (`DROP_SYNTH` impact / `DROP_SUB_SYNTH` jackpot) | `CONFIG_SEQ_DROP_DEFAULT_PATCH` / `CONFIG_SEQ_DROP_SUB_DEFAULT_PATCH` | 6 (DEV menu, up to 8) / 2 |
-| Melodic layers | **16..`SEQ_MAX_SYNTH`**, contiguous blocks of 5 from `SEQ_MEL_SYNTH_BASE` (16) | `CONFIG_SEQ_MELODIC_PATCH` at creation; one patch for every row in LAYER scope, one per row in TRACK scope (`seq_patch_scope_t`) | `CONFIG_SEQ_MEL_VOICES` per row (default 1) |
+| Drone | **2 / 3** (carrier / sub) | build-your-own or AMY preset | up to 5 (`drone_voices_for()`) / 1 |
+| Drum layer (layer 0) | **4-8** (one per track) | per-track from the curated drum list (defaults 58/245/221/220) or per-track PCM presets in PCM mode | 1 |
+| Live play | **9** | live-play patch | 4 |
+| Clip players | **10-11** (`CLIP_SYNTH_BASE`) | bounce clips (runtime PCM) | 1 |
+| Ball drop | **12 / 13** (`DROP_SYNTH` impact / `DROP_SUB_SYNTH` jackpot) | `CONFIG_SEQ_DROP_DEFAULT_PATCH` / `CONFIG_SEQ_DROP_SUB_DEFAULT_PATCH` | 6 (DEV menu, up to 8) / 2 |
+| Melodic layers | **14..`SEQ_MAX_SYNTH`**, contiguous blocks of 5 from `SEQ_MEL_SYNTH_BASE` (14) | `CONFIG_SEQ_MELODIC_PATCH` at creation; one patch for every row in LAYER scope, one per row in TRACK scope (`seq_patch_scope_t`) | `CONFIG_SEQ_MEL_VOICES` per row (default 1) |
 | Shared LFO synths | **68..99** at the defaults (`LFO_SYNTH_BASE`, `LFO_SYNTH_MAX` wide; none without `CONFIG_SEQ_LFO_SHARED`) | one per distinct LFO source, refcounted by the LFO bank (`lfo_bank.h`); no consumer's slot | 1 |
 
 `main.c` sets `amy_cfg.max_synths` to `AMY_SYNTH_COUNT`: the app slot map,
@@ -369,7 +368,7 @@ real limit is AMY's 250-osc pool). A melodic layer added past the ceiling
 reuses the last block of 5.
 
 The drum layer is a **per-track patch layer**: each of its 4 or 5 tracks owns a
-dedicated synth slot in the fixed block 6-10 and loads its own patch (row 5 is
+dedicated synth slot in the fixed block 4-8 and loads its own patch (row 5 is
 the AUX row). In
 **Synth** mode that patch comes from a curated DX7/Juno drum list
 (`seq_core_synth.c`); in **PCM** mode each track plays an AMY PCM preset
@@ -530,11 +529,11 @@ app_main
   ├── synth_ui_init(u8g2)
   │     ├── amy_fx_init() / amy_helpers_init() / synth_level_init() / mixer_init()
   │     ├── sequencer_core_init()
-  │     ├── arp_core_init() / drop_core_init() / drone_core_init() / drone_std_core_init()
+  │     ├── arp_core_init() / drop_core_init() / drone_core_init()
   │     ├── sample_rec_init() / clip_player_init() / clip_bounce_init()
-  │     ├── add drum layer        → synth slots 6..10, seeded groove
+  │     ├── add drum layer        → synth slots 4..8, seeded groove
   │     ├── sequencer_core_set_playing(true)
-  │     ├── add melodic layer     → synth slots 16..20
+  │     ├── add melodic layer     → synth slots 14..18
   │     └── xTaskCreate(seq_ui task)
   ├── xTaskCreatePinnedToCore(amy_usb_render_task, core 1)
   ├── button queue + button_handler_task
@@ -563,9 +562,9 @@ sequenceDiagram
     app_main->>UI: synth_ui_init()
     UI->>Core: FX / helpers / level / mixer init, sequencer_core_init()
     UI->>Core: arp / drop / drone / sampler / clip init
-    UI->>Core: add drum layer (slots 6..10, seeded groove)
+    UI->>Core: add drum layer (slots 4..8, seeded groove)
     UI->>Core: sequencer_core_set_playing(true)
-    UI->>Core: add melodic layer (slots 16..20)
+    UI->>Core: add melodic layer (slots 14..18)
     UI->>SeqTask: create seq_ui task
     app_main->>Render: xTaskCreatePinnedToCore(amy_usb_render_task, core 1)
     app_main->>Btn: button queue + button_handler_task + my_buttons_init()
@@ -583,7 +582,7 @@ and so does `amy_cfg.max_sequencer_tags` (`SEQ_AMY_SEQUENCE_SLOTS` derives
 from the whole tag map). Memory impact per layer is dominated by the per-step
 decoration arrays; the OLED shows one layer at a time, so display code is
 unaffected. Melodic slot pressure: each layer consumes a block of 5 slots
-between 16 and 67, so the practical ceiling is ~10 melodic layers before the
+between 14 and 65, so the practical ceiling is ~10 melodic layers before the
 slot map, not memory, is the limit.
 
 ### Whole-layer mute / play-stop per layer
@@ -595,7 +594,7 @@ global `sequencer_core_set_playing(bool)` remains open.
 
 ### Saving patterns
 
-Projects (patterns, voice parameters, arp, ball drop, drones, progression,
+Projects (patterns, voice parameters, arp, ball drop, drone, progression,
 chord presets, bounce clip settings, mixer, custom wavetable and FM voices,
 FX, tempo, transport stop mode) are saved to LittleFS slots as a TLV snapshot;
 see the project-store section of [README.md](README.md#project-storage).

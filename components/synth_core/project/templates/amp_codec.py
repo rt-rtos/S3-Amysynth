@@ -1,7 +1,7 @@
 """Reader/writer for S3-Amysynth project files (Pnn.amp).
 
 Mirrors components/synth_core/project/project_snapshot.c field for field:
-GLOB v7, LAYR v27, ARP v18, DROP v5, DRON v8, DSTD v5, PROG v2, CHRD v2, CLIP v3, MIXR v3,
+GLOB v7, LAYR v27, ARP v18, DROP v5, DRON v8, PROG v2, CHRD v2, CLIP v3, MIXR v4,
 PGEN v2, WTCU v3, FMCU v2, DYNA v2,
 inside project_store.c's 32-byte header (magic "AMYP", fmt 1, name, len, CRC32).
 Field order IS the format, and the record layout follows the firmware's: every
@@ -34,10 +34,10 @@ MAGIC = 0x50594D41
 FMT_VERSION = 1
 NAME_LEN = 16
 
-TAG = {k: struct.unpack('<I', k.encode())[0] for k in ('GLOB', 'LAYR', 'ARP ', 'DROP', 'DRON', 'DSTD', 'PROG', 'CHRD',
+TAG = {k: struct.unpack('<I', k.encode())[0] for k in ('GLOB', 'LAYR', 'ARP ', 'DROP', 'DRON', 'PROG', 'CHRD',
                                                        'CLIP', 'MIXR', 'PGEN', 'WTCU', 'FMCU', 'DYNA')}
-VER = {'GLOB': 7, 'LAYR': 27, 'ARP ': 18, 'DROP': 5, 'DRON': 8, 'DSTD': 5, 'PROG': 2, 'CHRD': 2,
-       'CLIP': 3, 'MIXR': 3, 'PGEN': 2, 'WTCU': 3, 'FMCU': 2, 'DYNA': 2}
+VER = {'GLOB': 7, 'LAYR': 27, 'ARP ': 18, 'DROP': 5, 'DRON': 8, 'PROG': 2, 'CHRD': 2,
+       'CLIP': 3, 'MIXR': 4, 'PGEN': 2, 'WTCU': 3, 'FMCU': 2, 'DYNA': 2}
 REQUIRED = ('GLOB', 'LAYR')   # another version of these refuses the file
 
 MAX_LAYERS = 4
@@ -51,7 +51,7 @@ DROP_BOUNCE_DEFAULT = 179  # restitution 0.70 in Q8
 SEQ_CHORD_SLOTS = 8
 SEQ_CHORD_MAX_NOTES = 5
 CLIP_SLOT_COUNT = 2
-MIX_MISC_COUNT = 6   # ARP, DRONE_STD, DRONE_STUT, LIVE, CLIP0, CLIP1
+MIX_MISC_COUNT = 5   # ARP, DRONE, LIVE, CLIP0, CLIP1
 SEQ_EGT_COUNT = 5
 FX_PARAM_UNSET = -32768
 
@@ -556,10 +556,6 @@ def default_dron_tail():
     return dict(stutter=True)
 
 
-DSTD_FIELDS = [('enabled', 'b1'), ('chord', 'u8'), ('root', 'u8'), ('follow', 'u8'),
-               ('level', 'f32'), ('patch', 'u16'), ('sub_enabled', 'b1'), ('sub_interval', 'i8')]
-
-
 # voice_unison_defaults(): Off, Oct+Sub (stack 3) at count 3, detune 0.
 DRONE_UNISON_SEED = dict(uni_count=3, uni_detune=0, uni_spread=50, uni_blend=100, uni_stereo=1,
                          uni_bypass=1, uni_shift=100, uni_interval=0, uni_stack=3, uni_phase_random=0,
@@ -567,7 +563,7 @@ DRONE_UNISON_SEED = dict(uni_count=3, uni_detune=0, uni_spread=50, uni_blend=100
 
 
 def w_fields_vp(fields, d, tail=None):
-    """The drone sections: the scalar record (the unison record nested in it, then the
+    """The drone section: the scalar record (the unison record nested in it, then the
     optional tail fields), then the voice_params_t record."""
     def body(b):
         b.put(d, fields)
@@ -596,14 +592,6 @@ def w_dron(d):
 
 def r_dron(r):
     return r_fields_vp(DRON_FIELDS, r, DRON_TAIL_FIELDS, default_dron_tail())
-
-
-def w_dstd(d):
-    return w_fields_vp(DSTD_FIELDS, d)
-
-
-def r_dstd(r):
-    return r_fields_vp(DSTD_FIELDS, r)
 
 
 def w_prog(p):
@@ -888,7 +876,6 @@ def encode_payload(p):
     if 'drop' in p:   # optional: a file without it loads the ball drop disabled
         w.section('DROP', w_drop(p['drop']))
     w.section('DRON', w_dron(p['drone']))
-    w.section('DSTD', w_dstd(p['drone_std']))
     w.section('PROG', w_prog(p['prog']))
     w.section('CHRD', w_chrd(p['chords']))
     w.section('CLIP', w_clip(p['clip']))
@@ -923,7 +910,6 @@ def decode_file(data):
     p = dict(name=name, layers=[], skipped=[])
     readers = {'GLOB': ('glob', r_glob), 'ARP ': ('arp', r_arp), 'DROP': ('drop', r_drop),
                'DRON': ('drone', r_dron),
-               'DSTD': ('drone_std', r_dstd),
                'PROG': ('prog', r_prog), 'CHRD': ('chords', r_chrd), 'CLIP': ('clip', r_clip),
                'MIXR': ('mixr', r_mixr), 'PGEN': ('pgen', r_pgen), 'WTCU': ('wtcu', r_wtcu), 'FMCU': ('fmcu', r_fmcu),
                'DYNA': ('dyna', r_dyna)}

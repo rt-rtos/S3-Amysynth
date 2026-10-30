@@ -2,7 +2,7 @@
 
 The application brain of S3-Amysynth: the multi-layer step sequencer engine,
 every UI screen, the scale/chord quantizer, and the standalone instruments
-(arpeggiator, ball drop, stutter and normal drones, live-play voice, FM,
+(arpeggiator, ball drop, drone, live-play voice, FM,
 additive and custom wavetable voices, resampler, loop bounce). Everything here talks to
 AMY exclusively through its queued event API and hands flat view structs to
 the `display` component for rendering.
@@ -52,7 +52,7 @@ layout) and `seq_core_internal.h` (engine-private shared state).
 **`synth_ui/`** - the UI task (`synth_ui_task.c`: 10 ms slices, 50 ms frame)
 and its state (`synth_ui_state.c`), the per-screen
 handlers (`ui_screen_menu.c`, `ui_screen_arp.c`, `ui_screen_drone.c`,
-`ui_screen_drone_std.c`, `ui_screen_prog.c`, `ui_screen_proggen.c`,
+`ui_screen_prog.c`, `ui_screen_proggen.c`,
 `ui_screen_chords.c`, `ui_screen_layermenu.c`, `ui_screen_layer_sub.c`,
 `ui_screen_stepedit.c`, `ui_screen_drop.c`,
 `ui_screen_dropseg.c`, `ui_screen_fxmenu.c`, `ui_screen_bounce.c`, `ui_screen_projects.c`,
@@ -64,7 +64,7 @@ precedence resolver (`ui_view_resolve.c`), patch cycling
 [CONTROLS.md](../../CONTROLS.md).
 
 **`custompatches/`** — instruments and presets built on AMY's event API:
-`drone_core.c` and `drone_std_core.c` with their shared `drone_common.c` (see
+`drone_core.c` with its `drone_common.c` (see
 [DRONE.md](custompatches/DRONE.md)), `bass_presets.c`
 (multi-osc bass patches with EG1-driven filter sweeps), `fm_presets.c` /
 `fm_voice.c` / `fm_graph.c` (6-op FM presets + the live-editable FM voice, gated by
@@ -97,14 +97,14 @@ precedence resolver (`ui_view_resolve.c`), patch cycling
 - **One shared voice-parameter block.** `voice_params_t` (EG0 + EG1
   envelopes, filter, LFO, LFO2, distortion, amp trim, with authored flags for
   each group) is embedded per melodic row and once per layer (`vp_layer`), by
-  the arp, both drones, each ball drop voice and the live voice; rules in
+  the arp, the drone, each ball drop voice and the live voice; rules in
   [ENGINE-SEMANTICS.md](ENGINE-SEMANTICS.md#voice-blocks-and-deferred-authority).
 
 ## Initialization
 
 `synth_ui_init(u8g2)` is the single entry point (called from `app_main` after
 `amy_start()` and `usb_audio_init()`). It initializes the FX caches, helpers,
-synth levels, mixer, engine, arp, ball drop, both drones, sampler and clip
+synth levels, mixer, engine, arp, ball drop, drone, sampler and clip
 slots, creates the boot drum + melodic layers, starts playback, and spawns the
 UI task. Input arrives via
 `synth_ui_handle_encoder(delta)` and the gesture dispatcher in `main/input_dispatch.c`.

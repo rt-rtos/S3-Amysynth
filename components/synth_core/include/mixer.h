@@ -2,7 +2,7 @@
 
 /* ── Mixer: a fader and a mute per sound source ──────────────────────────
  * Owns one position (0..100) and one soft mute per source: master, each
- * layer, each layer track, the arp, both drones, the live voice and each
+ * layer, each layer track, the arp, the drone, the live voice and each
  * clip slot. A source's gain is (pos / 100)^2; a track's gain is its
  * layer's times its own, 0 while either is muted; a drone's gain covers its
  * main and sub synths. The gain reaches AMY as the mixer factor of
@@ -44,7 +44,7 @@
 
 typedef enum {
     MIX_SRC_MASTER = 0, MIX_SRC_LAYER, MIX_SRC_TRACK, MIX_SRC_ARP,
-    MIX_SRC_DRONE_STD, MIX_SRC_DRONE_STUT, MIX_SRC_LIVE, MIX_SRC_CLIP,
+    MIX_SRC_DRONE, MIX_SRC_LIVE, MIX_SRC_CLIP,
 } mix_src_kind_t;
 
 /* a = layer index (LAYER, TRACK) or clip slot (CLIP); b = track (TRACK). */
@@ -52,7 +52,7 @@ typedef struct { uint8_t kind; uint8_t a; uint8_t b; } mix_src_t;
 
 /* The sources without a layer index, in snapshot order. */
 enum {
-    MIX_MISC_ARP = 0, MIX_MISC_DRONE_STD, MIX_MISC_DRONE_STUT, MIX_MISC_LIVE,
+    MIX_MISC_ARP = 0, MIX_MISC_DRONE, MIX_MISC_LIVE,
     MIX_MISC_CLIP0, MIX_MISC_CLIP1,
     MIX_MISC_COUNT
 };
