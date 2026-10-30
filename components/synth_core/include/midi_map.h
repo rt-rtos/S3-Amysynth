@@ -18,7 +18,9 @@
  * Program change loads patch bank_lsb (CC 32) * 128 + program on LIVE, ARP,
  * DRONE and melodic layers, dropped past SEQ_PATCH_FULL_MAX or when
  * compiled out. CC 0 / 32 are latched only; pitch bend and channel pressure
- * are latched and not applied.
+ * are latched and not applied. CC 64, 120 and 123 on the live channel are
+ * handled in midi_map_cc(), never latched; on other channels they are
+ * latched and dropped.
  * The channel table and the CC table are this module's defaults, const in
  * midi_map.c.
  *
@@ -28,7 +30,9 @@
  *   return: one byte or halfword store plus one atomic OR; no lock, no
  *   allocation, never block. Arguments are masked to 4 bits (channel), 7
  *   bits (number, value) and 14 bits (bend). Guarantee: the latest value per
- *   (channel, number) is what the next service applies.
+ *   (channel, number) is what the next service applies. On channel 1, CC
+ *   64, 120 and 123 are forwarded to the live voice on the caller's task
+ *   (live_play_sustain, live_play_all_notes_off) and not latched.
  * - midi_map_service(): seq_ui task only (the UI/input task rule of
  *   ui_mixer_quick.h). Applies every dirty entry through the setters, at
  *   most one setter call per (channel, parameter) per call (a melodic

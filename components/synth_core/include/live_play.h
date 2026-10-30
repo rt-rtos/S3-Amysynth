@@ -28,6 +28,12 @@ bool live_play_is_ready(void);
 void live_play_note_on(uint8_t channel, uint8_t note, uint8_t velocity);
 void live_play_note_off(uint8_t channel, uint8_t note);
 
+/* CC 64. Down: a note-off is deferred until the pedal is released; a
+ * retriggered note leaves the sustained set. Transport task, like the note
+ * entry points; cross-task safe on the same terms as
+ * live_play_all_notes_off(). */
+void live_play_sustain(bool down);
+
 /* Release every held note (session stop / central disconnect - stuck-note
  * safety). Cross-task safe. */
 void live_play_all_notes_off(void);

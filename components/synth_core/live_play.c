@@ -98,8 +98,11 @@ static voice_params_t *live_vp(void)
 /* Held-note bitmap so all_notes_off releases exactly what is sounding. Written
  * from the transport task, drained from synth_ui / NimBLE host on
  * stop/disconnect; per-bit races are harmless - a spurious note-off to an idle
- * voice is a no-op in AMY. */
+ * voice is a no-op in AMY. s_sustained holds the notes released while the
+ * CC 64 pedal is down, whose note-offs wait for the pedal release. */
 static volatile uint32_t s_held[4];
+static volatile uint32_t s_sustained[4];
+static volatile bool     s_sustain;
 
 static void live_note(uint8_t note, float velocity)
 {
@@ -317,7 +320,7 @@ static void live_apply_authored(void)
  * later. */
 static void live_rebuild(void)
 {
-    for (uint8_t w = 0; w < 4; w++) s_held[w] = 0;
+    for (uint8_t w = 0; w < 4; w++) { s_held[w] = 0; s_sustained[w] = 0; }
     voice_unison_t eff = live_unison_eff();
     sequencer_core_configure_synth_slot(LIVE_SYNTH, s_patch, LIVE_VOICES,
                                         (eff.count > 1u) ? &eff : NULL);
@@ -347,6 +350,7 @@ void live_play_note_on(uint8_t channel, uint8_t note, uint8_t velocity)
     (void)channel;
     if (!s_ready || note > 127) return;
     s_held[note >> 5] |= 1u << (note & 31u);
+    s_sustained[note >> 5] &= ~(1u << (note & 31u));
     live_note(note, (float)velocity * (1.0f / 127.0f));
 }
 
@@ -355,15 +359,37 @@ void live_play_note_off(uint8_t channel, uint8_t note)
     (void)channel;
     if (!s_ready || note > 127) return;
     s_held[note >> 5] &= ~(1u << (note & 31u));
+    if (s_sustain) {
+        s_sustained[note >> 5] |= 1u << (note & 31u);
+        return;
+    }
     live_note(note, 0.0f);
+}
+
+void live_play_sustain(bool down)
+{
+    if (!s_ready) return;
+    s_sustain = down;
+    if (down) return;
+    for (uint8_t w = 0; w < 4; w++) {
+        uint32_t bits = s_sustained[w];
+        s_sustained[w] = 0;
+        while (bits) {
+            uint8_t bit = (uint8_t)__builtin_ctz(bits);
+            bits &= bits - 1u;
+            live_note((uint8_t)(w * 32u + bit), 0.0f);
+        }
+    }
 }
 
 void live_play_all_notes_off(void)
 {
     if (!s_ready) return;
+    s_sustain = false;
     for (uint8_t w = 0; w < 4; w++) {
-        uint32_t bits = s_held[w];
+        uint32_t bits = s_held[w] | s_sustained[w];
         s_held[w] = 0;
+        s_sustained[w] = 0;
         while (bits) {
             uint8_t bit = (uint8_t)__builtin_ctz(bits);
             bits &= bits - 1u;

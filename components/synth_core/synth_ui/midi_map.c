@@ -46,6 +46,12 @@ void midi_map_cc(uint8_t ch, uint8_t num, uint8_t val)
 {
     ch &= 0x0F;
     num &= 0x7F;
+#if CONFIG_SYNTH_WIRELESS
+    if ((ch & 0x0F) == 0) {                       /* live channel: note-path controls */
+        if (num == 64) { live_play_sustain(val >= 64); return; }
+        if (num == 120 || num == 123) { live_play_all_notes_off(); return; }
+    }
+#endif
     s_cc[ch][num] = val & 0x7F;
     __atomic_fetch_or(&s_dirty_cc[ch][num >> 5], 1u << (num & 31u), __ATOMIC_RELEASE);
 }
@@ -308,7 +314,7 @@ static const char *apply_cc(mix_src_t t, uint8_t num, uint8_t val)
             mixer_set_pos(t, (uint8_t)lroundf(param_range_from_norm(&PARAM_RANGE_MIX_POS, norm)));
             return "level";
         /* 0 / 32: bank MSB / LSB, read by the program change. 64, 120, 123
-         * belong to the note path (transport task, live channel), not here. */
+         * on the live channel are handled in midi_map_cc(). */
         default:
             return NULL;
     }
