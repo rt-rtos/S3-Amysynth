@@ -44,8 +44,6 @@ static const uint8_t s_drone[MIXER_QUICK_MAX]   = { Q_RT,  Q_CUT,  Q_PAT };
 static const uint8_t s_live[MIXER_QUICK_MAX]    = { Q_GLD, Q_CUT,  Q_NONE };
 #endif
 
-#define CUT_MIN_HZ  65.0f
-#define CUT_MAX_HZ  16000.0f
 #define SWG_STEP    2
 #define GLD_STEP    5
 #define GLD_MAX     100
@@ -82,7 +80,8 @@ const char *mixer_quick_label(mix_src_t s, uint8_t slot)
 
 static float cut_ratio(float hz, float ratio)
 {
-    return SEQ_CLAMP_F32(hz * ratio, CUT_MIN_HZ, CUT_MAX_HZ);
+    return SEQ_CLAMP_F32(hz * ratio, PARAM_RANGE_CUTOFF_HZ.min,
+                         PARAM_RANGE_CUTOFF_HZ.max);
 }
 
 /* The cutoff a CUT cell shows: a melodic layer's first row, else the

@@ -12,8 +12,8 @@
  *   live voice     GLD (glide ms)                  / CUT (filter cutoff)
  * Master and clips have none. CUT moves the stored cutoff by a semitone per
  * detent (a ratio, so rows at different cutoffs move by the same interval),
- * clamped to 65..16000 Hz; it edits the stored value also while the filter
- * is off. RPT steps through 1, 2, 4, 8 loops, one value per detent.
+ * clamped to PARAM_RANGE_CUTOFF_HZ; it edits the stored value also while the
+ * filter is off. RPT steps through 1, 2, 4, 8 loops, one value per detent.
  *
  * Contract: UI/input task (Core 0) only, like the setters it calls; pushes
  * go through those setters (amy_helpers), never amy_queue_lock. Slot order =
@@ -23,8 +23,18 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "mixer.h"   /* mix_src_t */
+#include "param_range.h"
 
 #define MIXER_QUICK_MAX 3
+
+/* The CUT cell's cutoff span, and the absolute sources' cutoff range. The
+ * filter editor's 20..16000 Hz display axis is a separate thing and stays in
+ * ui_editors.c. */
+static const param_range_t PARAM_RANGE_CUTOFF_HZ = { 65.0f, 16000.0f, PARAM_LOG };
+
+/* Filter resonance; the same numbers as FGRAPH_RES_MIN/FGRAPH_RES_MAX in
+ * filter_graph.h, which synth_core does not include for this. */
+static const param_range_t PARAM_RANGE_Q = { 0.51f, 8.0f, PARAM_LIN };
 
 bool        mixer_quick_has(mix_src_t s, uint8_t slot);
 /* Three-character label ("CUT"), "" when absent. */

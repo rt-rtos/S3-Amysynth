@@ -41,6 +41,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "seq_model.h"     /* MAX_LAYERS, SEQ_TRACKS */
+#include "param_range.h"
 
 typedef enum {
     MIX_SRC_MASTER = 0, MIX_SRC_LAYER, MIX_SRC_TRACK, MIX_SRC_ARP,
@@ -58,6 +59,9 @@ enum {
 };
 
 #define MIXER_POS_MAX 100u
+/* A source's position as an absolute-source range. */
+static const param_range_t PARAM_RANGE_MIX_POS = {
+    0.0f, (float)MIXER_POS_MAX, PARAM_LIN };
 #define MIXER_FADE_BARS_COUNT 6   /* fade lengths: 1, 2, 4, 8, 16, 32 bars */
 #define MIXER_FADE_BARS_DEFAULT 2 /* index: 4 bars */
 #define MIXER_LINK_NONE 0u        /* no link group */

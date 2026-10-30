@@ -1,7 +1,8 @@
+#include <stdbool.h>
 #include "midi_core.h"
 
-/* Standard MIDI 1.0 stream parser with running status. Only note-on/note-off
- * reach the sink; every other message is still consumed, since a
+/* Standard MIDI 1.0 stream parser with running status. The messages listed in
+ * midi_core.h reach the sink; the dropped ones are still consumed, since a
  * dropped-but-unparsed message would desync running status. No allocation,
  * locks or logging: runs on the transport's task inside the note path. */
 
@@ -64,7 +65,18 @@ void midi_core_feed(const uint8_t *data, size_t len)
         /* Data byte. */
         if (s_in_sysex || s_status == 0) continue;
 
-        if (status_data_len(s_status) == 1) continue; /* 1-data messages: drop */
+        uint8_t hi = s_status & 0xF0u;
+        uint8_t ch = s_status & 0x0Fu;
+
+        if (status_data_len(s_status) == 1) {  /* 1-data message complete */
+            if (!s_sink) continue;
+            if (hi == 0xC0u) {
+                if (s_sink->program) s_sink->program(ch, b);
+            } else {
+                if (s_sink->channel_pressure) s_sink->channel_pressure(ch, b);
+            }
+            continue;
+        }
 
         if (!s_have_d1) {
             s_d1      = b;
@@ -73,8 +85,6 @@ void midi_core_feed(const uint8_t *data, size_t len)
         }
         s_have_d1 = false;                     /* message complete */
 
-        uint8_t hi = s_status & 0xF0u;
-        uint8_t ch = s_status & 0x0Fu;
         if (!s_sink) continue;
 
         if (hi == 0x90u) {
@@ -85,7 +95,12 @@ void midi_core_feed(const uint8_t *data, size_t len)
             }
         } else if (hi == 0x80u) {
             if (s_sink->note_off) s_sink->note_off(ch, s_d1);
+        } else if (hi == 0xB0u) {
+            if (s_sink->cc) s_sink->cc(ch, s_d1, b);
+        } else if (hi == 0xE0u) {
+            if (s_sink->pitch_bend)
+                s_sink->pitch_bend(ch, (uint16_t)s_d1 | ((uint16_t)b << 7));
         }
-        /* Poly pressure / CC / pitch bend: parsed and dropped (Phase 1). */
+        /* Poly pressure (0xA0): parsed and dropped. */
     }
 }

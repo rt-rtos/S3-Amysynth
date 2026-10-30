@@ -6,6 +6,7 @@
 
 #include "sdkconfig.h"
 #include "seq_model.h"     /* seq_env_t, lfo_wave_t */
+#include "param_range.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -130,6 +131,17 @@ uint8_t voice_wob_db_to_depth(uint8_t db);
 
 /* Sustain is stored as a percentage of peak. */
 #define VOICE_ENV_SUSTAIN_MAX_PCT 100u
+
+/* The envelope bounds above as absolute-source ranges. Decay has no floor of
+ * its own, so 0 ms stays reachable through PARAM_LOG's zero lift. */
+static const param_range_t PARAM_RANGE_ENV_ATTACK_MS = {
+    (float)VOICE_ENV_ATTACK_MIN_MS, (float)VOICE_ENV_TIME_MAX_MS, PARAM_LOG };
+static const param_range_t PARAM_RANGE_ENV_DECAY_MS = {
+    0.0f, (float)VOICE_ENV_TIME_MAX_MS, PARAM_LOG };
+static const param_range_t PARAM_RANGE_ENV_RELEASE_MS = {
+    (float)VOICE_ENV_RELEASE_MIN_MS, (float)VOICE_ENV_TIME_MAX_MS, PARAM_LOG };
+static const param_range_t PARAM_RANGE_ENV_SUSTAIN_PCT = {
+    0.0f, (float)VOICE_ENV_SUSTAIN_MAX_PCT, PARAM_LIN };
 
 /* KS string feedback when the row has never authored one (seq_filter_t.feedback
  * at its 0 sentinel): the voice configure sends it, and the filter editor opens

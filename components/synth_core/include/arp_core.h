@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "seq_model.h"     /* seq_env_t */
 #include "note_div.h"
+#include "param_range.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -239,6 +240,11 @@ uint16_t arp_get_portamento_ms(void);
 #define ARP_PORTAMENTO_MAX_MS 100u    /* glide ceiling, ms (1 ms/detent).
                                        * Matches the melodic layer Glide range;
                                        * longer saved glides clamp on load. */
+/* Glide as an absolute-source range. Live play (LIVE_PLAY_GLIDE_MAX_MS) and
+ * the melodic layers (SEQ_MELODIC_PORTAMENTO_MAX_MS) share the number; it
+ * lives here because live_play.h is compiled only with CONFIG_SYNTH_WIRELESS. */
+static const param_range_t PARAM_RANGE_GLIDE_MS = {
+    0.0f, (float)ARP_PORTAMENTO_MAX_MS, PARAM_LIN };
 
 /* ── Unison (Layer menu ARP entry, Unison sub-page) ──
  * One voice_unison_t for the arp slot, row semantics (sequencer_core.h
