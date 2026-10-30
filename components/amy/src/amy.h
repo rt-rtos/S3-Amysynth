@@ -1746,13 +1746,13 @@ extern int16_t * pcm_load(uint16_t preset_number, uint32_t length, uint32_t samp
 // LOCAL EDIT (S3-Amysynth): wavetable pitch ladder, upstream PR candidate.
 #ifdef AMY_WAVETABLE
 // Wavetable pitch ladders (docs/synth.md, WAVETABLE). build computes all of a
-// preset's rungs (a 64-frame table is a few million multiply-adds) and returns
-// 0 when nothing was built; called again, it rewrites them in place from the
-// current table. Call build and free from a thread other than the render
-// thread, one at a time per preset, not while that preset is being loaded or
-// unloaded (build reads the table unlocked), and without the queue lock: each
-// takes the render lock to publish or take back the set, so a block reads all
-// of it or none. Unloading the preset frees its rungs the same way.
+// preset's rungs (a 64-frame table takes about 60 ms on a 240 MHz ESP32-S3) and
+// returns 0 when nothing was built; called again, it rewrites them in place
+// from the current table. Call build and free from a thread other than the
+// render thread, one at a time per preset, not while that preset is being
+// loaded or unloaded (build reads the table unlocked), and without the queue
+// lock: each takes the render lock to publish or take back the set, so a block
+// reads all of it or none. Unloading the preset frees its rungs the same way.
 #define AMY_WAVETABLE_LADDER_RUNGS 4
 extern int pcm_wavetable_ladder_build(uint16_t preset_number);
 extern void pcm_wavetable_ladder_free(uint16_t preset_number);

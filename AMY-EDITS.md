@@ -188,11 +188,13 @@ a bus > 0 synth now allocates it. Not posted upstream; upstream
 Band-limited copies of a wavetable preset, picked by pitch the way the saw
 path picks from its LUT set. `pcm_wavetable_ladder_build(preset)` computes
 all four rungs (harmonic limits 63, 31, 15, 7, `static const` in `pcm.c`;
-per frame the Fourier series cut at the limit, mean kept, 2 x limit x 256
-multiply-adds against a float cosine table filled in `pcm_init`, overshoot
-clamped) into one `malloc_caps(ram_caps_sample)` allocation, rung after
-rung. A second call on a built preset rewrites the rungs in place from the
-current table. The rungs live on `memorypcm_preset_t` (`wt_rungs`,
+per frame the Fourier series cut at the limit, mean kept: a real FFT per
+frame, the even and odd samples packed as one complex 128-point transform
+and split, then per rung the inverse with the bins above the limit zeroed,
+twiddles from a float cosine table filled in `pcm_init`, overshoot clamped;
+about 60 ms per 64-frame table on the S3 at 240 MHz) into one
+`malloc_caps(ram_caps_sample)` allocation, rung after rung. A second call on
+a built preset rewrites the rungs in place from the current table. The rungs live on `memorypcm_preset_t` (`wt_rungs`,
 `wt_set[]`) and go with the preset; the ROM wavetables keep theirs in static
 slots in `pcm.c` (`WAVETABLE_LADDER_ROM_MAX`), freed in `pcm_deinit`. The set
 is the base at 127, the four rungs, then a zeroed terminator.
@@ -202,7 +204,7 @@ set to `unison_prepare`, which picks per group; each copy reads
 pointer into a preset's set past its block.
 
 Build publishes the set and `pcm_wavetable_ladder_free()` and the preset's
-unload take it back under `amy_render_lock`; the DFT runs outside the lock.
+unload take it back under `amy_render_lock`; the FFTs run outside the lock.
 A block therefore reads the whole set or none, and the block after a free
 plays the base table. The drop returns before taking the lock when the
 preset has no rungs, which is what keeps the app's sample presets safe: they
@@ -221,11 +223,16 @@ Local only, not in the upstream branch:
 built ladder in place, without allocating or locking (a block that plays it
 meanwhile may read a frame half old, half new); `wt_builder` calls it for
 one rung per idle wake after each table edit, after building the whole
-ladder once at init.
+ladder once at init. It runs the same frame function as build through a
+`rung_mask` (bit r writes rung r; build passes all bits, `rebuild_rung`
+passes `1u << rung`), so one rung costs the forward FFT and one inverse per
+frame; the mask's lines carry their own `LOCAL EDIT` marker inside the
+section, so the upstream shape (no mask) stays visible.
 
 Each hunk carries the marker `wavetable pitch ladder`; the branch for
 upstream is `feat/wavetable-ladder-frame-spread` on 1.2.206 (its first
-commit) with `tests/test_wavetable_ladder`.
+commit) with `tests/test_wavetable_ladder`; a third commit there replaces the
+series builder with the FFT one.
 
 ### `amy.h` + `amy.c` + `oscillators.c` + `parse.c` + `patches.c` + `api.c` + `midi_mappings.c` — unison frame spread (upstream PR candidate)
 

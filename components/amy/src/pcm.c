@@ -203,7 +203,8 @@ static int16_t stretch_win[PCM_STRETCH_GRAIN];
 // LOCAL EDIT (S3-Amysynth): wavetable pitch ladder, upstream PR candidate.
 // Wavetable pitch ladders (contract in amy.h). A rung is a table of the
 // preset's length, each frame the frame's Fourier series cut at the rung's
-// limit with the mean kept; the rungs sit one after another in one
+// limit with the mean kept (a real FFT per frame, an inverse per rung with
+// the bins above the limit zeroed); the rungs sit one after another in one
 // allocation. The lutset holds the base table at 127, then the rungs at their
 // limits, then a zeroed terminator. Build and free change the set under the
 // render lock, so a block reads the whole set or none; a rebuild writes the
@@ -1129,38 +1130,95 @@ void pcm_unload_all_presets() {
 
 // LOCAL EDIT (S3-Amysynth): wavetable pitch ladder, upstream PR candidate.
 #ifdef AMY_WAVETABLE
-// One frame: coefficients of harmonics 0..limit, then the series back at 256
-// points. 2 * limit * 256 multiply-adds; the one table serves cos and sin
-// through the index wrap.
-static void wavetable_ladder_frame(const int16_t *in, int16_t *out, uint8_t limit) {
-    const int N = WAVETABLE_SAMPLES_PER_CYCLE;
-    float a[WAVETABLE_LADDER_MAX_LIMIT + 1], b[WAVETABLE_LADDER_MAX_LIMIT + 1];
-    for (int k = 0; k <= limit; ++k) {
-        float ca = 0, sb = 0;
-        int idx = 0;
-        for (int n = 0; n < N; ++n) {
-            ca += (float)in[n] * wavetable_ladder_cos[idx];
-            sb += (float)in[n] * wavetable_ladder_cos[(idx + 3 * N / 4) & (N - 1)];  // sin = cos a quarter turn back
-            idx = (idx + k) & (N - 1);
+static int16_t wavetable_ladder_round(float y) {
+    int v = (int)lroundf(y);
+    return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+}
+
+// 128-point complex FFT in place: radix 2, decimation in time, the inverse
+// unscaled. W^t = cos - i sin of 2 pi t / 256, from wavetable_ladder_cos.
+static void wavetable_ladder_fft128(float *re, float *im, int inverse) {
+    const int N = WAVETABLE_SAMPLES_PER_CYCLE, M = N / 2;
+    const float *C = wavetable_ladder_cos;
+    for (int i = 1, j = 0; i < M; ++i) {
+        int bit = M >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j |= bit;
+        if (i < j) {
+            float t = re[i]; re[i] = re[j]; re[j] = t;
+            t = im[i]; im[i] = im[j]; im[j] = t;
         }
-        a[k] = ca; b[k] = sb;
     }
-    for (int n = 0; n < N; ++n) {
-        float y = a[0] / (float)N;
-        int idx = 0;
-        for (int k = 1; k <= limit; ++k) {
-            idx = (idx + n) & (N - 1);
-            y += (2.0f / (float)N) * (a[k] * wavetable_ladder_cos[idx] + b[k] * wavetable_ladder_cos[(idx + 3 * N / 4) & (N - 1)]);
+    for (int len = 2, stride = N / 2; len <= M; len <<= 1, stride >>= 1) {
+        int half = len >> 1;
+        for (int j = 0; j < half; ++j) {
+            float wr = C[j * stride];
+            float s = C[(j * stride + 3 * N / 4) & (N - 1)];
+            float wi = inverse ? s : -s;
+            for (int i = j; i < M; i += len) {
+                int l = i + half;
+                float tr = wr * re[l] - wi * im[l];
+                float ti = wr * im[l] + wi * re[l];
+                re[l] = re[i] - tr; im[l] = im[i] - ti;
+                re[i] += tr; im[i] += ti;
+            }
         }
-        int v = (int)lroundf(y);
-        out[n] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
     }
 }
 
-// One rung: every frame of the table cut at the rung's limit.
-static void wavetable_ladder_rung(const int16_t *base, int16_t *rung, uint32_t cycles, uint8_t limit) {
-    for (uint32_t c = 0; c < cycles; ++c)
-        wavetable_ladder_frame(base + c * WAVETABLE_SAMPLES_PER_CYCLE, rung + c * WAVETABLE_SAMPLES_PER_CYCLE, limit);
+// One frame of every rung, out[r] cut at wavetable_ladder_limits[r]: a real
+// FFT of the frame (the even and odd samples packed as one complex 128-point
+// transform, then split), and per rung the inverse with the bins above the
+// limit zeroed. LOCAL EDIT (S3-Amysynth): only the rungs whose bit is set in
+// rung_mask are written, so one rung costs the forward transform and one inverse.
+static void wavetable_ladder_frame(const int16_t *in, int16_t *const out[AMY_WAVETABLE_LADDER_RUNGS], uint8_t rung_mask) {
+    const int N = WAVETABLE_SAMPLES_PER_CYCLE, M = N / 2, Q = 3 * N / 4;
+    const float *C = wavetable_ladder_cos;
+    float re[WAVETABLE_SAMPLES_PER_CYCLE / 2], im[WAVETABLE_SAMPLES_PER_CYCLE / 2];
+    float xr[WAVETABLE_LADDER_MAX_LIMIT + 1], xi[WAVETABLE_LADDER_MAX_LIMIT + 1];
+    for (int m = 0; m < M; ++m) { re[m] = (float)in[2 * m]; im[m] = (float)in[2 * m + 1]; }
+    wavetable_ladder_fft128(re, im, 0);
+    // X[k] = E[k] + W^k O[k], E = (Z[k] + conj Z[M-k]) / 2, O = (Z[k] - conj Z[M-k]) / 2i.
+    for (int k = 0; k <= WAVETABLE_LADDER_MAX_LIMIT; ++k) {
+        int j = (M - k) & (M - 1);
+        float er = 0.5f * (re[k] + re[j]), ei = 0.5f * (im[k] - im[j]);
+        float or_ = 0.5f * (im[k] + im[j]), oi = 0.5f * (re[j] - re[k]);
+        float c = C[k], s = C[(k + Q) & (N - 1)];
+        xr[k] = er + c * or_ + s * oi;
+        xi[k] = ei + c * oi - s * or_;
+    }
+    for (int r = 0; r < AMY_WAVETABLE_LADDER_RUNGS; ++r) {
+        if (!(rung_mask & (1u << r))) continue;  // LOCAL EDIT (S3-Amysynth): rung_mask, for rebuild_rung
+        const int limit = wavetable_ladder_limits[r];
+        // Z[k] = E[k] + i O[k], E = (X[k] + conj X[M-k]) / 2, O = (X[k] - conj X[M-k]) W^-k / 2,
+        // X zero above the limit (and at M).
+        for (int k = 0; k < M; ++k) {
+            float pr = 0, pi = 0, qr = 0, qi = 0;
+            if (k <= limit) { pr = xr[k]; pi = xi[k]; }
+            if (M - k <= limit) { qr = xr[M - k]; qi = xi[M - k]; }
+            float dr = pr - qr, di = pi + qi;
+            float c = C[k], s = C[(k + Q) & (N - 1)];
+            float or_ = 0.5f * (dr * c - di * s), oi = 0.5f * (dr * s + di * c);
+            re[k] = 0.5f * (pr + qr) - oi;
+            im[k] = 0.5f * (pi - qi) + or_;
+        }
+        wavetable_ladder_fft128(re, im, 1);
+        for (int m = 0; m < M; ++m) {
+            out[r][2 * m] = wavetable_ladder_round(re[m] * (1.0f / (float)M));
+            out[r][2 * m + 1] = wavetable_ladder_round(im[m] * (1.0f / (float)M));
+        }
+    }
+}
+
+// Every rung of the table, frame by frame (the rungs in rung_mask).
+static void wavetable_ladder_rungs(const int16_t *base, int16_t *table, uint32_t rung_length, uint32_t cycles,
+                                   uint8_t rung_mask) {  // LOCAL EDIT (S3-Amysynth): rung_mask, for rebuild_rung
+    for (uint32_t c = 0; c < cycles; ++c) {
+        int16_t *out[AMY_WAVETABLE_LADDER_RUNGS];
+        for (int r = 0; r < AMY_WAVETABLE_LADDER_RUNGS; ++r)
+            out[r] = table + r * rung_length + c * WAVETABLE_SAMPLES_PER_CYCLE;
+        wavetable_ladder_frame(base + c * WAVETABLE_SAMPLES_PER_CYCLE, out, rung_mask);  // LOCAL EDIT (S3-Amysynth): rung_mask, for rebuild_rung
+    }
 }
 
 int pcm_wavetable_ladder_build(uint16_t preset_number) {
@@ -1178,8 +1236,8 @@ int pcm_wavetable_ladder_build(uint16_t preset_number) {
                                        amy_global.config.ram_caps_sample);
         if (table == NULL) return 0;
     }
-    for (int r = 0; r < AMY_WAVETABLE_LADDER_RUNGS; ++r)
-        wavetable_ladder_rung(preset->sample_ram, table + r * rung_length, cycles, wavetable_ladder_limits[r]);
+    wavetable_ladder_rungs(preset->sample_ram, table, rung_length, cycles,
+                           (uint8_t)((1u << AMY_WAVETABLE_LADDER_RUNGS) - 1));  // LOCAL EDIT (S3-Amysynth): rung_mask, for rebuild_rung
     if (*rungs == NULL) {
         LUT entry = { preset->sample_ram, WAVETABLE_SAMPLES_PER_CYCLE, WAVETABLE_LOG2_SAMPLES_PER_CYCLE, 127, 1.0f };
         amy_grab_render_lock();
@@ -1211,8 +1269,7 @@ int pcm_wavetable_ladder_rebuild_rung(uint16_t preset_number, uint8_t rung) {
     memorypcm_preset_t *preset = get_preset_for_preset_number(preset_number, &rom_local);
     if (preset == NULL) return 0;
     uint32_t cycles = preset->length / WAVETABLE_SAMPLES_PER_CYCLE;
-    wavetable_ladder_rung(preset->sample_ram, *rungs + rung * cycles * WAVETABLE_SAMPLES_PER_CYCLE, cycles,
-                          wavetable_ladder_limits[rung]);
+    wavetable_ladder_rungs(preset->sample_ram, *rungs, cycles * WAVETABLE_SAMPLES_PER_CYCLE, cycles, (uint8_t)(1u << rung));
     return 1;
 }
 
