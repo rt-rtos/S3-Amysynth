@@ -45,7 +45,7 @@ defaults every owner seeds with, and the project store falls back to, are
 | `blend_pct` | 0-100 | 100 | weight of the copy farthest from its note; 100 = equal weights |
 | `stereo` | 0-1 | 1 | 1 = L/R cluster pair, 0 = one centred cluster osc |
 | `phase_random` | 0-1 | 0 | 1 = random start phases at each note-on (Phase Random), 0 = the engine's fixed rule (Phase Fixed) |
-| `frame_spread_pct` | 0-100 (`VOICE_UNISON_MAX_FRAME_SPREAD`) | 0 | wavetable rows: the fraction of the table a note's copies fan over around the row's frame; 0 = all copies at the row's frame |
+| `frame_spread_pct` | 0-100 (`VOICE_UNISON_MAX_FRAME_SPREAD`) | 0 | wavetable rows: the fraction of the table a note's copies fan over around the row's frame, per Stack note and per cluster osc (one copy on a side sits on the row's frame; Shift does not move the fan); 0 = all copies at the row's frame |
 | `interval_unused` | stored 0 | 0 | retired semitone interval, kept in place in the record |
 
 A fresh voice therefore reads Off with an Oct+Sub stack of three: one detent
