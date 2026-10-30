@@ -47,8 +47,9 @@
 #include "project_fs.h"
 #include "project_store.h"
 #include "project_snapshot.h"
-#if CONFIG_SYNTH_WIRELESS
 #include "midi_core.h"
+#include "midi_map.h"
+#if CONFIG_SYNTH_WIRELESS
 #include "radio_manager.h"
 #include "live_play.h"
 #endif
@@ -499,21 +500,28 @@ void app_main(void)
     synth_ui_init(s_u8g2);
     DIAG_HEAP_CHECK("after synth_ui_init");
 
+    /* Wire the MIDI sink: notes go to the live-play voice, everything else
+     * to the map (midi_map.h). midi_core and wireless know nothing of
+     * synth_core (P4 portability seam). */
+    static const midi_sink_t s_midi_sink = {
 #if CONFIG_SYNTH_WIRELESS
-    /* Wire the MIDI transports to the live-play voice. wireless knows
-     * nothing of synth_core (P4 portability seam); stop/disconnect hooks
-     * release held notes (stuck-note safety). Radio sessions start on demand
-     * from the Wireless menu page. */
-    static const midi_sink_t s_live_sink = {
         .note_on  = live_play_note_on,
         .note_off = live_play_note_off,
+#endif
+        .cc               = midi_map_cc,
+        .pitch_bend       = midi_map_pitch_bend,
+        .program          = midi_map_program,
+        .channel_pressure = midi_map_channel_pressure,
     };
+    midi_core_set_sink(&s_midi_sink);
+#if CONFIG_SYNTH_WIRELESS
+    /* Stop/disconnect hooks release held notes (stuck-note safety). Radio
+     * sessions start on demand from the Wireless menu page. */
     static const radio_hooks_t s_radio_hooks = {
         .session_start   = live_play_ensure_ready,
         .session_stop    = live_play_all_notes_off,
         .peer_disconnect = live_play_all_notes_off,
     };
-    midi_core_set_sink(&s_live_sink);
     radio_manager_init(&s_radio_hooks);
 #endif
     ESP_LOGI(TAG, "[startup] after amy_start");

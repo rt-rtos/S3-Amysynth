@@ -33,6 +33,7 @@
 #include "amy_fx.h"
 #include "bus_dyn.h"
 #include "transport_stop.h"
+#include "midi_map.h"
 #include "project_snapshot.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -314,6 +315,8 @@ void synth_ui_slice(uint8_t phase)
     wavetable_bank_service();
     /* Stop fade and cut ramp step on every wake, not the 50 ms frame. */
     transport_stop_service();
+    /* Latched MIDI CC / program changes, also on every wake. */
+    midi_map_service();
     if (phase == 0) {
         ui_services();
         ui_render();
