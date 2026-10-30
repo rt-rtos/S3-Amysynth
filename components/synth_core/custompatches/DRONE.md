@@ -180,6 +180,16 @@ user's DRONE switch survives the others. The drones are never part of the solo
 set: `ui_solo_change()` (`synth_ui_task.c`) silences both whenever anything is
 soloed (`drone_set_solo_muted()`, `drone_std_set_solo_muted()`).
 
+**Stutter off.** The STUTTER row (`drone_set_stutter()`) switches the gate
+off: no edges are scheduled, the blip stops, and the drone holds the on level
+(LEVEL x the ADSR editor's amp trim). A LEVEL or trim change is pushed at once
+instead of waiting for the next edge, and a rebuild applies on the next frame
+since nothing new is queued. Switching off while the gate runs sends one
+on-level edge stamped right after the last queued edge, so the drone settles
+on the on level even if the queue ends on an off edge. Switching back on
+restarts the scheduler from the current tick. The gate rows keep their values
+while off (the screen shows them in parentheses). Default on.
+
 ### How the amplitude / stutter math works
 
 On screen the two amplitude controls are **LEVEL** (`amp_peak`) and **DUCK**
@@ -354,7 +364,9 @@ section (`ser_drone()` / `parse_drone()`), the normal drone in `DSTD`
 (`ser_drone_std()` / `parse_drone_std()`, both `project/project_snapshot.c`),
 each a record of its `drone_params_t` / `drone_std_params_t` fields with the
 unison spec, then the whole voice-params block with its authored flags. The
-solo, pause and pre-roll silencing is not saved.
+stutter on/off flag is appended after the unison spec in `DRON` (no version
+bump); a file without it loads with stutter on. The solo, pause and pre-roll
+silencing is not saved.
 
 ## Concurrency / safety
 
@@ -378,13 +390,14 @@ Row order:
 
 ```
 DRONE     : ON
+STUTTER   : ON            (gate on/off; off holds LEVEL, the gate rows show in parentheses)
 PATCH     : SAW DOWN      (patch-list name; hold+turn cycles it too)
 ROOT      : A2            (C1..C5, shifts the whole voicing)
 CHORD     : Min7          (shared chord types; "(prog)" under CHORD follow)
 FOLLOW    : OFF           (OFF/ROOT/CHORD, progression follow)
 LEVEL     : 0.5           (gate on level)
 DUCK      : 0.5           (gate off level, 0..40 dB below LEVEL)
-STUTTER   : 1/16          (gate rate: any standard note division, tempo-locked)
+RATE      : 1/16          (gate rate: any standard note division, tempo-locked)
 GATE      : 0.50          (open time per step, 0.05..0.95)
 SWING     : 0             (0..66 %)
 PATTERN   : FULL          (FULL/FOUR/OFFBT/GALOP/DUB, drawn as 8 step cells)

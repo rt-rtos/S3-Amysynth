@@ -1183,6 +1183,7 @@ static void ser_drone(tlv_writer_t *w)
     tlv_put_u8(w, (uint8_t)drone_get_pattern());
     tlv_put_u8(w, (uint8_t)drone_get_follow());
     voice_unison_t u; drone_get_unison(&u); ser_unison(w, &u);
+    tlv_put_u8(w, drone_get_stutter() ? 1 : 0);
     tlv_end_block(w, hb);
     voice_params_t vp; drone_get_voice_params(&vp); ser_vp(w, &vp);
     tlv_end_section(w, h);
@@ -1227,6 +1228,7 @@ static bool parse_drone(tlv_reader_t *r, staged_drone_t *d)
     tlv_get_u8(&b, &v);
     d->follow = (v >= DRONE_FOLLOW_COUNT) ? DRONE_FOLLOW_OFF : (drone_follow_t)v;
     if (!de_unison(&b, &d->unison)) return false;
+    tlv_get_bool(&b, &d->stutter);
     return de_vp(r, &d->vp);
 }
 
@@ -1249,6 +1251,7 @@ static void apply_drone(const staged_drone_t *d)
     drone_set_follow(d->follow);
     drone_set_unison(&d->unison);
     drone_set_voice_params(&d->vp);
+    drone_set_stutter(d->stutter);
     drone_set_enabled(d->enabled);
 }
 

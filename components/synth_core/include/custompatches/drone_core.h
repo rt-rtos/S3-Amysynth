@@ -27,7 +27,8 @@ extern "C" {
  *     peak_lin * 10^(-duck_db/20) gate-length later. They go to the oscs of
  *     the patch's LFO target map voice mask (osc 0 of a wave voice, every
  *     cluster osc under unison, the Juno SILENT head, the DX7/FM ALGO osc),
- *     replacing the head's own level.
+ *     replacing the head's own level. With stutter off no edges are
+ *     scheduled and the drone holds the on level (drone_set_stutter).
  *     Knob mapping: drone_set_amp_peak / drone_set_amp_duck.
  *   - The standard per-voice toolset on the main synth, re-imposed after
  *     every rebuild where authored: a filter (seq_filter_t) with its
@@ -95,12 +96,13 @@ typedef struct {
     drone_follow_t  follow;
     voice_params_t  vp;
     voice_unison_t  unison;
+    bool            stutter;
 } drone_params_t;
 
 /* Fallback values of the project format for the stutter drone: off, root A2
- * alone, SAW_DOWN at 1/16 with the sub an octave down, a full gate pattern,
- * the authored LPF24 sweep, and unison at count 1 (inert) with the row
- * defaults. Pure; any task; fills every field. Never
+ * alone, SAW_DOWN at 1/16 with the sub an octave down, stutter on, a full
+ * gate pattern, the authored LPF24 sweep, and unison at count 1 (inert) with
+ * the row defaults. Pure; any task; fills every field. Never
  * reads Kconfig; drone_core_init() seeds the boot drone from it (no Kconfig
  * overlay). */
 void drone_params_defaults(drone_params_t *out);
@@ -166,6 +168,13 @@ void drone_set_follow(drone_follow_t f);  /* progression follow; invalid values 
 void drone_set_amp_peak(float c);         /* 0.0..1.0 on-beat level (linear)      */
 void drone_set_amp_duck(float m);         /* 0.0..1.0 duck depth (0=flat,1=-40dB) */
 void drone_set_rate(note_div_t rate);     /* stutter grid note division           */
+/* Stutter gate on/off. Off: no gate edges are scheduled, the drone holds
+ * the on level (amp_peak x amp_trim) and a level change is pushed at once;
+ * the gate rows keep their values for when it is switched back on. Records
+ * only: the change lands at the next drone_core_service() frame. It sends
+ * nothing, so it may be called from any task. */
+void drone_set_stutter(bool on);
+bool drone_get_stutter(void);
 void drone_set_patch(uint16_t patch);     /* excluded ids -> TRIANGLE              */
 
 /* The drones' opt-out from the shared patch catalog (patch_cycle.h): true for

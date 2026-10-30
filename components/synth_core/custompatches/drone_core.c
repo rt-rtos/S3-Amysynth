@@ -109,7 +109,9 @@ typedef struct {
     uint32_t       sched_until_tick;
     uint32_t       sched_until_ms;
     bool           gate_running;
-    voice_params_t vp;          /* env/env1 (ADSR editor), filter (filter
+    bool           stutter;     /* gate on; off = sustained at the on level */
+    bool           stutter_changed; /* set by drone_set_stutter, drained by the service */
+    voice_params_t vp;         /* env/env1 (ADSR editor), filter (filter
                                    editor), lfo (LFO editor), dist, each with
                                    its authored flag, plus amp_trim (folded
                                    into amp_peak by s_amp_peak_lin()). */
@@ -591,6 +593,7 @@ void drone_params_defaults(drone_params_t *out)
     out->swing        = 0;        /* straight grid                        */
     out->blip         = 0.0f;     /* filter-zap off by default            */
     out->pattern      = DRONE_PAT_FULL;
+    out->stutter      = true;
     /* Default ADSR: slow drone swell. Stays unauthored until the user commits
      * in the ADSR editor - an unauthored env is never pushed, so EG0 holds at
      * 1.0 and the raw wave plays at full sustain. */
@@ -648,6 +651,7 @@ void drone_core_init(void)
     s_d.swing_pct    = p.swing;
     s_d.blip_depth   = p.blip;
     s_d.pattern      = p.pattern;
+    s_d.stutter      = p.stutter;
     s_d.unison       = p.unison;
     s_d.last_blip_cutoff = -1.0f;
 
@@ -689,10 +693,24 @@ void drone_core_service(void)
         drone_reconcile(amy_sysclock());
     }
 
-    /* The gate runs while the drone sounds. Every way back to sounding
-     * (enable, solo release, transport play) is a rebuild, which re-sends
-     * the on level, so a stop leaves the level where the queued edges put it. */
-    if (drone_sounding()) {
+    if (s_d.stutter_changed) {
+        s_d.stutter_changed = false;
+        if (!s_d.stutter && s_d.gate_running) {
+            /* Edges up to the gate-ahead window are queued and may end on the
+             * off level: one on-level edge right after the last of them. */
+            uint32_t t = s_d.sched_until_ms;
+            if (!AMY_TIME_GEQ(t, amy_sysclock())) t = 0u;   /* already due: now */
+            drone_gate_edge(s_amp_peak_lin(), t);
+            s_d.gate_running = false;
+        }
+        /* Stutter on: the gate block below restarts the scheduler from now. */
+    }
+
+    /* The gate runs while the drone sounds with stutter on. Every way back to
+     * sounding (enable, solo release, transport play) is a rebuild, which
+     * re-sends the on level, so a stop leaves the level where the queued
+     * edges put it. */
+    if (drone_sounding() && s_d.stutter) {
         if (!s_d.gate_running) s_d.sched_until_tick = sequencer_ticks();
         s_d.gate_running = true;
         drone_gate_schedule();
@@ -701,6 +719,7 @@ void drone_core_service(void)
     }
 
     if (!s_d.enabled) return;
+    if (!s_d.stutter) return;      /* the blip is a gate effect */
 
     /* The blip, a pure function of the global musical clock, NOT of how often
      * this service runs: a downward zap at the start of each open step,
@@ -843,7 +862,9 @@ void drone_set_amp_peak(float c)
 {
     c = SEQ_CLAMP_F32(c, 0.0f, 1.0f);
     if (fabsf(s_d.amp_peak - c) < 0.001f) return;
-    s_d.amp_peak = c;   /* the gate's next edges carry it */
+    s_d.amp_peak = c;   /* stutter on: the gate's next edges carry it; off: pushed now */
+    if (!s_d.stutter && drone_sounding() && !s_d_rebuild)
+        drone_gate_edge(s_amp_peak_lin(), 0u);
 }
 
 void drone_set_amp_duck(float m)
@@ -860,6 +881,15 @@ void drone_set_rate(note_div_t rate)
     if (s_d.rate == rate) return;
     s_d.rate = rate;   /* the gate schedules on the new grid from the next frame */
 }
+
+void drone_set_stutter(bool on)
+{
+    if (s_d.stutter == on) return;
+    s_d.stutter = on;
+    s_d.stutter_changed = true;
+}
+
+bool drone_get_stutter(void) { return s_d.stutter; }
 
 bool drone_patch_excluded(uint16_t patch)
 {
@@ -1201,7 +1231,10 @@ void drone_set_amp_trim(float v)
 {
     v = SEQ_CLAMP_F32(v, 0.0f, 1.0f);
     if (fabsf(s_d.vp.amp_trim - v) < 0.001f) return;
-    s_d.vp.amp_trim = v;   /* the gate's next edges carry s_amp_peak_lin() */
+    s_d.vp.amp_trim = v;   /* stutter on: the gate's next edges carry
+                              s_amp_peak_lin(); off: pushed now */
+    if (!s_d.stutter && drone_sounding() && !s_d_rebuild)
+        drone_gate_edge(s_amp_peak_lin(), 0u);
 }
 
 float drone_get_amp_trim(void) { return s_d.vp.amp_trim; }

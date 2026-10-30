@@ -442,7 +442,9 @@ Both are a scrollable parameter list.
 Each drone's PATCH row names its patch and, while editing, cycles the same
 patch list as Button 1 hold + turn. On the stutter drone, LEVEL and DUCK set
 the gate's on and off levels, and the PATTERN row draws its 8 steps (filled =
-open). Its filter, its sweep (the LFO editor's FILTER target) and its
+open). Its STUTTER row switches the gate off: the drone then holds LEVEL, and
+DUCK, RATE, GATE, SWING, PATTERN and BLIP keep their values in parentheses
+until it is on again. Its filter, its sweep (the LFO editor's FILTER target) and its
 distortion live in the shared editors.
 
 The FOLLOW row after CHORD (both drones, wraps) sets how the drone follows

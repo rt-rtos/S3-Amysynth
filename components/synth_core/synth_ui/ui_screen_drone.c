@@ -20,6 +20,7 @@ static bool    s_drone_editing  = false;
 /* Rows, in screen order; all always visible. */
 typedef enum {
     DROW_ENABLE = 0,
+    DROW_STUTTER,     /* stutter gate on/off */
     DROW_PATCH,
     DROW_ROOT,        /* drone-local root note */
     DROW_CHORD,
@@ -52,6 +53,10 @@ static void drone_row_label_value(drone_logical_row_t r,
         case DROW_ENABLE:
             snprintf(label, DRONE_LABEL_LEN, "DRONE");
             snprintf(value, DRONE_VALUE_LEN, "%s", drone_get_enabled() ? "ON" : "OFF");
+            break;
+        case DROW_STUTTER:
+            snprintf(label, DRONE_LABEL_LEN, "STUTTER");
+            snprintf(value, DRONE_VALUE_LEN, "%s", drone_get_stutter() ? "ON" : "OFF");
             break;
         case DROW_PATCH: {
             /* The patch name where the table has one, else the number. */
@@ -91,7 +96,7 @@ static void drone_row_label_value(drone_logical_row_t r,
             snprintf(value, DRONE_VALUE_LEN, "%.1f", (double)drone_get_amp_duck());
             break;
         case DROW_RATE:
-            snprintf(label, DRONE_LABEL_LEN, "STUTTER");
+            snprintf(label, DRONE_LABEL_LEN, "RATE");
             snprintf(value, DRONE_VALUE_LEN, "%s", note_div_label(drone_get_rate()));
             break;
         case DROW_GATE_LEN:
@@ -121,6 +126,16 @@ static void drone_row_label_value(drone_logical_row_t r,
         default:
             label[0] = '\0'; value[0] = '\0';
             break;
+    }
+
+    /* Stutter off: the gate rows keep their values but act on nothing, shown
+     * in parentheses like CHORD's "(prog)". */
+    if (!drone_get_stutter() &&
+        (r == DROW_MOD || r == DROW_RATE || r == DROW_GATE_LEN ||
+         r == DROW_SWING || r == DROW_PATTERN || r == DROW_BLIP)) {
+        char inner[DRONE_VALUE_LEN];
+        snprintf(inner, sizeof(inner), "%s", value);
+        snprintf(value, DRONE_VALUE_LEN, "(%.*s)", DRONE_VALUE_LEN - 3, inner);
     }
 }
 
@@ -152,6 +167,9 @@ static void drone_edit_row(drone_logical_row_t r, int delta)
     switch (r) {
         case DROW_ENABLE:
             if (dir != 0) drone_set_enabled(!drone_get_enabled());
+            break;
+        case DROW_STUTTER:
+            if (dir != 0) drone_set_stutter(!drone_get_stutter());
             break;
         case DROW_PATCH:
             synth_ui_drone_cycle_patch(dir);

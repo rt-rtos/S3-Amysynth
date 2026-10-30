@@ -547,6 +547,13 @@ DRON_FIELDS = [('enabled', 'b1'), ('chord', 'u8'), ('root', 'u8'), ('patch', 'u1
                ('amp_peak', 'f32'), ('amp_duck', 'f32'), ('rate', 'u8'),
                ('sub_enabled', 'b1'), ('sub_interval', 'i8'), ('gate_len', 'f32'),
                ('swing', 'u8'), ('blip', 'f32'), ('pattern', 'u8'), ('follow', 'u8')]
+# Appended after the nested unison record: the stutter gate on/off.
+DRON_TAIL_FIELDS = [('stutter', 'b1')]
+
+
+def default_dron_tail():
+    """drone_params_defaults' tail: stutter on."""
+    return dict(stutter=True)
 
 
 DSTD_FIELDS = [('enabled', 'b1'), ('chord', 'u8'), ('root', 'u8'), ('follow', 'u8'),
@@ -559,32 +566,36 @@ DRONE_UNISON_SEED = dict(uni_count=3, uni_detune=0, uni_spread=50, uni_blend=100
                          uni_frame_spread=0)
 
 
-def w_fields_vp(fields, d):
-    """The drone sections: the scalar record (the unison record nested at its end), then
-    the voice_params_t record."""
+def w_fields_vp(fields, d, tail=None):
+    """The drone sections: the scalar record (the unison record nested in it, then the
+    optional tail fields), then the voice_params_t record."""
     def body(b):
         b.put(d, fields)
         w_unison(b, d)
+        if tail:
+            b.put(d, tail)
     w = W()
     w.block(_record(body))
     w_vp(w, d['vp'])
     return bytes(w.b)
 
 
-def r_fields_vp(fields, r):
+def r_fields_vp(fields, r, tail=None, tail_default=None):
     b = r.block()
     d = b.fill(dict(_zero(fields), **DRONE_UNISON_SEED), fields)
     r_unison(b, d)
+    if tail:
+        d.update(b.fill(dict(tail_default or {}), tail))
     d['vp'] = r_vp(r)
     return d
 
 
 def w_dron(d):
-    return w_fields_vp(DRON_FIELDS, d)
+    return w_fields_vp(DRON_FIELDS, {**default_dron_tail(), **d}, DRON_TAIL_FIELDS)
 
 
 def r_dron(r):
-    return r_fields_vp(DRON_FIELDS, r)
+    return r_fields_vp(DRON_FIELDS, r, DRON_TAIL_FIELDS, default_dron_tail())
 
 
 def w_dstd(d):
