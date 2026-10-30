@@ -61,9 +61,9 @@ const char *wavetable_bank_patch_name(uint16_t patch);
  * its events. Counts are per preset number.
  *
  * acquire: the first user (count 0 -> 1) builds the four rungs in one call
- * on the calling task, about 50 ms of blocking per new preset on the S3 (on
- * a preset that already has them, the builder's, they are rewritten in
- * place). A preset still retiring (below) keeps its rungs and builds
+ * on the calling task, about 350 ms of blocking per new 64-frame preset on
+ * the S3 at 240 MHz, linear in frames (on a preset that already has them,
+ * the builder's, they are rewritten in place). A preset still retiring (below) keeps its rungs and builds
  * nothing. A ladder that fails to build (no RAM, no table) is logged once per
  * acquire; the preset stays playable from its base table.
  *
