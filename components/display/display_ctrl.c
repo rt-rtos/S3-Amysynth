@@ -15,7 +15,7 @@ static void draw_centred(u8g2_t *u, int y, const char *s)
 
 static void draw_no_link(u8g2_t *u, const ctrl_view_t *v)
 {
-    char line[CTRL_ECHO_LEN];
+    char line[32];   /* two 11-digit totals fit; the panel clips the rest */
     draw_centred(u, 10, v->uart_ok ? "NO LINK" : "NO UART");
     snprintf(line, sizeof(line), "A %+ld  B %+ld", (long)v->enc_total[0], (long)v->enc_total[1]);
     draw_centred(u, 24, line);
