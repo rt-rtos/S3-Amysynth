@@ -21,8 +21,8 @@ static const char *TAG = "ext_ctrl";
 #define EXT_CTRL_BAUD        1000000
 #define EXT_CTRL_RX_BUF      1024
 #define EXT_CTRL_TX_BUF      512
-/* To be confirmed against the board's PCM5102 wiring: the firmware claims no
- * pin for the DAC yet, so nothing here guards a collision. */
+/* Unclaimed GPIO; the PCM5102 is not connected and the firmware claims no
+ * pin for it. */
 #define EXT_CTRL_TX_GPIO     13
 #define EXT_CTRL_RX_GPIO     14
 /* 8192 like encoder_task: both call into synth_ui on this stack. */
