@@ -1,13 +1,11 @@
 #include "midi_map.h"
 #include "synth_ui/synth_ui_internal.h"   /* synth_ui_mixer_cursor_row */
-#include "synth_ui/ui_mixer_quick.h"      /* PARAM_RANGE_CUTOFF_HZ, PARAM_RANGE_Q */
 #include "mixer.h"
 #include "sequencer_core.h"
 #include "arp_core.h"
 #include "custompatches/drone_core.h"
-#include "voice_config.h"                 /* PARAM_RANGE_ENV_* */
+#include "ctl_param.h"
 #include "param_range.h"
-#include "seq_clamp.h"
 #include "sdkconfig.h"
 #if CONFIG_SYNTH_WIRELESS
 #include "live_play.h"
@@ -131,117 +129,6 @@ static bool is_melodic_layer(mix_src_t t)
         && sequencer_core_get_layer_type(t.a) == SEQ_LAYER_MELODIC;
 }
 
-/* ── Apply helpers: get, replace one field, set (cut_step() in
- * ui_mixer_quick.c). Each returns false when the target drops the field. ── */
-
-typedef enum { FILT_CUTOFF, FILT_Q } filt_field_t;
-
-static void filt_put(seq_filter_t *f, filt_field_t k, float v)
-{
-    if (k == FILT_CUTOFF) {
-        f->cutoff_hz = SEQ_CLAMP_F32(v, PARAM_RANGE_CUTOFF_HZ.min, PARAM_RANGE_CUTOFF_HZ.max);
-    } else {
-        f->resonance = SEQ_CLAMP_F32(v, PARAM_RANGE_Q.min, PARAM_RANGE_Q.max);
-    }
-}
-
-static bool apply_filter_field(mix_src_t t, filt_field_t k, float v)
-{
-    seq_filter_t f;
-    switch (t.kind) {
-        case MIX_SRC_LAYER: {
-            if (!is_melodic_layer(t)) return false;
-            /* Read every row before writing any, as cut_step(). */
-            uint8_t tracks = sequencer_core_get_layer_tracks(t.a);
-            if (tracks > SEQ_TRACKS) tracks = SEQ_TRACKS;
-            seq_filter_t fs[SEQ_TRACKS];
-            bool have[SEQ_TRACKS];
-            bool any = false;
-            for (uint8_t r = 0; r < tracks; r++) {
-                have[r] = sequencer_core_get_melodic_filter(t.a, r, &fs[r]);
-                if (have[r]) filt_put(&fs[r], k, v);
-            }
-            for (uint8_t r = 0; r < tracks; r++) {
-                if (have[r]) { sequencer_core_set_melodic_filter(t.a, r, &fs[r]); any = true; }
-            }
-            return any;
-        }
-        case MIX_SRC_ARP:
-            arp_get_filter(&f);
-            filt_put(&f, k, v);
-            arp_set_filter(&f);
-            return true;
-        case MIX_SRC_DRONE:
-            drone_get_filter(&f);
-            filt_put(&f, k, v);
-            drone_set_filter(&f);
-            return true;
-#if CONFIG_SYNTH_WIRELESS
-        case MIX_SRC_LIVE:
-            live_play_get_filter(&f);
-            filt_put(&f, k, v);
-            live_play_set_filter(&f);
-            return true;
-#endif
-        default:
-            return false;
-    }
-}
-
-typedef enum { ENV_ATTACK, ENV_DECAY, ENV_RELEASE } env_field_t;
-
-static void env_put(seq_env_t *e, env_field_t k, uint32_t ms)
-{
-    switch (k) {
-        case ENV_ATTACK:  e->attack_ms  = ms; break;
-        case ENV_DECAY:   e->decay_ms   = ms; break;
-        case ENV_RELEASE: e->release_ms = ms; break;
-    }
-}
-
-/* EG0; every setter clamps. */
-static bool apply_env_field(mix_src_t t, env_field_t k, uint32_t ms)
-{
-    seq_env_t e;
-    switch (t.kind) {
-        case MIX_SRC_LAYER: {
-            if (!is_melodic_layer(t)) return false;
-            uint8_t tracks = sequencer_core_get_layer_tracks(t.a);
-            if (tracks > SEQ_TRACKS) tracks = SEQ_TRACKS;
-            seq_env_t es[SEQ_TRACKS];
-            bool have[SEQ_TRACKS];
-            bool any = false;
-            for (uint8_t r = 0; r < tracks; r++) {
-                have[r] = sequencer_core_get_melodic_envelope(t.a, r, &es[r]);
-                if (have[r]) env_put(&es[r], k, ms);
-            }
-            for (uint8_t r = 0; r < tracks; r++) {
-                if (have[r]) { sequencer_core_set_melodic_envelope(t.a, r, &es[r]); any = true; }
-            }
-            return any;
-        }
-        case MIX_SRC_ARP:
-            arp_get_envelope(&e);
-            env_put(&e, k, ms);
-            arp_set_envelope(&e);
-            return true;
-        case MIX_SRC_DRONE:
-            drone_get_envelope(&e);
-            env_put(&e, k, ms);
-            drone_set_envelope(&e);
-            return true;
-#if CONFIG_SYNTH_WIRELESS
-        case MIX_SRC_LIVE:
-            live_play_get_envelope(&e);
-            env_put(&e, k, ms);
-            live_play_set_envelope(&e);
-            return true;
-#endif
-        default:
-            return false;
-    }
-}
-
 static bool apply_glide(mix_src_t t, uint16_t ms)
 {
     switch (t.kind) {
@@ -292,21 +179,11 @@ static const char *apply_cc(mix_src_t t, uint8_t num, uint8_t val)
 {
     float norm = (float)val / 127.0f;
     switch (num) {
-        case 74:
-            return apply_filter_field(t, FILT_CUTOFF,
-                       param_range_from_norm(&PARAM_RANGE_CUTOFF_HZ, norm)) ? "cutoff" : NULL;
-        case 71:
-            return apply_filter_field(t, FILT_Q,
-                       param_range_from_norm(&PARAM_RANGE_Q, norm)) ? "resonance" : NULL;
-        case 73:
-            return apply_env_field(t, ENV_ATTACK, (uint32_t)lroundf(
-                       param_range_from_norm(&PARAM_RANGE_ENV_ATTACK_MS, norm))) ? "attack" : NULL;
-        case 75:
-            return apply_env_field(t, ENV_DECAY, (uint32_t)lroundf(
-                       param_range_from_norm(&PARAM_RANGE_ENV_DECAY_MS, norm))) ? "decay" : NULL;
-        case 72:
-            return apply_env_field(t, ENV_RELEASE, (uint32_t)lroundf(
-                       param_range_from_norm(&PARAM_RANGE_ENV_RELEASE_MS, norm))) ? "release" : NULL;
+        case 74: return ctl_param_set_norm(t, CTL_CUTOFF, norm) ? "cutoff"    : NULL;
+        case 71: return ctl_param_set_norm(t, CTL_Q, norm)      ? "resonance" : NULL;
+        case 73: return ctl_param_set_norm(t, CTL_EG0_A, norm)  ? "attack"    : NULL;
+        case 75: return ctl_param_set_norm(t, CTL_EG0_D, norm)  ? "decay"     : NULL;
+        case 72: return ctl_param_set_norm(t, CTL_EG0_R, norm)  ? "release"   : NULL;
         case 5:
             return apply_glide(t, (uint16_t)lroundf(
                        param_range_from_norm(&PARAM_RANGE_GLIDE_MS, norm))) ? "glide" : NULL;

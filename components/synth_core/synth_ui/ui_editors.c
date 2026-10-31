@@ -24,6 +24,7 @@
 #include "synth_slots.h"      /* DRONE_SYNTH_MAIN */
 #include "seq_clamp.h"
 #include "voice_config.h"  /* shared voice constants incl. envelope bounds */
+#include "ctl_param.h"     /* CTL_FILTER_TYPE_ORDER */
 #include "esp_log.h"
 #include <math.h>
 #include <string.h>
@@ -1693,20 +1694,6 @@ static void filter_sync_live_band(void)
 }
 #endif /* CONFIG_FILTER_SCOPE */
 
-/* UI-only cycle order for the encoder's filter-type row. The SEQ_FILTER_* /
- * AMY FILTER_* values are ABI (persisted in snapshots, sent to the engine)
- * and stay untouched - this table only reorders how the encoder steps
- * through them: most-used first, kindred types adjacent, and no hazardous
- * neighbor pairs (stepping LPF24<->LPF must never pass through HPF/NOTCH,
- * which would dump full-level highs into the speakers mid-turn). NONE is
- * not a member: it is reached via the separate enable toggle. */
-static const uint8_t s_filter_ui_order[] = {
-    SEQ_FILTER_LPF24, SEQ_FILTER_LPF, SEQ_FILTER_PHASER,
-    SEQ_FILTER_NOTCH, SEQ_FILTER_HPF, SEQ_FILTER_BPF,
-};
-#define FILTER_UI_ORDER_COUNT \
-    ((int)(sizeof(s_filter_ui_order) / sizeof(s_filter_ui_order[0])))
-
 /* Populate s_fgraph from s_filter_edit and the current graph target. */
 static void filter_sync_fgraph(void)
 {
@@ -1933,19 +1920,19 @@ bool synth_ui_filter_handle_encoder(long delta)
             break;
         }
         case 4: {   /* type */
-            /* Step through the UI order table, not the raw enum; wrap both
-             * ways. An unknown stored value resolves to slot 0. */
+            /* Step through CTL_FILTER_TYPE_ORDER (ctl_param.h), not the raw
+             * enum; wrap both ways. An unknown stored value resolves to slot 0. */
             int idx = 0;
-            for (int i = 0; i < FILTER_UI_ORDER_COUNT; i++) {
-                if (s_filter_ui_order[i] == s_filter_edit.filter_type) {
+            for (int i = 0; i < CTL_FILTER_TYPE_ORDER_COUNT; i++) {
+                if (CTL_FILTER_TYPE_ORDER[i] == s_filter_edit.filter_type) {
                     idx = i;
                     break;
                 }
             }
-            idx = (idx + (int)delta) % FILTER_UI_ORDER_COUNT;
-            if (idx < 0) idx += FILTER_UI_ORDER_COUNT;
-            s_filter_edit.filter_type = s_filter_ui_order[idx];
-            s_fgraph.filter_type      = s_filter_ui_order[idx];
+            idx = (idx + (int)delta) % CTL_FILTER_TYPE_ORDER_COUNT;
+            if (idx < 0) idx += CTL_FILTER_TYPE_ORDER_COUNT;
+            s_filter_edit.filter_type = CTL_FILTER_TYPE_ORDER[idx];
+            s_fgraph.filter_type      = CTL_FILTER_TYPE_ORDER[idx];
             break;
         }
         case 5: {   /* enable toggle */
