@@ -13,6 +13,26 @@ extern "C" {
  * Section format: {tag u32, version u8, length u32, payload}.
  * All integers written/read via explicit byte shifts (no unaligned pointer casts).
  * Floats via memcpy to/from uint32_t then the u32 path.
+ *
+ * Format policy: append-only records, no migration code.
+ * - Every serialized struct is a length-prefixed block (tlv_begin_block /
+ *   tlv_get_block). A new field goes at the END of the block that owns it,
+ *   in writer and reader alike, with no version bump: an older file reads
+ *   the block short and the field keeps the parser's seed, a newer file's
+ *   unknown trailing fields are skipped by the block length.
+ * - The seed is the owner's <module>_defaults() value: plain constants,
+ *   part of the format, never CONFIG_* and never live state, so a file
+ *   loads the same on every build. Boot state = _defaults() plus the
+ *   Kconfig overlay applied in the module's init; a new field's fallback
+ *   equals its Kconfig default line if one overlays it, and enabled flags
+ *   fall back to off.
+ * - A section version is bumped only for a reshape: reorder, removal, enum
+ *   remap, type or fixed-array-length change. A reshaped optional section
+ *   is skipped on load and reported on the Projects status cell; a reshaped
+ *   GLOB or LAYR refuses the file. No `if (ver >= N)` gates, no field remaps.
+ * - Corrupt or foreign data is rejected, clamped or defaulted, never a crash.
+ * - Every change is mirrored in templates/amp_codec.py; the build's drift
+ *   check enforces versions, not field order.
  */
 
 typedef struct {
