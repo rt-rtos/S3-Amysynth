@@ -23,6 +23,7 @@
 #include "button_gpio.h"
 #include "rotary_encoder.h"
 #include "priv_i2c_u8g2.h"
+#include "display_ctrl.h"
 #include "u8g2.h"
 
 #include "ext_ctrl_proto.h"
@@ -248,10 +249,11 @@ static void send_hello(void)
 
 /* ── Input echo (link-down screen and console) ─────────────────────────── */
 
-#define ECHO_LINES 3
-#define ECHO_LEN   22   /* 21 glyphs of 6 px across 128 px, plus NUL */
+#define ECHO_LINES CTRL_ECHO_LINES
+#define ECHO_LEN   CTRL_ECHO_LEN
 
 static char s_echo[ECHO_LINES][ECHO_LEN];
+_Static_assert(ECHO_LINES == 3, "the view initialiser in draw() lists three rows");
 
 static void echo_push(const ext_input_item_t *it)
 {
@@ -270,69 +272,17 @@ static void echo_push(const ext_input_item_t *it)
 
 /* ── Screen ────────────────────────────────────────────────────────────── */
 
-#define CELL_W     32
-#define CELL_TOP   32
-#define LABEL_Y    41   /* three 10 px lines per cell: label, text, text2 */
-#define TEXT_Y     51
-#define TEXT2_Y    61
-
-static void draw_centred(u8g2_t *u, int y, const char *s)
-{
-    int w = u8g2_GetStrWidth(u, s);
-    u8g2_DrawStr(u, (128 - w) / 2, y, s);
-}
-
-static void draw_no_link(u8g2_t *u, const enc_state_t *enc)
-{
-    char line[ECHO_LEN];
-    draw_centred(u, 10, s_link_ok ? "NO LINK" : "NO UART");
-    snprintf(line, sizeof(line), "A %+ld  B %+ld", (long)enc[0].total, (long)enc[1].total);
-    draw_centred(u, 24, line);
-    for (int i = 0; i < ECHO_LINES; i++)
-        u8g2_DrawStr(u, 0, 38 + 12 * i, s_echo[i]);
-}
-
 static void draw(const ext_ctx_t *ctx, bool link_up, const enc_state_t *enc)
 {
+    const ctrl_view_t view = {
+        .link_up   = link_up,
+        .uart_ok   = s_link_ok,
+        .ctx       = ctx,
+        .enc_total = { enc[0].total, enc[1].total },
+        .echo      = { s_echo[0], s_echo[1], s_echo[2] },
+    };
     u8g2_t *u = i2c_u8g2_get_u8g2(&s_panel);
-    u8g2_ClearBuffer(u);
-    u8g2_SetFont(u, u8g2_font_6x10_tf);
-    u8g2_SetFontMode(u, 1);
-    u8g2_SetDrawColor(u, 1);
-
-    if (!link_up) {
-        draw_no_link(u, enc);
-        u8g2_SendBuffer(u);
-        return;
-    }
-
-    char head[24];
-    snprintf(head, sizeof(head), "%s %s", ctx->view, ctx->target);
-    u8g2_DrawStr(u, 0, 10, head);
-
-    if (ctx->n_slots == 0) {
-        draw_centred(u, 50, "no slots");
-        u8g2_SendBuffer(u);
-        return;
-    }
-
-    for (uint8_t s = 0; s < ctx->n_slots && s < EXT_SLOT_MAX; s++) {
-        const ext_ctx_slot_t *sl = &ctx->slots[s];
-        int x = s * CELL_W;
-        bool sel = (ctx->selected == (int8_t)s);
-        u8g2_SetClipWindow(u, x, CELL_TOP, x + CELL_W, 64);
-        if (sel) {
-            u8g2_DrawBox(u, x, CELL_TOP, CELL_W, 64 - CELL_TOP);
-            u8g2_SetDrawColor(u, 0);
-        }
-        if (sl->flags & EXT_SLOT_HAS) {
-            u8g2_DrawStr(u, x + 2, LABEL_Y, sl->label);
-            u8g2_DrawStr(u, x + 2, TEXT_Y, sl->text);
-            if (sl->flags & EXT_SLOT_HAS2) u8g2_DrawStr(u, x + 2, TEXT2_Y, sl->text2);
-        }
-        u8g2_SetDrawColor(u, 1);
-        u8g2_SetMaxClipWindow(u);
-    }
+    display_ctrl_draw_frame(u, &view);
     u8g2_SendBuffer(u);
 }
 
