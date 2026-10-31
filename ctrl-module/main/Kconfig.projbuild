@@ -1,0 +1,139 @@
+menu "Control module"
+
+    comment "ESP32-H2-DevKitM-1 header GPIO: 0-5, 8-14, 22-27"
+    comment "Not usable: 23 (bridge UART0 RX), 26/27 (USB), 13/14 with the 32 kHz crystal"
+    comment "Strapping 8, 9, 25: idle-high buttons only, never an encoder phase"
+    comment "I2C SDA/SCL for the OLED: menu 'PRIV I2C U8G2 Component'"
+    comment "A pin set to -1 is not wired; its input is skipped"
+
+    menu "UART link to the synth"
+
+        config CTRL_UART_TX_GPIO
+            int "UART1 TX GPIO (to the synth's RX)"
+            range -1 27
+            default 10
+
+        config CTRL_UART_RX_GPIO
+            int "UART1 RX GPIO (from the synth's TX)"
+            range -1 27
+            default 11
+
+        config CTRL_UART_BAUD
+            int "Baud rate"
+            default 1000000
+            help
+                Must equal EXT_CTRL_BAUD in the synth's
+                components/ext_ctrl/ext_ctrl.c. 8N1, no flow control.
+
+    endmenu
+
+    menu "Encoder A"
+
+        config CTRL_ENC_A_GPIO_A
+            int "Phase A GPIO"
+            range -1 27
+            default 0
+
+        config CTRL_ENC_A_GPIO_B
+            int "Phase B GPIO"
+            range -1 27
+            default 1
+
+        config CTRL_ENC_A_SW_GPIO
+            int "Push switch GPIO (button index 4 on the wire)"
+            range -1 27
+            default 12
+
+        config CTRL_ENC_A_INVERT
+            bool "Invert direction"
+            default n
+            help
+                Swap the sign of the detents instead of swapping the two
+                phase wires.
+
+    endmenu
+
+    menu "Encoder B"
+
+        config CTRL_ENC_B_GPIO_A
+            int "Phase A GPIO"
+            range -1 27
+            default 2
+
+        config CTRL_ENC_B_GPIO_B
+            int "Phase B GPIO"
+            range -1 27
+            default 3
+
+        config CTRL_ENC_B_SW_GPIO
+            int "Push switch GPIO (button index 5 on the wire)"
+            range -1 27
+            default 22
+
+        config CTRL_ENC_B_INVERT
+            bool "Invert direction"
+            default n
+
+    endmenu
+
+    config CTRL_ENC_TICKS_PER_DETENT
+        int "PCNT ticks per detent"
+        range 1 4
+        default 2
+        help
+            The counter runs in X4 mode. Most 24-detent mechanical encoders
+            give two ticks per detent; a detent that steps by two means 4,
+            a half step means 1.
+
+    menu "Buttons"
+
+        config CTRL_BTN1_GPIO
+            int "Button 1 GPIO (index 0 on the wire)"
+            range -1 27
+            default 24
+            help
+                24 is U0TXD; it is free because the console runs on
+                USB-Serial-JTAG (sdkconfig.defaults).
+
+        config CTRL_BTN2_GPIO
+            int "Button 2 GPIO (index 1 on the wire)"
+            range -1 27
+            default 25
+            help
+                Strapping pin (JTAG source), ignored while the eFuse is
+                unburnt.
+
+        config CTRL_BTN3_GPIO
+            int "Button 3 GPIO (index 2 on the wire)"
+            range -1 27
+            default 9
+            help
+                Shared with the Boot button: held across a reset enters
+                download mode.
+
+        config CTRL_BTN4_GPIO
+            int "Button 4 GPIO (index 3 on the wire)"
+            range -1 27
+            default 8
+            help
+                The RGB LED's data line; the LED may flicker on presses.
+
+        config CTRL_BTN_ACTIVE_HIGH
+            bool "Buttons and encoder pushes are active high"
+            default n
+            help
+                Default: a press pulls the pin to GND, internal pull-up.
+                Active high: a press pulls the pin to 3V3, internal
+                pull-down. Applies to all six switches.
+
+    endmenu
+
+    config CTRL_LOG_INPUT
+        bool "Log every INPUT batch on the console"
+        default y
+        help
+            One log line per encoder step batch and button edge, on the
+            USB-Serial-JTAG console. For wiring bring-up; turn off once the
+            controls are verified.
+
+endmenu
