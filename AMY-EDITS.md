@@ -580,15 +580,14 @@ except for three functions it left unannotated: `dsps_biquad_f32_ansi`,
 `dsps_biquad_f32_ansi_split_fb` (filters.c) and `render_lut_fm_fb`
 (oscillators.c). All three sit in the per-block render loop, so the local
 annotations stay until upstream adds its own.
-### `src/filters.c` - high-word biquad multiply (upstream PR candidate)
+### `src/filters.c` - high-word biquad multiply (upstream #1254)
 
 `FILT_MULH` runs `dsps_biquad_f32_ansi_split_fb` and
 `dsps_biquad_f32_ansi_split_fb_twice_fixedzeros` on one high-word product per
 multiply when every coefficient is below 0.5, with the shift moved into the
 coefficient once per block. Output is bit-identical. Two loop copies per kernel,
 written once as macros; the 64-bit `EQ_MULH` points at `FILT_MULH`. Same code as
-the upstream candidate except for the local IRAM attribute; drop this edit when
-that lands.
+#1254 except for the local IRAM attribute; drop this edit when that lands.
 
 ### `src/saw_lutset_fxpt.h` — saw LUT set pinned to internal DRAM
 
