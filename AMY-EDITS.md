@@ -1367,7 +1367,7 @@ Track local, project-specific changes made against the upstream AMY component he
     rules silently miss and the code stays in flash (verified: symbols stayed at 0x4200…).
     `IRAM_ATTR` rides the symbol's `.iram1` section and survives LTO (verified at 0x4037…).
   - **Functions annotated `AMY_IRAM_ATTR`:**
-    - `amy.c`: `combine_controls`, `combine_controls_mult`, `hold_and_modify`, `mix_with_pan`,
+    - `amy.c`: `combine_controls`, `amp_combine_controls`, `hold_and_modify`, `mix_with_pan`,
       `render_osc_wave`, `amy_render`, `amy_fill_buffer`.
     - `oscillators.c`: `render_lut`, `render_lut_cub`, `render_lut_fm`, `render_lut_fb`,
       `render_lut_fm_fb`, `render_lpf_lut`.
@@ -1375,6 +1375,8 @@ Track local, project-specific changes made against the upstream AMY component he
       `dsps_biquad_f32_ansi_split_fb_once`, `dsps_biquad_f32_ansi_split_fb_twice`, `scan_max`,
       `parametric_eq_process_top16block`.
     - `delay.c`: `apply_variable_delay`, `apply_fixed_delay`, `stereo_reverb`.
+      The `amy.c` set except `amy_render`, and all of `delay.c`, went missing in the
+      1.2.12 re-vendor and were restored later: +10.9 KB `.iram0.text`, no loop changed.
     - `envelope.c`: `compute_mod_value`, `compute_mod_scale`, `compute_breakpoint_scale`.
     - `log2_exp2.c`: `log2_lut`, `exp2_lut`.
     - Several of these (e.g. `filter_process`, `combine_controls*`, `mix_with_pan`, the biquad

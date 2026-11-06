@@ -2302,14 +2302,16 @@ void play_delta(struct delta *d) {
     AMY_PROFILE_STOP(PLAY_DELTA)
 }
 
-float combine_controls(float *controls, float *coefs) {
+// LOCAL EDIT (S3-Amysynth): render-path kernel, keep in IRAM (upstream leaves unannotated)
+AMY_IRAM_ATTR float combine_controls(float *controls, float *coefs) {
     float result = 0;
     for (int i = 0; i < NUM_COMBO_COEFS; ++i)
         result += coefs[i] * controls[i];
     return result;
 }
 
-float amp_combine_controls(float *controls, float *coefs) {
+// LOCAL EDIT (S3-Amysynth): render-path kernel, keep in IRAM (upstream leaves unannotated)
+AMY_IRAM_ATTR float amp_combine_controls(float *controls, float *coefs) {
     // LOCAL EDIT (S3-Amysynth, upstream PR candidate): a zero CONST coef is the
     // value 0, not an absent term; the osc is off, as api.md promises for a=0.
     if (coefs[COEF_CONST] == 0) return 0;
@@ -2342,7 +2344,8 @@ float amp_combine_controls(float *controls, float *coefs) {
 #ifdef __EMSCRIPTEN__
 #include "emscripten/webaudio.h"
 #endif
-void hold_and_modify(uint16_t osc) {
+// LOCAL EDIT (S3-Amysynth): render-path kernel, keep in IRAM (upstream leaves unannotated)
+AMY_IRAM_ATTR void hold_and_modify(uint16_t osc) {
     // Calculate the dynamic parameters for this frame and store them in the msynth[osc] structure.
     AMY_PROFILE_START(HOLD_AND_MODIFY)
     float ctrl_inputs[NUM_COMBO_COEFS];
@@ -2439,7 +2442,8 @@ static inline float rgain_of_pan(float pan) {
 }
 
 
-void mix_with_pan(SAMPLE *stereo_dest, SAMPLE *mono_src, float pan_start, float pan_end, float level) {
+// LOCAL EDIT (S3-Amysynth): render-path kernel, keep in IRAM (upstream leaves unannotated)
+AMY_IRAM_ATTR void mix_with_pan(SAMPLE *stereo_dest, SAMPLE *mono_src, float pan_start, float pan_end, float level) {
     AMY_PROFILE_START(MIX_WITH_PAN)
     /* copy a block_size of mono samples into an interleaved stereo buffer, applying pan
        and the synth's level (iV). In stereo the level folds into the pan gain endpoints,
@@ -2474,7 +2478,8 @@ void mix_with_pan(SAMPLE *stereo_dest, SAMPLE *mono_src, float pan_start, float 
 // Test if the specified osc is in its release phase (i.e., note-off has been received).
 #define OSC_IN_RELEASE(osc)  (AMY_IS_SET(synth[osc]->note_off_clock))
 
-SAMPLE render_osc_wave(uint16_t osc, uint8_t core, SAMPLE* buf) {
+// LOCAL EDIT (S3-Amysynth): render-path kernel, keep in IRAM (upstream leaves unannotated)
+AMY_IRAM_ATTR SAMPLE render_osc_wave(uint16_t osc, uint8_t core, SAMPLE* buf) {
     AMY_PROFILE_START(RENDER_OSC_WAVE)
     // Returns abs max of what it wrote.
         //if (osc < amy_global.config.max_oscs) // exclude chorus LFOs.
@@ -2751,7 +2756,8 @@ void amy_block_processed(void) {
 #endif
 }
 
-int16_t * amy_fill_buffer() {
+// LOCAL EDIT (S3-Amysynth): render-path kernel, keep in IRAM (upstream leaves unannotated)
+AMY_IRAM_ATTR int16_t * amy_fill_buffer() {
     AMY_PROFILE_START(AMY_FILL_BUFFER)
     // A requested timebase reset lands here, between blocks on the render
     // thread, so it cannot race this thread's own sequencer pacing
