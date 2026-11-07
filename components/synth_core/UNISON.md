@@ -104,7 +104,16 @@ octaves, s = (`shift` - 100) / 100 and m = n / G:
 - Every cluster osc gets `unison_groups` = G (cut to n), the stack's
   intervals in `unison_interval1..3`, and `unison_random` = `phase_random`.
 - Every cluster osc gets `unison_frame_spread` = `frame_spread_pct` / 100;
-  each osc fans its own group's copies over that full width.
+  each osc fans its own group's copies over that full width. A group fans
+  only with two or more copies on the osc: one centred osc needs m >= 2, a
+  stereo pair m >= 4 for both sides (m = 3 fans L's two copies and leaves
+  R's one on the row's frame; m = 2 fans neither). So with Stereo on, Frame
+  needs Count >= 4 x the Stack's note count to fan on both sides: Count 6 on
+  a three-note Stack (Oct+Sub, Power, Oct2) is m = 2, one copy per note on
+  each side, and Frame does nothing. Each side spreads its own copies over
+  the whole fan, so a pair reads fewer distinct frames than one centred osc
+  at the same m (m = 4: the fan's two ends on each side, against four frames
+  across it).
 - One centred osc (`stereo` 0, or `stereo` 1 with m = 1): osc 0 carries all
   G x m copies, `unison_spacing` = 2D / (m - 1), `unison_offset` = D (s - 1)
   (spacing 0 and offset sD at m = 1), `unison_blend` = `blend_pct` / 100, pan centred, `trigger_phase` 0. With
