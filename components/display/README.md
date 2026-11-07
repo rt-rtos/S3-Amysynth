@@ -215,7 +215,7 @@ u8g2_SendBuffer(u8g2);
 
 ## Notes
 
-- Default panel setup is `u8g2_Setup_ssd1306_i2c_128x64_noname_f`; change
+- Default panel setup is `u8g2_Setup_ssd1315_i2c_128x64_noname_f`; change
   `cfg.setup_fn` for a different controller.
 - The OLED is full-buffer and a full `SendBuffer` is blocking I2C (~20 ms), so
   the UI task on core 0 renders on change only (signature-compared) and
