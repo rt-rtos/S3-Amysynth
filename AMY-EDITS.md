@@ -47,7 +47,7 @@ mindmap
     c3{{"`**Render path**`"}}
       Oscillator arithmetic
       Unison cluster, merged upstream
-      Unison frame spread, upstream PR candidate
+      Unison frame spread, merged upstream
     c4{{"`**Karplus-Strong**`"}}
       Excitation shaping
     c5{{"`**Accessors and API**`"}}
@@ -110,6 +110,8 @@ mindmap
 | [#1237](https://github.com/shorepine/amy/pull/1237) (v1.2.202, 2026-10-22) | Sequencer clear and alloc cost follows what is scheduled: `sequencer_clear_tag()` walks the active list, `alloc_tagged_slot()` starts at `free_hint`, and the tick walk re-checks `slot_due()` under the lock before firing (sequencer.c). Our own PR; the vendored copy is the PR's two commits plus the local periodic-horizon term, see the active entry. |
 | [#1238](https://github.com/shorepine/amy/pull/1238) (v1.2.203, 2026-10-22) | Init leaks: the bus EQ arrays are allocated once instead of on every `bus_reset()` (filters.c), and `patches_deinit()` frees the patch tables (patches.c). Our own PR, not vendored; lands with the next sync. |
 | [#1239](https://github.com/shorepine/amy/pull/1239) (v1.2.204, 2026-10-22) | Per-osc unison cluster with groups (amy.h, amy.c, oscillators.c, parse.c, patches.c, api.c, midi_mappings.c). Our own PR, vendored ahead of merge as its three commits; the merge adds a fourth by dpwe that moves `unison_count` and `unison_groups` into the padding after `fit_search` in `amy_event` (amy.h only). The vendored layout stays until the next sync, when the active entry below retires. |
+| [#1251](https://github.com/shorepine/amy/pull/1251) (v1.2.215, 2026-12-04) | Wavetable pitch ladder: band-limited rungs per wavetable preset, built on request (`pcm_wavetable_ladder_build()`, the `zW` wire command) by a fixed-point FFT. Our own PR, vendored ahead of merge in an earlier shape (float FFT builder, no `zW` parse); the active entry below retires at the next sync. |
+| [#1259](https://github.com/shorepine/amy/pull/1259) (v1.2.216, 2026-12-04) | Unison frame spread: `unison_frame_spread`, the tenth `C` value, fans a WAVETABLE cluster's copies over the table. Our own PR, vendored ahead of merge; upstream numbers `UNISON_FRAME_SPREAD` after `FX_LOWCUT_HZ`, which this tree does not have. The active entry below retires at the next sync. |
 
 ### Retired without an upstream equivalent
 
@@ -183,7 +185,7 @@ allocates its osc at play time, so a reset aimed at a never-allocated osc of
 a bus > 0 synth now allocates it. Not posted upstream; upstream
 `patches_event_has_voices()` (v1.2.200) still leaves the reset osc on bus 0.
 
-### `amy.h` + `pcm.c` + `oscillators.c` + `amy.c` — wavetable pitch ladder (upstream PR candidate)
+### `amy.h` + `pcm.c` + `oscillators.c` + `amy.c` — wavetable pitch ladder (upstream PR #1251, merged in v1.2.215)
 
 Band-limited copies of a wavetable preset, picked by pitch the way the saw
 path picks from its LUT set. `pcm_wavetable_ladder_build(preset)` computes
@@ -229,10 +231,9 @@ passes `1u << rung`), so one rung costs the forward FFT and one inverse per
 frame; the mask's lines carry their own `LOCAL EDIT` marker inside the
 section, so the upstream shape (no mask) stays visible.
 
-Each hunk carries the marker `wavetable pitch ladder`; the branch for
-upstream is `feat/wavetable-ladder-frame-spread` on 1.2.206 (its first
-commit) with `tests/test_wavetable_ladder`. Its third commit replaces the
-series builder with a fixed-point FFT (Q26 twiddles from two int16 tables,
+Each hunk carries the marker `wavetable pitch ladder`. Upstream has it as
+#1251 with `tests/test_wavetable_ladder`; its builder is a fixed-point FFT
+in place of the series builder (Q26 twiddles from two int16 tables,
 64-bit products, no float; about 90 ms per 64-frame table on the S3), the
 one shape that serves AMY's FPU-less targets. This tree keeps the float FFT
 (about 60 ms on the S3, which has an FPU; the firmware ships nowhere else),
@@ -240,7 +241,7 @@ a deliberate divergence: the two produce rungs within 1 LSB of each other
 and of the series. Realign to the upstream builder only if the S3 cost
 stops mattering or the divergence starts costing merges.
 
-### `amy.h` + `amy.c` + `oscillators.c` + `parse.c` + `patches.c` + `api.c` + `midi_mappings.c` — unison frame spread (upstream PR candidate)
+### `amy.h` + `amy.c` + `oscillators.c` + `parse.c` + `patches.c` + `api.c` + `midi_mappings.c` — unison frame spread (upstream PR #1259, merged in v1.2.216)
 
 A tenth `C` value, `unison_frame_spread` (0..1, default 0, delta
 `UNISON_FRAME_SPREAD` after `UNISON_RANDOM`): on a WAVETABLE osc the copies
@@ -254,9 +255,8 @@ position instead of once per block, so a copy still costs its two table
 passes and the osc's own position still follows `duty` and its modulation.
 Other waves ignore the field. Parsed, printed (`_EPRINT_VALS_10`), unset,
 clamped, read back and MIDI-mappable like the other nine. Each hunk carries
-the marker `unison frame spread`; the branch for upstream is
-`feat/wavetable-ladder-frame-spread` on 1.2.206 (its second commit) with its
-`tests/test_unison` cases.
+the marker `unison frame spread`. Upstream has it as #1259, rebased over the
+ladder: each fanned copy reads its frames from its rung.
 The local `MOD_SYNTH_START..PHASE_WARP` ids move up by one again.
 
 ### `amy.h` + `amy.c` + `oscillators.c` + `parse.c` + `patches.c` + `api.c` + `midi_mappings.c` — per-osc unison cluster (upstream PR #1239, merged in v1.2.204)
