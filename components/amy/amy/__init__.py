@@ -13,7 +13,7 @@ except ImportError:
 # .github/workflows/release.yml, which rewrites the line below in the same commit
 # it tags -- so amy.version always matches the release tag it shipped in. Edit
 # with the workflow, not by hand.
-version = '1.2.163'
+version = '1.2.222'
 
 # BEGIN GENERATED - scripts/gen_amy_c_api.py
 # One backend resolver per C API function: prefer the CPython c_amy
@@ -259,9 +259,14 @@ _KW_MAP_LIST = [   # Order matters because patch_string must come last.
     ('synth_level', 'iVF'),
     ('to_synth', 'itI'), ('grab_midi_notes', 'imI'),  ('note_source_channel', 'iMI'), ('synth_delay', 'idI'),
     ('preset', 'pI'), ('num_partials', 'pI'), # note aliasing
-    ('start_sample', 'zSL'), ('stop_sample', 'zOI'),
+    ('start_sample', 'zSL'), ('stop_sample', 'zOI'), ('wavetable_ladder', 'zWL'),
     ('bus', 'yI'), ('mode', 'wwI'),
     ('midi_cc', 'icL'), ('midi_note_cmd', 'ioL'), ('cv_trigger', 'igL'),
+    ('note_output', 'iGL'),
+    ('midi_cc_output', 'iCL'),
+    ('unison', 'CL'),
+    ('dx7_scale', 'JL'),
+    ('fx_lowcut', 'GfF'),
     ('patch_string', 'uS'),  # patch_string MUST be last because we can't identify when it ends except by end-of-message.
 ]
 _KW_PRIORITY = {k: i for i, (k, _) in enumerate(_KW_MAP_LIST)}   # Maps each key to its index within _KW_MAP_LIST.

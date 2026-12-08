@@ -117,7 +117,7 @@ static const param_field_t param_fields[] = {
     PFIELD(UNISON_INTERVAL1, 1,               PF_F,   PF_OSC, unison_interval1),
     PFIELD(UNISON_INTERVAL2, 1,               PF_F,   PF_OSC, unison_interval2),
     PFIELD(UNISON_INTERVAL3, 1,               PF_F,   PF_OSC, unison_interval3),
-    PFIELD(UNISON_FRAME_SPREAD, 1,            PF_F,   PF_OSC, unison_frame_spread),  // LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate.
+    PFIELD(UNISON_FRAME_SPREAD, 1,            PF_F,   PF_OSC, unison_frame_spread),
     PFIELD(UNISON_RANDOM,    1,               PF_U8,  PF_OSC, unison_random),
     PFIELD(TEMPO,            1,               PF_F,   PF_BUS, tempo),
     PFIELD(VOLUME,           1,               PF_F,   PF_BUS, volume),
@@ -129,6 +129,7 @@ static const param_field_t param_fields[] = {
     PFIELD(ECHO_MAX_DELAY_MS,1,               PF_F,   PF_BUS, echo_max_delay_ms),
     PFIELD(ECHO_FEEDBACK,    1,               PF_F,   PF_BUS, echo_feedback),
     PFIELD(ECHO_FILTER_COEF, 1,               PF_F,   PF_BUS, echo_filter_coef),
+    PFIELD(FX_LOWCUT_HZ,     1,               PF_F,   PF_BUS, fx_lowcut_hz),
     PFIELD(CHORUS_LEVEL,     1,               PF_F,   PF_BUS, chorus_level),
     PFIELD(CHORUS_MAX_DELAY, 1,               PF_F,   PF_BUS, chorus_max_delay),
     PFIELD(CHORUS_LFO_FREQ,  1,               PF_F,   PF_BUS, chorus_lfo_freq),
@@ -293,10 +294,12 @@ struct midi_mapping default_note_mapping = {
 };
 
 
+#ifdef AMY_DEBUG
 void midi_mapping_print(struct midi_mapping *mapping) {
     fprintf(stderr, "mapping 0x%lx chan %d type %d code 0x%x log %d min %.1f max %.1f offs %.1f msg %s\n",
-            (unsigned long)mapping, mapping->channel, mapping->type, mapping->code, mapping->is_log, mapping->min_val, mapping->max_val, mapping->offset_val, mapping->message_template);
+            (unsigned long)mapping, mapping->channel, mapping->type, mapping->code, mapping->is_log, (double)mapping->min_val, (double)mapping->max_val, (double)mapping->offset_val, mapping->message_template);
 }
+#endif
 
 struct midi_mapping *midi_mapping_init(int channel, int type, int code, int is_log, float min_val, float max_val, float offset_val, const char *message_template, int message_len) {
     if (!mapping_channel_ok(channel))  return NULL;
@@ -324,6 +327,7 @@ struct midi_mapping *midi_mapping_init(int channel, int type, int code, int is_l
     return result;
 }
 
+#ifdef AMY_DEBUG
 void midi_mapping_debug(void) {
     fprintf(stderr, "midi_mapping_debug:\n");
     for (int channel = 0; channel < num_mapping_channels + 1; ++channel) {
@@ -344,6 +348,9 @@ void midi_mapping_debug(void) {
         }
     }
 }
+#else
+void midi_mapping_debug(void) {}  // a stub without AMY_DEBUG (see show_debug)
+#endif
 
 void midi_mapping_free(struct midi_mapping **p_mapping) {
     // Close up the linked list.
@@ -646,7 +653,7 @@ void substitute_midi_special_values(char *dest, const char *src, int channel, in
         ++src;  // skip over the '%'
         dest[0] = '\0';
         if (src[0] == 'v') {
-            sprintf(dest, "%.3f", value);
+            amy_snprint_float(dest, (size_t)n_remain + 1, value, 3, false);
         } else if (src[0] == 'V') {
             sprintf(dest, "%d", (int)value);
         } else if (src[0] == 'i') {

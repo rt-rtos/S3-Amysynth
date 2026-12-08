@@ -1,9 +1,9 @@
 # AMY Local Edits
 
 Edits applied on top of the upstream `shorepine/amy` submodule.
-Upstream commit: `c4433d4` (v1.2.200, vendored 2026-10-14). The vendor base is
+Upstream commit: `9c739c7` (v1.2.222, vendored 2026-12-08). The vendor base is
 upstream `main` as is. Each active entry states its upstream status.
-Previous bases: v1.2.163 `0fb0a00`, v1.2.160 `a89df0c`, v1.2.145 `55e044d`,
+Previous bases: v1.2.200 `c4433d4`, v1.2.163 `0fb0a00`, v1.2.160 `a89df0c`, v1.2.145 `55e044d`,
 v1.2.121 `85a7025`, v1.2.104 `fd09bd2`, v1.2.31 `1e23c70`. The submodule tracks
 upstream `main` (`.gitmodules` `branch = main`; refresh with `git submodule update --remote amy`).
 
@@ -36,9 +36,7 @@ mindmap
       PIE block clears
       IRAM attributes
       Saw LUT in DRAM
-      IDF 6.0 task signatures
       Dual-core bus sum skipped
-      Philips I2S, no ESP output halving, upstream PR candidate
     c2{{"`**Memory and OOM**`"}}
       Delta-pool PSRAM spill
       sequencer_init guard
@@ -46,12 +44,11 @@ mindmap
       Voice-list clamp
     c3{{"`**Render path**`"}}
       Oscillator arithmetic
-      Unison cluster, merged upstream
-      Unison frame spread, merged upstream
     c4{{"`**Karplus-Strong**`"}}
       Excitation shaping
     c5{{"`**Accessors and API**`"}}
       PCM frame and shrink
+      Wavetable rung rebuild
       gamma9001 map and size
       Voice base osc
       Patch oscs per voice
@@ -62,7 +59,6 @@ mindmap
       Periodic-entry horizon
       Periodic-entry start
       Synth-scoped note cut
-      Sequencer edit cost, merged upstream
       reset_osc keeps the bus
       Zero-level FM operator is off
     c7{{"`**Build and diagnostics**`"}}
@@ -107,11 +103,16 @@ mindmap
 | [#1204](https://github.com/shorepine/amy/pull/1204) (v1.2.191, 2026-10-06) | Karplus-Strong string, our own PR (oscillators.c, amy.h, amy.c): `ks_note_on()` zeroes `phase`, which `render_ks` reads as the ring index; `MAX_KS_BUFFER_LEN` derives from `AMY_SAMPLE_RATE`; the ring belongs to the osc (`synth[osc]->ks_ring`, allocated at its first KS note-on from `ram_caps_oscs`, freed with the osc); a first-order tuning allpass completes the loop period, its state in `synth[osc]->ks_tune_state`; pluck position from `duty` (`ks_pluck()`); gain ramp from `last_amp`; KS note-off takes the default release path. The vendored copy was an earlier shape of the same work (a ring pool with an owner table) and is retired with this base, see below. |
 | [#1217](https://github.com/shorepine/amy/pull/1217) (v1.2.193, 2026-10-13) | Shelving bus EQ: low shelf, Q 1 peak and high shelf in series replace the 800 Hz LPF + 2500 Hz BPF + 7000 Hz HPF sum, which had a 15-21 dB notch near 1 kHz at any non-zero setting (`parametric_eq_update()`, three `AMY_NOINLINE` kernels in filters.c; amy.c, amy.h). Our own PR. |
 | [#1223](https://github.com/shorepine/amy/pull/1223) (v1.2.199, 2026-10-14) | PCM retrigger crossfade: the old note fades out over `PCM_RETRIG_FADE_FRAMES` (64) frames under the new one, in `pcm_note_on()` / `render_pcm()` (pcm.c). Before it, a retrigger into a sounding PCM osc waited for the next zero crossing of the old tail (0..512 frames of latency, varying per hit); the crossfade has constant latency. Replaces the local fade-restart and its `AMY_PCM_RETRIG_ZERO_CROSS` gate. |
-| [#1237](https://github.com/shorepine/amy/pull/1237) (v1.2.202, 2026-10-22) | Sequencer clear and alloc cost follows what is scheduled: `sequencer_clear_tag()` walks the active list, `alloc_tagged_slot()` starts at `free_hint`, and the tick walk re-checks `slot_due()` under the lock before firing (sequencer.c). Our own PR; the vendored copy is the PR's two commits plus the local periodic-horizon term, see the active entry. |
-| [#1238](https://github.com/shorepine/amy/pull/1238) (v1.2.203, 2026-10-22) | Init leaks: the bus EQ arrays are allocated once instead of on every `bus_reset()` (filters.c), and `patches_deinit()` frees the patch tables (patches.c). Our own PR, not vendored; lands with the next sync. |
-| [#1239](https://github.com/shorepine/amy/pull/1239) (v1.2.204, 2026-10-22) | Per-osc unison cluster with groups (amy.h, amy.c, oscillators.c, parse.c, patches.c, api.c, midi_mappings.c). Our own PR, vendored ahead of merge as its three commits; the merge adds a fourth by dpwe that moves `unison_count` and `unison_groups` into the padding after `fit_search` in `amy_event` (amy.h only). The vendored layout stays until the next sync, when the active entry below retires. |
-| [#1251](https://github.com/shorepine/amy/pull/1251) (v1.2.215, 2026-12-04) | Wavetable pitch ladder: band-limited rungs per wavetable preset, built on request (`pcm_wavetable_ladder_build()`, the `zW` wire command) by a fixed-point FFT. Our own PR, vendored ahead of merge in an earlier shape (float FFT builder, no `zW` parse); the active entry below retires at the next sync. |
-| [#1259](https://github.com/shorepine/amy/pull/1259) (v1.2.216, 2026-12-04) | Unison frame spread: `unison_frame_spread`, the tenth `C` value, fans a WAVETABLE cluster's copies over the table. Our own PR, vendored ahead of merge; upstream numbers `UNISON_FRAME_SPREAD` after `FX_LOWCUT_HZ`, which this tree does not have. The active entry below retires at the next sync. |
+| [#1237](https://github.com/shorepine/amy/pull/1237) (v1.2.202, 2026-10-22) | Sequencer clear and alloc cost follows what is scheduled: `sequencer_clear_tag()` walks the active list, `alloc_tagged_slot()` starts at `free_hint`, and the tick walk re-checks `slot_due()` under the lock before firing (sequencer.c). Our own PR; retired at the v1.2.222 sync, the periodic horizon and start terms in `slot_due()` stay (active entries). |
+| [#1238](https://github.com/shorepine/amy/pull/1238) (v1.2.203, 2026-10-22) | Init leaks: the bus EQ arrays are allocated once instead of on every `bus_reset()` (filters.c), and `patches_deinit()` frees the patch tables (patches.c). Our own PR; arrived with the v1.2.222 sync. |
+| [#1239](https://github.com/shorepine/amy/pull/1239) (v1.2.204, 2026-10-22) | Per-osc unison cluster with groups (amy.h, amy.c, oscillators.c, parse.c, patches.c, api.c, midi_mappings.c). Our own PR, vendored ahead of merge as its three commits; the merge adds a fourth by dpwe that moves `unison_count` and `unison_groups` into the padding after `fit_search` in `amy_event` (amy.h only). Retired at the v1.2.222 sync. |
+| [#1251](https://github.com/shorepine/amy/pull/1251) (v1.2.215, 2026-12-04) | Wavetable pitch ladder: band-limited rungs per wavetable preset, built on request (`pcm_wavetable_ladder_build()`, the `zW` wire command) by a fixed-point FFT. Our own PR. Retired at the v1.2.222 sync, float FFT builder included (the upstream fixed-point builder replaces it); `pcm_wavetable_ladder_rebuild_rung()` stays (active entry). |
+| [#1259](https://github.com/shorepine/amy/pull/1259) (v1.2.216, 2026-12-04) | Unison frame spread: `unison_frame_spread`, the tenth `C` value, fans a WAVETABLE cluster's copies over the table. Our own PR; retired at the v1.2.222 sync. |
+| [#1244](https://github.com/shorepine/amy/pull/1244) | Philips I2S framing for ESP I2S and no post-clip output halving on ESP (amy.c, i2s.c), for #1169. Our own PR; retired at the v1.2.222 sync. Rollback, should a DAC need it: restore the ESP half of the halving `#if` and `I2S_STD_MSB_SLOT_DEFAULT_CONFIG`, and halve the two `usb_audio_watchdog.c` thresholds. |
+| [#1254](https://github.com/shorepine/amy/pull/1254) | High-word biquad multiply (`FILT_MULH`) in the split-feedback biquads when every coefficient is below 0.5 (filters.c). Our own PR; retired at the v1.2.222 sync, the IRAM attribute on `dsps_biquad_f32_ansi_split_fb` stays. |
+| [#1256](https://github.com/shorepine/amy/pull/1256) | Linear interpolation keeps a full-scale step in range (oscillators.c). Our own PR, not vendored before; arrived with the v1.2.222 sync. |
+| [#1265](https://github.com/shorepine/amy/pull/1265) (`bba9692d`) | ESP32 FreeRTOS task functions take `void *` (i2s.c `esp_fill_audio_buffer_task`, amy_midi.c `run_midi_task`). Upstream's change; retires both IDF 6.0 task-signature edits at the v1.2.222 sync. |
+| [#1246](https://github.com/shorepine/amy/pull/1246) (`731ece04`) | Single precision throughout: `floor` -> `floorf` in `render_wavetable`, integer float formatter, no implicit doubles. Retires the `floorf` line of the render-path arithmetic edit. The `mod_phase_step()` that came with the DX7 work multiplies by a constant, which retires the folded divide in four of the five `compute_mod_*`. |
 
 ### Retired without an upstream equivalent
 
@@ -183,108 +184,22 @@ hit the clip players on every transport stop (a bounce clip left the clip bus
 for bus 0) and a drum row on every PCM preset or mode change. A `BUS` delta
 allocates its osc at play time, so a reset aimed at a never-allocated osc of
 a bus > 0 synth now allocates it. Not posted upstream; upstream
-`patches_event_has_voices()` (v1.2.200) still leaves the reset osc on bus 0.
+`patches_event_has_voices()` (v1.2.222) still leaves the reset osc on bus 0.
 
-### `amy.h` + `pcm.c` + `oscillators.c` + `amy.c` — wavetable pitch ladder (upstream PR #1251, merged in v1.2.215)
+### `pcm.c` + `amy.h` - `pcm_wavetable_ladder_rebuild_rung()` (local)
 
-Band-limited copies of a wavetable preset, picked by pitch the way the saw
-path picks from its LUT set. `pcm_wavetable_ladder_build(preset)` computes
-all four rungs (harmonic limits 63, 31, 15, 7, `static const` in `pcm.c`;
-per frame the Fourier series cut at the limit, mean kept: a real FFT per
-frame, the even and odd samples packed as one complex 128-point transform
-and split, then per rung the inverse with the bins above the limit zeroed,
-twiddles from a float cosine table filled in `pcm_init`, overshoot clamped;
-about 60 ms per 64-frame table on the S3 at 240 MHz) into one
-`malloc_caps(ram_caps_sample)` allocation, rung after rung. A second call on
-a built preset rewrites the rungs in place from the current table. The rungs live on `memorypcm_preset_t` (`wt_rungs`,
-`wt_set[]`) and go with the preset; the ROM wavetables keep theirs in static
-slots in `pcm.c` (`WAVETABLE_LADDER_ROM_MAX`), freed in `pcm_deinit`. The set
-is the base at 127, the four rungs, then a zeroed terminator.
-`render_wavetable` picks per block for the osc's sharpest copy and hands the
-set to `unison_prepare`, which picks per group; each copy reads
-`copies[i].lut->table`. It then clears `synth[osc]->lut`, so no osc keeps a
-pointer into a preset's set past its block.
-
-Build publishes the set and `pcm_wavetable_ladder_free()` and the preset's
-unload take it back under `amy_render_lock`; the FFTs run outside the lock.
-A block therefore reads the whole set or none, and the block after a free
-plays the base table. The drop returns before taking the lock when the
-preset has no rungs, which is what keeps the app's sample presets safe: they
-are loaded and unloaded under `amy_queue_lock`, and `pcm_load` unloads
-first. Build and free run on app tasks that do not hold `amy_queue_lock`,
-never the render task.
-
-`play_delta` clears `synth[osc]->lut` on a `WAVE` delta (its own marker), so
-a wave switched from WAVETABLE mid-note picks its own table instead of
-reading the rung set. `WAVETABLE_SAMPLES_PER_CYCLE` and its log2 are
-`#define`s in `amy.h` (they were `const int` in `oscillators.c`), with a
-`_Static_assert` beside the old definitions in `oscillators.c`.
-
-Local only, not in the upstream branch:
 `pcm_wavetable_ladder_rebuild_rung(preset, rung)` rewrites one rung of a
-built ladder in place, without allocating or locking (a block that plays it
-meanwhile may read a frame half old, half new); `wt_builder` calls it for
+built ladder (#1251) in place, without allocating or locking (a block that
+plays it meanwhile may read a frame half old, half new); it returns 0 and
+does nothing when the preset has no ladder, the rung is out of range or the
+table is not the 16,384-sample wavetable format. `wt_builder` calls it for
 one rung per idle wake after each table edit, after building the whole
-ladder once at init. It runs the same frame function as build through a
+ladder once at init. It runs upstream's frame function through a
 `rung_mask` (bit r writes rung r; build passes all bits, `rebuild_rung`
 passes `1u << rung`), so one rung costs the forward FFT and one inverse per
-frame; the mask's lines carry their own `LOCAL EDIT` marker inside the
-section, so the upstream shape (no mask) stays visible.
-
-Each hunk carries the marker `wavetable pitch ladder`. Upstream has it as
-#1251 with `tests/test_wavetable_ladder`; its builder is a fixed-point FFT
-in place of the series builder (Q26 twiddles from two int16 tables,
-64-bit products, no float; about 90 ms per 64-frame table on the S3), the
-one shape that serves AMY's FPU-less targets. This tree keeps the float FFT
-(about 60 ms on the S3, which has an FPU; the firmware ships nowhere else),
-a deliberate divergence: the two produce rungs within 1 LSB of each other
-and of the series. Realign to the upstream builder only if the S3 cost
-stops mattering or the divergence starts costing merges.
-
-### `amy.h` + `amy.c` + `oscillators.c` + `parse.c` + `patches.c` + `api.c` + `midi_mappings.c` — unison frame spread (upstream PR #1259, merged in v1.2.216)
-
-A tenth `C` value, `unison_frame_spread` (0..1, default 0, delta
-`UNISON_FRAME_SPREAD` after `UNISON_RANDOM`): on a WAVETABLE osc the copies
-of a group fan over that fraction of the table around the osc's own position
-(`duty`), copy j of m at (j / (m - 1) - 0.5) of the fan; a fan that would
-reach past either end shrinks to the room on that side, so the copies stay
-evenly spaced and only the outermost can sit on an end frame. `unison_copy`
-gains `pos`, set in `unison_prepare()`;
-`render_wavetable()` picks each copy's cycle pair and crossfade from its own
-position instead of once per block, so a copy still costs its two table
-passes and the osc's own position still follows `duty` and its modulation.
-Other waves ignore the field. Parsed, printed (`_EPRINT_VALS_10`), unset,
-clamped, read back and MIDI-mappable like the other nine. Each hunk carries
-the marker `unison frame spread`. Upstream has it as #1259, rebased over the
-ladder: each fanned copy reads its frames from its rung.
-The local `MOD_SYNTH_START..PHASE_WARP` ids move up by one again.
-
-### `amy.h` + `amy.c` + `oscillators.c` + `parse.c` + `patches.c` + `api.c` + `midi_mappings.c` — per-osc unison cluster (upstream PR #1239, merged in v1.2.204)
-
-Vendored ahead of merge: upstream PR shorepine/amy#1239, "unison: one osc
-renders a cluster of detuned copies of its LUT wave" (branch
-`feat/unison-cluster`, three commits on v1.2.200: the cluster, a docs commit
-for the stereo pair on interleaved grids, and the groups), merged into the
-vendor base unchanged. Merged upstream 2026-10-22 (v1.2.204) with a fourth
-commit by dpwe, `amy_event` field packing (amy.h only): `unison_count` and
-`unison_groups` move into the padding after `fit_search`. The vendored tree
-keeps the three-commit layout until the next sync retires this entry.
-
-- A LUT-wave osc (sine, saw, pulse, triangle, wavetable) renders `unison_count` copies at its pitch + `unison_offset` + `i * unison_spacing` octaves, tapered by `unison_blend` and power-normalized; wire letter `C<count>,<spacing>,<offset>,<blend>`.
-- Copies 1..n-1 keep their phases in the `WAVE_KIND_LUT` union member (`unison_phase[]`) and spread evenly over one cycle from copy 0 at note-on; copy 0 keeps the cubic kernel, the others render through the generic `render_lut`.
-- Groups (the branch's third commit): `unison_groups` (1..`AMY_UNISON_GROUPS_MAX` = 4) deals the copies into contiguous groups, each spread from `unison_offset` in steps of `unison_spacing`, groups 1..3 transposed by `unison_interval1..3` octaves; blend tapers inside the group; every saw, pulse or triangle group picks the table for its own highest copy per block (`unison_copy.lut`, group 0's stored to the osc), sine and wavetable keep the osc's. A group at a whole-number frequency ratio to the root (octaves, a twelfth, or their inverses) starts each copy at that ratio times its root copy's phase plus `UNISON_THETA` = (1 - 1/sqrt 3)/2 cycles of the shared partial (`unison_note_on`), the offset at which a saw's locked partials sum to their uncorrelated power; `unison_random` = 1 draws the copies' phases at each note-on instead; a copy whose gain rounds to 0 is not rendered (`unison_prepare` packs the emitted copies, `unison_copy.idx` names the phase slot); each copy's offset, offset + j x spacing + interval, is bounded to +/-4 octaves (`unison_clamp_offset`); copy 0 is always rendered; a mid-note change of count, groups or an interval respreads the phases. Wire letter `C` takes nine values. One group is byte-identical to the cluster commit's four-value form.
-- Ids `UNISON_COUNT..UNISON_RANDOM` (234-242) follow the upstream ids at the enum tail; `play_delta` clamps the count to 1..`AMY_UNISON_MAX` (8), groups to 1..4, spacing, offset and the intervals to +/-4 octaves, blend to 0..1, random to 0..1.
-
-The local `MOD_SYNTH_START..PHASE_WARP` block sits after the nine ids, so its
-ids moved from 234-236 to 243-245.
-
-Dropped with the earlier local cluster edit:
-
-- `unison_phase_step` (delta `UNISON_PHASE_STEP`), the per-copy note-on phase step.
-- `synthinfo.unison_phase[]` outside the wave-kind union, zeroed for every osc.
-- The `unison_terms` one-entry cache of copy ratios and weights (`unison_terms_fill()`).
-- The `render_lut_sized` copy path in `render_lpf_lut`, and the size-specialised linear kernels behind it (`render_lut_11` .. `render_lut_6`; see "Retired without an upstream equivalent").
-- Delta ids 210-214 above `NOTE_SOURCE_CHANNEL`, and the readable-print-only event fields.
+frame. The mask lines carry their own `LOCAL EDIT` markers so upstream's
+shape stays visible. Upstream's `zW` rebuilds the whole ladder; the
+single-rung form is an upstream PR candidate.
 
 ### `oscillators.c` — render-path arithmetic (2026-09-18 asmdiff probe)
 
@@ -292,14 +207,11 @@ Codegen-driven edits from the per-function probe, each marked in place:
 
 - Constant divides folded to reciprocal multiplies (`freq * (1.0f / X)`
   with X a compile-time constant): `freq / AMY_SAMPLE_RATE` in
-  `render_fm_sine`, `render_partial`; `freq / mod_sr` in
-  all five `compute_mod_*`. The S3 FPU has no divide, so each was a
-  `__divsf3` libcall per block per osc; the product differs from the
-  quotient by at most 1 ulp. Not posted upstream; upstream (v1.2.200)
-  still divides.
-- `render_wavetable`: `floor(interp)` -> `floorf(interp)`; the double
-  promotion cost `__extendsfdf2` + `floor` + `__fixdfsi` per block per
-  wavetable osc. Not posted upstream.
+  `render_fm_sine`, `render_partial`; `freq / mod_sr` in the one
+  `compute_mod_*` that does not go through upstream's `mod_phase_step()`.
+  The S3 FPU has no divide, so each was a `__divsf3` libcall per block per
+  osc; the product differs from the quotient by at most 1 ulp. Not posted
+  upstream; upstream (v1.2.222) still divides at these three sites.
 - `render_ks` is `AMY_NOINLINE`. Under LTO it was inlined into
   `render_osc_wave`, whose live state spilled the ring loop: a 45-instruction
   hardware loop with stack traffic in the built ELF. Kept out of line it is
@@ -458,37 +370,8 @@ runs `multicore = 0`, so `amy_render()` is only ever called with `core = 0` and
 therefore summing 512 int32 zeros per bus, every block, for nothing. Now
 guarded on `amy_global.config.platform.multicore` — a runtime test, not
 compile-time, so the sum reappears correctly if multicore is ever enabled.
-Local only; upstream (v1.2.200) still sums unconditionally under
+Local only; upstream (v1.2.222) still sums unconditionally under
 `AMY_DUALCORE`.
-
-### `src/amy.c`, `src/i2s.c` — Philips I2S framing, no ESP output halving (upstream PR candidate)
-
-`amy_fill_buffer()` halved every output sample after the soft clip on ESP
-(not on the P4, upstream #1170) and Teensy 4.x, so the USB stream peaked at
-16383 and carried 15 bits. The halving compensated a framing mismatch in
-AMY's own I2S: the default branch of `esp32_setup_i2s()` used MSB-aligned
-slots on both channels, which an I2S-format part (PCM5101 DAC, PCM1808 ADC,
-FMT low) reads one BCK late. Output arrived doubled and the halving undid
-it; input arrived doubled too and wrapped above half scale.
-
-Both halves are vendored: the ESP half of the `#if` is gone, and both
-channels use `I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG` (differs from the MSB
-macro only in `bit_shift`). An S3 loopback (DOUT jumpered to DIN) showed RX
-samples where its own `bit_shift` says, also as the internal full-duplex
-slave, so RX needs Philips as well. This build runs `AMY_AUDIO_IS_NONE` and
-never calls `esp32_setup_i2s()`; the framing half is compiled but takes
-effect only once AMY drives I2S. The stream reaches the clip table's full
-32767, and everything downstream of the output block reads full scale: the
-USB stream, `sample_rec` recordings and the output watchdog
-(`usb_audio_watchdog.c` thresholds doubled with it). Teensy keeps its shift.
-
-Same change as the upstream PR for #1169 (branch
-`fix/esp-i2s-philips-framing`). Should upstream merge it, this entry retires
-on the next sync.
-
-**Rollback:** restore `(defined(ESP_PLATFORM) && !defined(CONFIG_IDF_TARGET_ESP32P4))`
-in the `#if`, halve the two watchdog thresholds, and put
-`I2S_STD_MSB_SLOT_DEFAULT_CONFIG` back in `esp32_setup_i2s()`.
 
 ### `src/amy.h` — 48 kHz sample rate on ESP
 
@@ -580,15 +463,6 @@ except for three functions it left unannotated: `dsps_biquad_f32_ansi`,
 `dsps_biquad_f32_ansi_split_fb` (filters.c) and `render_lut_fm_fb`
 (oscillators.c). All three sit in the per-block render loop, so the local
 annotations stay until upstream adds its own.
-### `src/filters.c` - high-word biquad multiply (upstream #1254)
-
-`FILT_MULH` runs `dsps_biquad_f32_ansi_split_fb` and
-`dsps_biquad_f32_ansi_split_fb_twice_fixedzeros` on one high-word product per
-multiply when every coefficient is below 0.5, with the shift moved into the
-coefficient once per block. Output is bit-identical. Two loop copies per kernel,
-written once as macros; the 64-bit `EQ_MULH` points at `FILT_MULH`. Same code as
-#1254 except for the local IRAM attribute; drop this edit when that lands.
-
 ### `src/saw_lutset_fxpt.h` — saw LUT set pinned to internal DRAM
 
 All 15 `saw_fxpt_lutable_N` tables carry `AMY_DRAM_ATTR`, the placement upstream
@@ -599,20 +473,6 @@ cache, and the 2026-09-18 feature-cost bench put a saw copy at 3.4x a sine copy.
 Costs ~16 KB of internal DRAM (the four sizes melodic notes reach, 2048 to 256
 entries, are ~7 KB of that). Rollback: drop the prefix; the header is otherwise
 identical to upstream. Local only.
-### `src/i2s.c` — IDF 6.0 task signature
-
-`esp_fill_audio_buffer_task()` → `esp_fill_audio_buffer_task(void *pvParameters)`.
-IDF 6.0 FreeRTOS requires `TaskFunction_t` (`void (*)(void*)`); the old
-no-parameter form causes a type mismatch warning/error on `xTaskCreatePinnedToCore`.
-(The former companion edit here, the `AMY_MIDI_IS_UART` poll guard, was adopted
-upstream in the 1.2.104->1.2.121 interval - see the Dropped table.)
-
-### `src/amy_midi.c` — IDF 6.0 task signature
-
-`run_midi_task()` → `run_midi_task(void *pvParameters)`. Same FreeRTOS
-`TaskFunction_t` fix as `i2s.c` above. Local only, like the `i2s.c` one:
-upstream's task functions (v1.2.200) still take no parameter.
-
 ### `src/sequencer.c` — `sequencer_init()` OOM guard
 
 Upstream's `sequencer_init()` (wire-string sequencer, v1.2.121) writes the
@@ -622,7 +482,7 @@ and returns - `sequencer_add_wire()` and `sequencer_check_and_fill()` already
 treat `sequences == NULL` as "not initialized", so the sequencer disables
 wholesale instead of crashing at boot. `sequencer_reset()` carries the same
 early return when `sequences == NULL`. Same OOM-policy family as the #961
-guards. Not posted upstream; upstream `sequencer_init()` (v1.2.200) still
+guards. Not posted upstream; upstream `sequencer_init()` (v1.2.222) still
 writes through the unchecked result.
 
 (The former SEQ_LOCK mutex and active-tag dense index were superseded
@@ -678,42 +538,6 @@ not for the render path. Since #1156 sends to a tag accumulate; the app's
 DEV-menu sequencer dump (`seq_core_dump.c`) calls it to flag tags holding more
 than one event, which names a re-send path that skipped the clear. Local
 diagnostic, not proposed upstream.
-
-### `src/sequencer.c` — clear and alloc cost follows what is scheduled (upstream PR #1237, merged in v1.2.202)
-
-Since #1156 (v1.2.166) an edit is "clear the tag, re-add its events", and
-both halves scanned the tagged pool: `sequencer_clear_tag()` tested every
-slot for the tag, and `alloc_tagged_slot()` searched for the lowest free
-slot from 0. With the pool sized from the app's tag layout (2861 slots) that
-is a pool-length scan under `amy_queue_lock` per clear and an occupied-prefix
-scan per add, whatever is scheduled. Now `sequencer_clear_tag()` walks the
-active list (sorted by tag, a tag's events adjacent) to the tag's run and
-unlinks it in place, and `alloc_tagged_slot()` starts at `free_hint`, the
-lowest slot that may be free (every slot below it is occupied), which
-`slot_freed()` lowers at each release (`slot_release()`, the clear, a fired
-one-shot) and init and reset return to 0. Lowest-free placement and the
-firing order are unchanged. `slot_release()` and the clear share
-`slot_empty()`, and `sequencer_add_wire()` refuses a NULL wire once past the
-cancel forms (it would sit in the walk reading as free, behind the hint).
-
-The tick walk decides whether a slot is due through `slot_due()`, unlocked
-and again under the lock before it acts, so a clear and re-add on another
-thread cannot fire the new event on the old event's schedule; `period` is
-read once (two reads let a clear zero it between the test and the modulo).
-Here `slot_due()` also applies the periodic horizon (entry above), which the
-upstream version does not have; the ram_caps_sequencer fallback in the
-periodic copy stays as before.
-
-The vendored hunks are the upstream PR's two commits plus markers, the
-horizon term in `slot_due()`, and no sort-order sentence in the comment
-above `active_link()` (a marker cannot sit inside that block comment).
-
-Host test (upstream `tests/` style, built against this tree with ASan and
-UBSan): the same edit with the same 20 events scheduled costs 24x more in a
-16384-slot pool than in a 256-slot one before, 0.99x after; upstream's
-`test_sequencer_active`, `test_sequencer_bounds` and
-`test_sequencer_cumulate` pass on both. Merged upstream as #1237
-(v1.2.202); the PR hunks retire at the next sync, the horizon term stays.
 
 ### `pcm.c` + `amy.h` — `pcm_osc_frame()` read accessor (upstream PR candidate)
 
@@ -775,7 +599,7 @@ only that window's `% wall` may read high). Benefits coarse and full modes.
 
 Kconfig also carries `AMY_PROFILE_INTERVAL_MS` (dump interval, default
 5000), read by the app (`components/diagnostics/diag_report.c`), not by AMY.
-Local only; upstream's `AMY_PROFILE_INIT` (v1.2.200) still zeroes `.start`,
+Local only; upstream's `AMY_PROFILE_INIT` (v1.2.222) still zeroes `.start`,
 and that fix is not posted.
 
 ### `Kconfig` + `CMakeLists.txt` — wavetable oscillator build flag
@@ -865,7 +689,7 @@ Each site falls back to `ram_caps_events` before it reports through
 `ram_caps_events` internal: the strings are control-path data parsed once
 per fire, and with them out of the internal pool, an exhausted internal heap
 no longer drops scheduled events and tag cancels. Not posted upstream;
-upstream (v1.2.200) still allocates all three from `ram_caps_events`.
+upstream (v1.2.222) still allocates all three from `ram_caps_events`.
 
 ### `patches.c` + `amy.h` - `amy_voice_base_osc()` read accessor
 
@@ -894,7 +718,7 @@ and a configured instrument never exceeds it, but the filter scope calls this
 from the UI task without the queue lock while the render task can release
 the instrument; a torn `num_voices` read from freed memory would otherwise
 write past the caller's stack array. Not posted upstream; upstream's copy
-(v1.2.200) is unbounded.
+(v1.2.222) is unbounded.
 
 ### `CMakeLists.txt` - component build settings
 
@@ -920,6 +744,48 @@ component files). Besides the Kconfig flags in the entries above it:
 # AMY Local Edits
 
 Track local, project-specific changes made against the upstream AMY component here.
+
+## 2026-12-08 — Upstream sync v1.2.200 -> v1.2.222
+
+- **Vendor sync** of `components/amy` to upstream `9c739c7` (v1.2.222, 69
+  commits since v1.2.200); `amy/` submodule gitlink bumped to match.
+  - **Method:** merge-based `vendor` branch. The vendored tree captured onto
+    `vendor` (everything since its 2026-10-21 capture), `upstream/main`
+    merged in: 59 conflict blocks in 13 source files. 25 differed only by
+    `LOCAL EDIT` markers and went to upstream; most of the rest were a local
+    edit meeting its own merged PR. Re-placed by hand: `phase_warp` beside
+    upstream's `dx7_scale` in the event and delta tables, the
+    `MOD_SYNTH_START..PHASE_WARP` ids after `UNISON_FRAME_SPREAD`, the
+    periodic horizon/start terms in upstream's `slot_due()`, the
+    `ram_caps_sequencer` copy in the periodic fire, the `rung_mask` and
+    `rebuild_rung` on upstream's fixed-point ladder, the IRAM attribute on
+    `dsps_biquad_f32_ansi_split_fb`, the folded divide in `render_fm_sine`.
+    Found outside the conflict blocks: a duplicated unlock-and-play tail in
+    the sequencer tick walk, and the local unconditional `lut = NULL` on a
+    `WAVE` delta beside upstream's change-only form; both removed. Every
+    remaining difference from upstream carries a marker or belongs to a
+    marked edit. Non-`src/` files (docs, Python, tests) are upstream's.
+  - **Upstream behavior new to this build:** bus gain ramps per sample
+    across a block, gain and step in `bus_state` (the app's limiter,
+    compressor and clip bounce read it through `amy_fx_mix_gain()`);
+    `fx_lowcut` per bus, off by default; `freq=0` is 0 Hz, no longer 440
+    (`clip_player` sends 440 for its exact-rate path); mod oscs at or above
+    half a cycle per block hold their phase (the app's mod oscs top out at
+    20 Hz); voices pack from osc 0 when multicore is off; DX7 per-operator
+    scaling and LFO delay (DX7 patches sound different); osc state blocks
+    32-byte aligned; ESP output never emits an exact 0 sample (1 LSB).
+  - **Retired** (see the Dropped table): #1237, #1238, #1239, #1244, #1251
+    (float builder included), #1254, #1256, #1259, the two IDF 6.0 task
+    signatures (#1265), the `floorf` and four folded divides (#1246 and
+    `mod_phase_step()`).
+  - **Kept:** everything in the diagram at the top of this file;
+    `pcm_wavetable_ladder_rebuild_rung()` now runs on the fixed-point
+    builder.
+  - **Verification:** `AMY_SAMPLE_RATE` ESP branch confirmed 48000; firmware
+    build; host A/B against the v1.2.200 tree: a Juno patch with unison and a
+    laddered ROM wavetable at note 96 render with the same RMS, a PCM osc at
+    `freq` 440 matches the old tree's `freq` 0, DX7 patch 138 changes
+    (1222.7 -> 1289.9 RMS).
 
 ## 2026-10-24 — No ESP output halving
 

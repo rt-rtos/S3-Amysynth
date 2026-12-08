@@ -27,6 +27,7 @@ uint16_t *synth_first_osc = NULL;
 uint8_t *synth_free_run = NULL;
 
 void patches_deinit() {
+    free(memory_patch_deltas);  // patches_init()'s one block; the others point into it
     memory_patch_deltas = NULL;
     memory_patch_oscs = NULL;
     memory_patch_auto = NULL;
@@ -241,23 +242,15 @@ void add_deltas_to_queue_with_baseosc(struct delta *d, int base_osc, uint16_t os
 void snprintcodefloat(char *s, size_t max_len, char *code, float val) {
     // Skip trailing zeros (and decimal point) when printing a float.
     float testval = val;
-    char fmt[7]; // = "%s%.0f";
-    fmt[0] = '%';
-    fmt[1] = 's';
-    fmt[2] = '%';
-    fmt[3] = '.';
-    fmt[4] = '0';
-    fmt[5] = 'f';
-    fmt[6] = 0;
-    for (int dp = 0; dp < 3; ++dp) {
-        if (testval == roundf(testval)) {
-            snprintf(s, max_len, fmt, code, val);
-            return;
-        }
+    int dp = 0;
+    while (dp < 3 && testval != roundf(testval)) {
         testval *= 10.0f;
-        ++fmt[4];  // increase the DP digit
+        ++dp;
     }
-    snprintf(s, max_len, fmt, code, val);
+    size_t code_len = strlen(code);
+    if (code_len >= max_len) code_len = max_len ? max_len - 1 : 0;
+    if (max_len) memcpy(s, code, code_len);
+    amy_snprint_float(s + code_len, max_len - code_len, val, dp, false);
 }
 
 void snprintfloat3dp(char *s, size_t max_len, float val) {
@@ -370,30 +363,6 @@ void snprintfloat3dp(char *s, size_t max_len, float val) {
         } \
     }
 
-#define _EPRINT_VALS_9(VAL1, VAL2, VAL3, VAL4, VAL5, VAL6, VAL7, VAL8, VAL9, NAME, WIRECODE)  {      \
-        float vals[] = {VAL1, VAL2, VAL3, VAL4, VAL5, VAL6, VAL7, VAL8, VAL9}; \
-        int n_vals = sizeof(vals) / sizeof(float); \
-        int last_one = -1; \
-        for (int i = 0; i < n_vals; ++i) { \
-            if (AMY_IS_SET(vals[i])) last_one = i; \
-        } \
-        if (last_one >= 0) { \
-            snprintf(s, len - (size_t)(s - s_entry), "%s", wirecode ? WIRECODE : " " NAME ": "); \
-            s += strlen(s); \
-            for (int j = 0; j <= last_one; ++j) {  \
-                if (AMY_IS_SET(vals[j])) { \
-                    snprintfloat3dp(s, len - (size_t)(s - s_entry), vals[j]); \
-                    s += strlen(s); \
-                } \
-                if (j < last_one) { \
-                    snprintf(s, len - (size_t)(s - s_entry), ","); \
-                    s += strlen(s); \
-                } \
-            } \
-        } \
-    }
-
-// LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate.
 #define _EPRINT_VALS_10(VAL1, VAL2, VAL3, VAL4, VAL5, VAL6, VAL7, VAL8, VAL9, VAL10, NAME, WIRECODE)  {      \
         float vals[] = {VAL1, VAL2, VAL3, VAL4, VAL5, VAL6, VAL7, VAL8, VAL9, VAL10}; \
         int n_vals = sizeof(vals) / sizeof(float); \
@@ -454,6 +423,13 @@ int sprint_event(amy_event *e, char *s, size_t len, bool wirecode) {
                    AMY_IS_SET(e->unison_random) ? (float)e->unison_random : AMY_UNSET_FLOAT,
                    e->unison_frame_spread,
                    "unison_{count,spacing,offset,blend,groups,interval1,interval2,interval3,random,frame_spread}", "C");
+    if (AMY_IS_SET(e->dx7_scale)) {
+        int f[DX7_SCALE_NUM_FIELDS];
+        dx7_scale_unpack(e->dx7_scale, f);
+        snprintf(s, len - (size_t)(s - s_entry), "%s%d,%d,%d,%d,%d,%d,%d", wirecode ? "J" : " dx7_scale: ",
+                 f[0], f[1], f[2], f[3], f[4], f[5], f[6]);
+        s += strlen(s);
+    }
     _EPRINT_I(sample_offset, "sample_offset", "po");
     _EPRINT_F(fit_ticks, "fit", "pF");
     _EPRINT_I(fit_search, "fit_search", "pS");
@@ -522,6 +498,7 @@ int sprint_event(amy_event *e, char *s, size_t len, bool wirecode) {
     _EPRINT_VALS_5(e->echo_level, e->echo_delay_ms, e->echo_max_delay_ms, e->echo_feedback, e->echo_filter_coef, "echo_{level,delay,max,fb,filt}", "M");
     _EPRINT_VALS_5(e->chorus_level, e->chorus_max_delay, e->chorus_lfo_freq, e->chorus_depth, AMY_UNSET_FLOAT, "chorus_{level,delay,lfo,depth}", "k");
     _EPRINT_VALS_5(e->reverb_level, e->reverb_liveness, e->reverb_damping, e->reverb_xover_hz, AMY_UNSET_FLOAT, "reverb_{level,live,damp,xover}", "h");
+    _EPRINT_F(fx_lowcut_hz, "fx_lowcut_hz", "Gf");
 
     if (wirecode && (s - s_entry) > 0) { snprintf(s, len - (size_t)(s - s_entry), "Z"); s += strlen(s); }
 
@@ -563,6 +540,7 @@ bool event_addresses_bus(amy_event *e) {
     _RET_TRUE_IF_5_F_SET(echo_level, echo_delay_ms, echo_max_delay_ms, echo_feedback, echo_filter_coef);
     _RET_TRUE_IF_5_F_SET(chorus_level, chorus_max_delay, chorus_lfo_freq, chorus_depth, chorus_depth);
     _RET_TRUE_IF_5_F_SET(reverb_level, reverb_liveness, reverb_damping, reverb_xover_hz, reverb_xover_hz);
+    _RET_TRUE_IF_SET(fx_lowcut_hz);
     // Distortion addresses a bus only when the event names no osc; naming one
     // makes the same fields osc-scope (see event_addresses_oscs).
     // Not _RET_TRUE_IF_5_F_SET: the int fields' unset sentinels cast to
@@ -617,8 +595,9 @@ bool event_addresses_oscs(amy_event *e) {
     _RET_TRUE_IF_SET(unison_interval1);
     _RET_TRUE_IF_SET(unison_interval2);
     _RET_TRUE_IF_SET(unison_interval3);
-    _RET_TRUE_IF_SET(unison_frame_spread);  // LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate.
+    _RET_TRUE_IF_SET(unison_frame_spread);
     _RET_TRUE_IF_SET(unison_random);
+    _RET_TRUE_IF_SET(dx7_scale);
     _RET_TRUE_IF_SET(sample_offset);
     _RET_TRUE_IF_SET(fit_ticks);
     _RET_TRUE_IF_SET(fit_search);
@@ -724,8 +703,9 @@ struct delta *deltas_to_event(struct delta *queue, struct amy_event *event) {
       _CASE_F(unison_interval1, UNISON_INTERVAL1)
       _CASE_F(unison_interval2, UNISON_INTERVAL2)
       _CASE_F(unison_interval3, UNISON_INTERVAL3)
-      _CASE_F(unison_frame_spread, UNISON_FRAME_SPREAD)  // LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate.
+      _CASE_F(unison_frame_spread, UNISON_FRAME_SPREAD)
       _CASE_I(unison_random, UNISON_RANDOM)
+      _CASE_I(dx7_scale, DX7_SCALE)
       _CASE_I(sample_offset, SAMPLE_OFFSET)
       _CASE_F(fit_ticks, FIT)
       _CASE_I(fit_search, FIT_SEARCH)
@@ -753,6 +733,7 @@ struct delta *deltas_to_event(struct delta *queue, struct amy_event *event) {
       _CASE_F(echo_delay_ms, ECHO_DELAY_MS)
       _CASE_F(echo_feedback, ECHO_FEEDBACK)
       _CASE_F(echo_filter_coef, ECHO_FILTER_COEF)
+      _CASE_F(fx_lowcut_hz, FX_LOWCUT_HZ)
       _CASE_F(chorus_max_delay, CHORUS_MAX_DELAY)
       _CASE_F(chorus_level, CHORUS_LEVEL)
       _CASE_F(chorus_lfo_freq, CHORUS_LFO_FREQ)
@@ -935,9 +916,10 @@ void set_event_for_osc(int base_osc, int rel_osc, struct amy_event *event) {
         event->unison_interval1 = synth[osc]->unison_interval1;
         event->unison_interval2 = synth[osc]->unison_interval2;
         event->unison_interval3 = synth[osc]->unison_interval3;
-        event->unison_frame_spread = synth[osc]->unison_frame_spread;  // LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate.
+        event->unison_frame_spread = synth[osc]->unison_frame_spread;
         event->unison_random = synth[osc]->unison_random;
     }
+    if (synth[osc]->dx7_scale != 0) event->dx7_scale = synth[osc]->dx7_scale;
     EVENT_FROM_OSC(sample_offset);
     if (is_pcm_kind) {
         EVENT_FROM_OSC(fit_ticks);
@@ -1020,6 +1002,9 @@ void set_event_for_bus_fx(amy_event *event, uint16_t bus, global_state_t *state)
         event->echo_max_delay_ms = state->bus[bus]->echo.max_delay_samples * 1000.f / AMY_SAMPLE_RATE;
     event->echo_feedback = S2F(state->bus[bus]->echo.feedback);
     event->echo_filter_coef = S2F(state->bus[bus]->echo.filter_coef);
+    // Off is the default, and saying so would put a command on every bus line.
+    if (state->bus[bus]->fx_lowcut.hz > 0)
+        event->fx_lowcut_hz = state->bus[bus]->fx_lowcut.hz;
     // Distortion, which shares its event fields with the per-osc stage: this
     // event names no osc, and that is what makes the commands read back as
     // bus-scope.  A bus with no stage enabled has nothing to restore, and
@@ -1763,6 +1748,18 @@ void patches_load_patch(amy_event *e) {
             // Built-in patch. The table has reserved (NULL) gaps -- e.g. 259-383
             // before the drum kit bank at 384 -- and ends well before the user
             // range, so check both before dereferencing.
+#ifdef AMY_ONLY_PATCH
+            // A build with one built-in patch, for targets short of flash: the
+            // table is only ever read at this constant index, so the optimizer
+            // (-O1 and up) drops the other patches' text (~125 KB).
+            if (patch_number != AMY_ONLY_PATCH) {
+                fprintf(stderr, "patch_number %" PRIu16 " is not built in (AMY_ONLY_PATCH=%d), ignored\n",
+                        patch_number, AMY_ONLY_PATCH);
+                goto done;
+            }
+            message = (char*)patch_commands[AMY_ONLY_PATCH];
+            oscs_per_voice = patch_oscs[AMY_ONLY_PATCH];
+#else
             if (patch_number >= _PATCHES_NUM_BUILTIN || patch_commands[patch_number] == NULL) {
                 fprintf(stderr, "patch_number %" PRIu16 " is not a defined built-in patch (synth %" PRId32 "), ignored\n",
                         patch_number, (int32_t)e->synth);
@@ -1770,6 +1767,7 @@ void patches_load_patch(amy_event *e) {
             }
             message = (char*)patch_commands[patch_number];
             oscs_per_voice = patch_oscs[patch_number];
+#endif
         } else {
             // User-defined patch.  patch_number can be out of range here (an
             // unset instrument patch reads back as UNSET/0xffff, and a wire
@@ -1815,6 +1813,10 @@ void patches_load_patch(amy_event *e) {
         #else
         if(voices[v]%2==1) osc_start = 0;
         #endif
+        // The halves only matter when two tasks render them (esp_render_on_cores).
+        // With one render task, pack voices from osc 0, leaving the top oscs free for
+        // oscs a sketch addresses directly.
+        if (!amy_global.config.platform.multicore) osc_start = 0;
 
         for(uint16_t i = 0; !found && i < AMY_OSCS; i++) {
             uint16_t base_osc = (osc_start + i) % AMY_OSCS;

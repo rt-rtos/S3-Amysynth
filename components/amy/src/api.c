@@ -147,8 +147,9 @@ void amy_clear_event(amy_event *e) {
     AMY_UNSET(e->unison_interval1);
     AMY_UNSET(e->unison_interval2);
     AMY_UNSET(e->unison_interval3);
-    AMY_UNSET(e->unison_frame_spread);  // LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate.
+    AMY_UNSET(e->unison_frame_spread);
     AMY_UNSET(e->unison_random);
+    AMY_UNSET(e->dx7_scale);
     AMY_UNSET(e->phase_warp);  // LOCAL EDIT (S3-Amysynth): see amy_event.
     AMY_UNSET(e->sample_offset);
     AMY_UNSET(e->fit_ticks);
@@ -218,6 +219,7 @@ void amy_clear_event(amy_event *e) {
     AMY_UNSET(e->echo_max_delay_ms);
     AMY_UNSET(e->echo_feedback);
     AMY_UNSET(e->echo_filter_coef);
+    AMY_UNSET(e->fx_lowcut_hz);
     AMY_UNSET(e->chorus_level);
     AMY_UNSET(e->chorus_max_delay);
     AMY_UNSET(e->chorus_lfo_freq);

@@ -101,8 +101,7 @@ amy_err_t esp32_setup_i2s(void) {
     }
 // PCM5101 DAC works at either 32 bit or (default) 16 bit
 // PCM1808 ADC needs I2S_32BIT to work
-// LOCAL EDIT (S3-Amysynth): Philips framing (MSB one BCK after WS), the I2S format of both
-// parts with FMT low; was MSB slots, read one bit late by them (#1169).
+// Both use Philips framing (MSB one BCK after WS), their I2S format with FMT low
 #define I2S_32BIT
 #ifdef I2S_32BIT
     i2s_std_config_t std_cfg = {
@@ -355,9 +354,7 @@ static int64_t _rl_last_print = 0;
 static int32_t _rl_render_us = 0;
 #endif // ARDUINO_SPEEDTEST
 
-// LOCAL EDIT (S3-Amysynth, 2026-06): IDF 6.0 requires void* param for xTaskCreate.
 void esp_fill_audio_buffer_task(void *pvParameters) {
-    (void)pvParameters;
     while(1) {
         int64_t t;
         uint32_t blocked_us = 0;

@@ -32,7 +32,6 @@ typedef struct {
     uint32_t samplerate;
     float log2sr;
 #ifdef AMY_WAVETABLE
-    // LOCAL EDIT (S3-Amysynth): wavetable pitch ladder, upstream PR candidate.
     int16_t *wt_rungs;                            // the band-limited copies of a wavetable, rung after rung; NULL until built
     LUT wt_set[AMY_WAVETABLE_LADDER_RUNGS + 2];   // the table and its rungs as a lutset, zeroed until built
 #endif
@@ -200,21 +199,25 @@ const int16_t *pcm_get_memory_preset(uint16_t preset_number, uint32_t *frames, u
 // render path is all fixed point).
 static int16_t stretch_win[PCM_STRETCH_GRAIN];
 
-// LOCAL EDIT (S3-Amysynth): wavetable pitch ladder, upstream PR candidate.
 // Wavetable pitch ladders (contract in amy.h). A rung is a table of the
 // preset's length, each frame the frame's Fourier series cut at the rung's
-// limit with the mean kept (a real FFT per frame, an inverse per rung with
-// the bins above the limit zeroed); the rungs sit one after another in one
-// allocation. The lutset holds the base table at 127, then the rungs at their
-// limits, then a zeroed terminator. Build and free change the set under the
-// render lock, so a block reads the whole set or none; a rebuild writes the
-// rungs in place.
+// limit with the mean kept (a fixed-point real FFT per frame with Q26
+// twiddles, an inverse per rung with the bins above the limit zeroed); the
+// rungs sit one after another in one allocation. The lutset holds the base
+// table at 127, then the rungs at their limits, then a zeroed terminator.
+// Build and free change the set under the render lock, so a block reads the
+// whole set or none; a rebuild writes the rungs in place.
 #ifdef AMY_WAVETABLE
-#define WAVETABLE_LADDER_MAX_LIMIT 63
+#define WAVETABLE_LADDER_MAX_LIMIT 63   // caps every entry of wavetable_ladder_limits
+#define WAVETABLE_LADDER_TABLE_LENGTH (64 * WAVETABLE_SAMPLES_PER_CYCLE)   // the wavetable format, 16,384 samples
+_Static_assert(2 * WAVETABLE_LADDER_MAX_LIMIT < WAVETABLE_SAMPLES_PER_CYCLE / 2,
+               "WAVETABLE_LADDER_MAX_LIMIT: a kept bin k and its partner 128 - k would overlap");
 static const uint8_t wavetable_ladder_limits[AMY_WAVETABLE_LADDER_RUNGS] = { 63, 31, 15, 7 };
-// cos(2 pi n / 256), filled by pcm_init. Float, so a rung matches the series
-// to 1 LSB; the sine LUT is int16 in fixed-point builds.
-static float wavetable_ladder_cos[WAVETABLE_SAMPLES_PER_CYCLE];
+// cos(2 pi n / 256) at Q26, the FFT's fixed-point scale, filled by pcm_init:
+// a quarter wave from cosf, so float precision (about 2^-24 relative),
+// mirrored with 0 and +-1 exact. The accuracy is the measured rung error
+// against the exact series, not the Q26 scale.
+static int32_t wavetable_ladder_cos_q26[WAVETABLE_SAMPLES_PER_CYCLE];
 // The ROM wavetables have no preset object; their rungs and sets live here
 // (pcm_wavetable_samples of them, the sample header's count, capped).
 #define WAVETABLE_LADDER_ROM_MAX 8
@@ -242,9 +245,7 @@ static int wavetable_ladder_slots(uint16_t preset_number, int16_t ***rungs, LUT 
     return 0;
 }
 
-// Take the set back and free the rungs, if there are any. Returning before
-// the render lock matters here: the app loads and unloads its sample presets
-// (which never hold rungs) under amy_queue_lock, and pcm_load unloads first.
+// Take the set back and free the rungs, if there are any.
 static void wavetable_ladder_retract(int16_t **rungs, LUT *set) {
     if (*rungs == NULL) return;
     amy_grab_render_lock();
@@ -257,8 +258,14 @@ static void wavetable_ladder_retract(int16_t **rungs, LUT *set) {
 static void wavetable_ladder_drop(memorypcm_preset_t *preset) {
     if (preset->type == AMY_PCM_TYPE_MEMORY) wavetable_ladder_retract(&preset->wt_rungs, preset->wt_set);
 }
+
+// New data loaded on a built-in wavetable's number drops that table's rungs
+// too, as loading over a memory preset drops its own. Called after the
+// unload, when no memory preset holds the number, so free finds the ROM slot.
+#define wavetable_ladder_drop_rom(preset_number) pcm_wavetable_ladder_free(preset_number)
 #else
 #define wavetable_ladder_drop(preset) ((void)0)
+#define wavetable_ladder_drop_rom(preset_number) ((void)0)
 #endif
 
 void pcm_init() {
@@ -268,14 +275,23 @@ void pcm_init() {
         stretch_win[i] = (int16_t)(w * 32767.0f);
     }
 #ifdef AMY_WAVETABLE
-    for (int n = 0; n < WAVETABLE_SAMPLES_PER_CYCLE; ++n)   // LOCAL EDIT (S3-Amysynth): wavetable pitch ladder
-        wavetable_ladder_cos[n] = cosf(2.0f * (float)M_PI * (float)n / (float)WAVETABLE_SAMPLES_PER_CYCLE);
+    const int N = WAVETABLE_SAMPLES_PER_CYCLE;
+    int32_t *C = wavetable_ladder_cos_q26;
+    for (int n = 1; n < N / 4; ++n)
+        C[n] = (int32_t)lroundf(cosf(2.0f * (float)M_PI * (float)n / (float)N) * (float)(1 << 26));
+    C[0] = 1 << 26;
+    C[N / 4] = 0;
+    for (int n = 0; n <= N / 4; ++n) {   // cos(N/2 -+ n) = -cos(n), cos(N - n) = cos(n)
+        C[N / 2 - n] = -C[n];
+        C[N / 2 + n] = -C[n];
+        if (n > 0) C[N - n] = C[n];
+    }
 #endif
 }
 void pcm_deinit() {
     pcm_unload_all_presets();
 #ifdef AMY_WAVETABLE
-    for (int i = 0; i < WAVETABLE_LADDER_ROM_MAX; ++i)   // LOCAL EDIT (S3-Amysynth): wavetable pitch ladder
+    for (int i = 0; i < WAVETABLE_LADDER_ROM_MAX; ++i)
         wavetable_ladder_retract(&rom_wt_rungs[i], rom_wt_set[i]);
 #endif
 }
@@ -286,6 +302,12 @@ void pcm_deinit() {
 #define PCM_INDEX_BITS (31 - PCM_INDEX_FRAC_BITS)
 // The phase advance step within a block is calculated with this many additional bits beyond PCM_INDEX_FRAC_BITS
 #define PCM_INDEX_STEP_EXTRA_BITS 8
+// How much finer PHASOR's scaling is than SAMPLE's (P2S); none with float SAMPLEs.
+#ifdef AMY_USE_FIXEDPOINT
+#define PCM_P2S_BITS (P_FRAC_BITS - S_FRAC_BITS)
+#else
+#define PCM_P2S_BITS 0
+#endif
 
 static void fclose_if_file(memorypcm_preset_t *preset) {
     if (preset == NULL) {
@@ -623,7 +645,7 @@ static SAMPLE render_pcm_stretch(SAMPLE *buf, uint16_t osc, memorypcm_preset_t *
             if (idx < length) {
                 LUTSAMPLE b = pcm_stretch_read(table, preset->channels, synth[osc]->wave, idx);
                 LUTSAMPLE c = (idx + 1 < length) ? pcm_stretch_read(table, preset->channels, synth[osc]->wave, idx + 1) : b;
-                SAMPLE frac = (SAMPLE)(st->grain[g].phase_q16 & 0xffff) << (S_FRAC_BITS - 16);
+                SAMPLE frac = AMY_I2S((SAMPLE)(st->grain[g].phase_q16 & 0xffff), 16);
                 SAMPLE samp = L2S(b) + MUL4_SS(L2S(c - b), frac);
                 out += MUL0_SS(samp, L2S(stretch_win[st->grain[g].win_pos]));
             }
@@ -712,7 +734,13 @@ void pcm_note_on(uint16_t osc) {
             PHASOR fade_end = synth[osc]->phase + I2P(PCM_RETRIG_FADE_FRAMES, PCM_INDEX_BITS);
             if (fade_end > I2P(preset->length, PCM_INDEX_BITS)) fade_end = I2P(preset->length, PCM_INDEX_BITS);
             msynth[osc]->fade_end = fade_end;
+            // The old note fades at the gain it had (held for the fade, not advanced).
+            msynth[osc]->fade_amp = msynth[osc]->last_amp;
         }
+        // The new note starts from its own envelope (hold_and_modify starts a zero last_amp there), not
+        // ramping from the gain of whatever played before: a retriggered note, or one a note-off stopped
+        // (PCM_PLAY_STOP turns the osc off without resetting it).
+        if (!unrendered) msynth[osc]->last_amp = 0;
         synth[osc]->phase = phase;
         msynth[osc]->loopstart = preset->loopstart;
         msynth[osc]->loopend = preset->loopend;
@@ -838,33 +866,32 @@ SAMPLE render_pcm(SAMPLE* buf, uint16_t osc) {
         const LUTSAMPLE* table = preset->sample_ram;
         uint32_t base_index_base = INT_OF_P(synth[osc]->phase, PCM_INDEX_BITS);
         uint32_t base_index = base_index_base;
-        PHASOR phase = (synth[osc]->phase - (base_index_base << PCM_INDEX_FRAC_BITS)) << PCM_INDEX_STEP_EXTRA_BITS;
+        PHASOR phase = SHIFTL(synth[osc]->phase - I2P(base_index_base, PCM_INDEX_BITS), PCM_INDEX_STEP_EXTRA_BITS);
         if (msynth[osc]->fade_end) {
             // The note this one retriggered, fading out under it (see pcm_note_on): the same table
             // and step, from its own position, gain = (distance left to fade_end) / PCM_RETRIG_FADE_FRAMES,
-            // 1 where it was armed and 0 at the end, through the same amp ramp.  Bounded by the
+            // 1 where it was armed and 0 at the end, at the gain it had (fade_amp).  Bounded by the
             // table as it is now, in case the preset changed under a running fade.
             if (msynth[osc]->fade_end > I2P(sample_length, PCM_INDEX_BITS))
                 msynth[osc]->fade_end = I2P(sample_length, PCM_INDEX_BITS);
             uint32_t fbase = INT_OF_P(msynth[osc]->fade_phase, PCM_INDEX_BITS);
-            PHASOR fphase = (msynth[osc]->fade_phase - (fbase << PCM_INDEX_FRAC_BITS)) << PCM_INDEX_STEP_EXTRA_BITS;
+            PHASOR fphase = SHIFTL(msynth[osc]->fade_phase - I2P(fbase, PCM_INDEX_BITS), PCM_INDEX_STEP_EXTRA_BITS);
             uint32_t findex = fbase;
             PHASOR fpos = msynth[osc]->fade_phase;
-            SAMPLE famp = amp;
+            SAMPLE famp = F2S(msynth[osc]->fade_amp);
             for (uint16_t i = 0; i < AMY_BLOCK_SIZE && fpos < msynth[osc]->fade_end; i++) {
                 SAMPLE frac = S_FRAC_OF_P(fphase, PCM_INDEX_BITS - PCM_INDEX_STEP_EXTRA_BITS);
                 LUTSAMPLE b = pcm_stretch_read(table, preset->channels, synth[osc]->wave, findex);
                 LUTSAMPLE c = (findex + 1 < sample_length) ? pcm_stretch_read(table, preset->channels, synth[osc]->wave, findex + 1) : b;
                 SAMPLE sample = L2S(b) + MUL4_SS(L2S(c - b), frac);
-                SAMPLE gain = SHIFTL((SAMPLE)(msynth[osc]->fade_end - fpos), S_FRAC_BITS - PCM_INDEX_FRAC_BITS - PCM_RETRIG_FADE_SHIFT);
+                SAMPLE gain = SHIFTL((SAMPLE)(msynth[osc]->fade_end - fpos), PCM_INDEX_BITS - PCM_P2S_BITS - PCM_RETRIG_FADE_SHIFT);
                 SAMPLE value = buf[i] + MUL4_SS(famp, MUL0_SS(sample, gain));
-                famp += amp_step;
                 buf[i] = value;
                 if (value < 0) value = -value;
                 if (value > max_value) max_value = value;
                 fphase = P_WRAPPED_SUM(fphase, step);
                 findex = fbase + INT_OF_P(fphase, PCM_INDEX_BITS - PCM_INDEX_STEP_EXTRA_BITS);
-                fpos = I2P(findex, PCM_INDEX_BITS) + (S_FRAC_OF_P(fphase, PCM_INDEX_BITS - PCM_INDEX_STEP_EXTRA_BITS) >> (S_FRAC_BITS - (PCM_INDEX_FRAC_BITS)));
+                fpos = I2P(findex, PCM_INDEX_BITS) + SHIFTR(S2P(S_FRAC_OF_P(fphase, PCM_INDEX_BITS - PCM_INDEX_STEP_EXTRA_BITS)), PCM_INDEX_BITS);
             }
             if (fpos >= msynth[osc]->fade_end) msynth[osc]->fade_end = 0;
             else msynth[osc]->fade_phase = fpos;
@@ -890,7 +917,7 @@ SAMPLE render_pcm(SAMPLE* buf, uint16_t osc) {
                     && base_index >= msynth[osc]->loopend) { // loopend
                     // still looping.  The state may be modified by pcm_note_off.
                     // back to loopstart
-                    phase &= ((1L << (PCM_INDEX_FRAC_BITS + PCM_INDEX_STEP_EXTRA_BITS)) - 1);
+                    phase -= I2P(INT_OF_P(phase, PCM_INDEX_BITS - PCM_INDEX_STEP_EXTRA_BITS), PCM_INDEX_BITS - PCM_INDEX_STEP_EXTRA_BITS);
                     base_index_base = msynth[osc]->loopstart + (base_index - msynth[osc]->loopend);
                     //fprintf(stderr, "time %.3f sample %d LOOP: old_index %d new_index %d phase 0x%lx\n", amy_global.time, i, base_index, base_index_base, phase);
                     base_index = base_index_base;
@@ -936,7 +963,7 @@ SAMPLE render_pcm(SAMPLE* buf, uint16_t osc) {
         }
         msynth[osc]->last_amp = msynth[osc]->amp;
         //synth[osc]->phase = phase;
-        synth[osc]->phase = I2P(base_index, PCM_INDEX_BITS) + (S_FRAC_OF_P(phase, PCM_INDEX_BITS - PCM_INDEX_STEP_EXTRA_BITS) >> (S_FRAC_BITS - (PCM_INDEX_FRAC_BITS)) ); //  + PCM_INDEX_STEP_EXTRA_BITS
+        synth[osc]->phase = I2P(base_index, PCM_INDEX_BITS) + SHIFTR(S2P(S_FRAC_OF_P(phase, PCM_INDEX_BITS - PCM_INDEX_STEP_EXTRA_BITS)), PCM_INDEX_BITS);
         //fprintf(stderr, "\rtime %.3f osc %d render_pcm7: preset %d len %d base_ix 0x%lx phase 0x%lx sfracofp 0x%lx step 0x%lx synthphase 0x%lx amp %.3f\n",
         //        amy_global.time, osc, synth[osc]->preset, preset->length, base_index, phase, S_FRAC_OF_P(phase, PCM_INDEX_BITS - PCM_INDEX_STEP_EXTRA_BITS) >> (S_FRAC_BITS - (PCM_INDEX_FRAC_BITS + PCM_INDEX_STEP_EXTRA_BITS)), step, synth[osc]->phase, S2F(msynth[osc]->amp));
         return max_value; 
@@ -964,6 +991,7 @@ int pcm_load_file() {
     char * filename = amy_global.transfer_filename;
 
     pcm_unload_preset(preset_number);
+    wavetable_ladder_drop_rom(preset_number);
     if (filename == NULL || filename[0] == '\0') {
         return 0;
     }
@@ -1024,6 +1052,7 @@ int pcm_load_file() {
 int16_t * pcm_load(uint16_t preset_number, uint32_t length, uint32_t samplerate, uint8_t channels, float midinote, uint32_t loopstart, uint32_t loopend) {
     // if preset was already a memorypcm, we need to unload it
     pcm_unload_preset(preset_number); // this is a no-op if preset doesn't exist or is a const pcm
+    wavetable_ladder_drop_rom(preset_number);
     // now alloc a new LL entry and preset (the old LL entry is removed with pcm_unload_preset)
     memorypcm_ll_t *new_preset_pointer = malloc_caps(sizeof(memorypcm_ll_t) + sizeof(memorypcm_preset_t) + length * channels * sizeof(int16_t),
 						     amy_global.config.ram_caps_sample);
@@ -1047,7 +1076,7 @@ int16_t * pcm_load(uint16_t preset_number, uint32_t length, uint32_t samplerate,
     memory_preset->type = AMY_PCM_TYPE_MEMORY;
     memory_preset->sample_ram = (int16_t *)(((uint8_t *)memory_preset) + sizeof(memorypcm_preset_t));
 #ifdef AMY_WAVETABLE
-    memory_preset->wt_rungs = NULL;   // LOCAL EDIT (S3-Amysynth): wavetable pitch ladder
+    memory_preset->wt_rungs = NULL;
     memset(memory_preset->wt_set, 0, sizeof(memory_preset->wt_set));
 #endif
     if(loopend == 0) {  // loop whole sample
@@ -1066,7 +1095,7 @@ void pcm_unload_preset(uint16_t preset_number) {
         if((*preset_pointer)->preset_number == preset_number) {
             memorypcm_ll_t *next = (*preset_pointer)->next;
             fclose_if_file((*preset_pointer)->preset);
-            wavetable_ladder_drop((*preset_pointer)->preset);   // LOCAL EDIT (S3-Amysynth): wavetable pitch ladder
+            wavetable_ladder_drop((*preset_pointer)->preset);
             // free the memory we allocated
             free((*preset_pointer));
             // close up the list
@@ -1120,7 +1149,7 @@ void pcm_unload_all_presets() {
     while(preset_pointer != NULL) {
         memorypcm_ll_t *next_pointer = preset_pointer->next;
         fclose_if_file(preset_pointer->preset);
-        wavetable_ladder_drop(preset_pointer->preset);   // LOCAL EDIT (S3-Amysynth): wavetable pitch ladder
+        wavetable_ladder_drop(preset_pointer->preset);
         free(preset_pointer);
         // Go to the next one
         preset_pointer = next_pointer;
@@ -1128,84 +1157,98 @@ void pcm_unload_all_presets() {
     memorypcm_ll_start = NULL;
 }
 
-// LOCAL EDIT (S3-Amysynth): wavetable pitch ladder, upstream PR candidate.
 #ifdef AMY_WAVETABLE
-static int16_t wavetable_ladder_round(float y) {
-    int v = (int)lroundf(y);
-    return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
-}
-
-// 128-point complex FFT in place: radix 2, decimation in time, the inverse
-// unscaled. W^t = cos - i sin of 2 pi t / 256, from wavetable_ladder_cos.
-static void wavetable_ladder_fft128(float *re, float *im, int inverse) {
+// 128-point complex FFT in place on int32 data: radix 2, decimation in time,
+// W^t = cos - i sin of 2 pi t / 256 at Q26, each product pair summed in 64
+// bits and rounded back to the data's units. The forward is unscaled; the
+// inverse halves every stage, rounded, so it returns the frame and no stage
+// grows past its input.
+static void wavetable_ladder_fft128_q(int32_t *re, int32_t *im, int inverse) {
     const int N = WAVETABLE_SAMPLES_PER_CYCLE, M = N / 2;
-    const float *C = wavetable_ladder_cos;
+    const int32_t *C = wavetable_ladder_cos_q26;
+    const int sh = inverse ? 1 : 0;   // also the rounding offset
     for (int i = 1, j = 0; i < M; ++i) {
         int bit = M >> 1;
         for (; j & bit; bit >>= 1) j ^= bit;
         j |= bit;
         if (i < j) {
-            float t = re[i]; re[i] = re[j]; re[j] = t;
+            int32_t t = re[i]; re[i] = re[j]; re[j] = t;
             t = im[i]; im[i] = im[j]; im[j] = t;
         }
     }
     for (int len = 2, stride = N / 2; len <= M; len <<= 1, stride >>= 1) {
         int half = len >> 1;
         for (int j = 0; j < half; ++j) {
-            float wr = C[j * stride];
-            float s = C[(j * stride + 3 * N / 4) & (N - 1)];
-            float wi = inverse ? s : -s;
+            int32_t wr = C[j * stride];
+            int32_t s = C[(j * stride + 3 * N / 4) & (N - 1)];
+            int32_t wi = inverse ? s : -s;
             for (int i = j; i < M; i += len) {
                 int l = i + half;
-                float tr = wr * re[l] - wi * im[l];
-                float ti = wr * im[l] + wi * re[l];
-                re[l] = re[i] - tr; im[l] = im[i] - ti;
-                re[i] += tr; im[i] += ti;
+                int32_t tr = (int32_t)(((int64_t)wr * re[l] - (int64_t)wi * im[l] + (1 << 25)) >> 26);
+                int32_t ti = (int32_t)(((int64_t)wr * im[l] + (int64_t)wi * re[l] + (1 << 25)) >> 26);
+                int32_t ar = re[i], ai = im[i];
+                re[l] = (ar - tr + sh) >> sh; im[l] = (ai - ti + sh) >> sh;
+                re[i] = (ar + tr + sh) >> sh; im[i] = (ai + ti + sh) >> sh;
             }
         }
     }
 }
 
+// y in 2^-7 sample units, rounded half up, clamped.
+static int16_t wavetable_ladder_round_q7(int32_t y) {
+    int32_t v = (y + 64) >> 7;
+    return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+}
+
 // One frame of every rung, out[r] cut at wavetable_ladder_limits[r]: a real
 // FFT of the frame (the even and odd samples packed as one complex 128-point
 // transform, then split), and per rung the inverse with the bins above the
-// limit zeroed. LOCAL EDIT (S3-Amysynth): only the rungs whose bit is set in
+// limit zeroed, in fixed point with the samples at 2^-7.
+// The bounds that fit int32: forward bins |Z| <= 128 sqrt 2 2^15, 2^29.5
+// here; |X[k]| <= sum |x| <= 2^23, 2^30; per rung Parseval gives |Z'|^2 <=
+// 128 sum y^2 <= 128 sum x^2, 2^29.5 again, and the halving inverse stays
+// under its input. The split's sums of two bins (er, ei, or_, oi) reach
+// 2^30.5 and fit, and in the inverse butterfly a +/- t reaches 2^30.5 before
+// the halving. At limits <= 63 a bin k and its partner M - k are never both
+// kept. The split and the inverse prep take both halves in 64 bits and round
+// once. LOCAL EDIT (S3-Amysynth): only the rungs whose bit is set in
 // rung_mask are written, so one rung costs the forward transform and one inverse.
 static void wavetable_ladder_frame(const int16_t *in, int16_t *const out[AMY_WAVETABLE_LADDER_RUNGS], uint8_t rung_mask) {
-    const int N = WAVETABLE_SAMPLES_PER_CYCLE, M = N / 2, Q = 3 * N / 4;
-    const float *C = wavetable_ladder_cos;
-    float re[WAVETABLE_SAMPLES_PER_CYCLE / 2], im[WAVETABLE_SAMPLES_PER_CYCLE / 2];
-    float xr[WAVETABLE_LADDER_MAX_LIMIT + 1], xi[WAVETABLE_LADDER_MAX_LIMIT + 1];
-    for (int m = 0; m < M; ++m) { re[m] = (float)in[2 * m]; im[m] = (float)in[2 * m + 1]; }
-    wavetable_ladder_fft128(re, im, 0);
-    // X[k] = E[k] + W^k O[k], E = (Z[k] + conj Z[M-k]) / 2, O = (Z[k] - conj Z[M-k]) / 2i.
+    const int N = WAVETABLE_SAMPLES_PER_CYCLE, M = N / 2, QT = 3 * N / 4;
+    const int32_t *C = wavetable_ladder_cos_q26;
+    int32_t re[WAVETABLE_SAMPLES_PER_CYCLE / 2], im[WAVETABLE_SAMPLES_PER_CYCLE / 2];
+    int32_t xr[WAVETABLE_LADDER_MAX_LIMIT + 1], xi[WAVETABLE_LADDER_MAX_LIMIT + 1];
+    for (int m = 0; m < M; ++m) { re[m] = in[2 * m] * 128; im[m] = in[2 * m + 1] * 128; }
+    wavetable_ladder_fft128_q(re, im, 0);
+    // X[k] = E[k] + W^k O[k], E = (Z[k] + conj Z[M-k]) / 2, O = (Z[k] - conj Z[M-k]) / 2i,
+    // taken as 2X = 2E + W^k 2O.
     for (int k = 0; k <= WAVETABLE_LADDER_MAX_LIMIT; ++k) {
         int j = (M - k) & (M - 1);
-        float er = 0.5f * (re[k] + re[j]), ei = 0.5f * (im[k] - im[j]);
-        float or_ = 0.5f * (im[k] + im[j]), oi = 0.5f * (re[j] - re[k]);
-        float c = C[k], s = C[(k + Q) & (N - 1)];
-        xr[k] = er + c * or_ + s * oi;
-        xi[k] = ei + c * oi - s * or_;
+        int32_t er = re[k] + re[j], ei = im[k] - im[j];
+        int32_t or_ = im[k] + im[j], oi = re[j] - re[k];
+        int32_t c = C[k], s = C[(k + QT) & (N - 1)];
+        xr[k] = (int32_t)(((int64_t)er * (1 << 26) + (int64_t)c * or_ + (int64_t)s * oi + (1 << 26)) >> 27);
+        xi[k] = (int32_t)(((int64_t)ei * (1 << 26) + (int64_t)c * oi - (int64_t)s * or_ + (1 << 26)) >> 27);
     }
     for (int r = 0; r < AMY_WAVETABLE_LADDER_RUNGS; ++r) {
         if (!(rung_mask & (1u << r))) continue;  // LOCAL EDIT (S3-Amysynth): rung_mask, for rebuild_rung
         const int limit = wavetable_ladder_limits[r];
         // Z[k] = E[k] + i O[k], E = (X[k] + conj X[M-k]) / 2, O = (X[k] - conj X[M-k]) W^-k / 2,
-        // X zero above the limit (and at M).
+        // X zero above the limit (and at M), taken as 2Z = (A + B) + i (D W^-k), D = A - conj B,
+        // A = X[k] and B = X[M-k].
         for (int k = 0; k < M; ++k) {
-            float pr = 0, pi = 0, qr = 0, qi = 0;
-            if (k <= limit) { pr = xr[k]; pi = xi[k]; }
-            if (M - k <= limit) { qr = xr[M - k]; qi = xi[M - k]; }
-            float dr = pr - qr, di = pi + qi;
-            float c = C[k], s = C[(k + Q) & (N - 1)];
-            float or_ = 0.5f * (dr * c - di * s), oi = 0.5f * (dr * s + di * c);
-            re[k] = 0.5f * (pr + qr) - oi;
-            im[k] = 0.5f * (pi - qi) + or_;
+            int32_t ar = 0, ai = 0, br = 0, bi = 0;
+            if (k <= limit) { ar = xr[k]; ai = xi[k]; }
+            if (M - k <= limit) { br = xr[M - k]; bi = xi[M - k]; }
+            int32_t dr = ar - br, di = ai + bi;
+            int32_t c = C[k], s = C[(k + QT) & (N - 1)];
+            re[k] = (int32_t)(((int64_t)(ar + br) * (1 << 26) - (int64_t)dr * s - (int64_t)di * c + (1 << 26)) >> 27);
+            im[k] = (int32_t)(((int64_t)(ai - bi) * (1 << 26) + (int64_t)dr * c - (int64_t)di * s + (1 << 26)) >> 27);
         }
-        wavetable_ladder_fft128(re, im, 1);
+        wavetable_ladder_fft128_q(re, im, 1);
         for (int m = 0; m < M; ++m) {
-            out[r][2 * m] = wavetable_ladder_round(re[m] * (1.0f / (float)M));
-            out[r][2 * m + 1] = wavetable_ladder_round(im[m] * (1.0f / (float)M));
+            out[r][2 * m] = wavetable_ladder_round_q7(re[m]);
+            out[r][2 * m + 1] = wavetable_ladder_round_q7(im[m]);
         }
     }
 }
@@ -1223,24 +1266,55 @@ static void wavetable_ladder_rungs(const int16_t *base, int16_t *table, uint32_t
 
 int pcm_wavetable_ladder_build(uint16_t preset_number) {
     int16_t **rungs; LUT *set;
-    if (!wavetable_ladder_slots(preset_number, &rungs, &set)) return 0;
+    if (!wavetable_ladder_slots(preset_number, &rungs, &set)) {
+        fprintf(stderr, "wavetable ladder: preset %d is not a memory or built-in wavetable preset\n", preset_number);
+        return 0;
+    }
     memorypcm_preset_t rom_local;
     memorypcm_preset_t *preset = get_preset_for_preset_number(preset_number, &rom_local);
     if (preset == NULL || preset->channels != 1 || preset->sample_ram == NULL
-        || preset->length < 2 * WAVETABLE_SAMPLES_PER_CYCLE) return 0;
+        || preset->length != WAVETABLE_LADDER_TABLE_LENGTH) {
+        fprintf(stderr, "wavetable ladder: preset %d is not a mono table of %d samples\n",
+                preset_number, WAVETABLE_LADDER_TABLE_LENGTH);
+        return 0;
+    }
+    // A z load into this preset is still writing the table.
+    if (amy_global.transfer_flag != AMY_TRANSFER_TYPE_NONE
+        && amy_global.transfer_storage == (uint8_t *)preset->sample_ram) {
+        fprintf(stderr, "wavetable ladder: preset %d is still being loaded\n", preset_number);
+        return 0;
+    }
     uint32_t cycles = preset->length / WAVETABLE_SAMPLES_PER_CYCLE;
     uint32_t rung_length = cycles * WAVETABLE_SAMPLES_PER_CYCLE;
+    const int16_t *base = preset->sample_ram;
     int16_t *table = *rungs;   // a rebuild writes the published rungs in place
-    if (table == NULL) {
+    int is_new = (table == NULL);
+    if (is_new) {
         table = (int16_t *)malloc_caps(AMY_WAVETABLE_LADDER_RUNGS * rung_length * sizeof(int16_t),
                                        amy_global.config.ram_caps_sample);
-        if (table == NULL) return 0;
+        if (table == NULL) {
+            fprintf(stderr, "wavetable ladder: no RAM for preset %d's rungs\n", preset_number);
+            return 0;
+        }
     }
-    wavetable_ladder_rungs(preset->sample_ram, table, rung_length, cycles,
+    wavetable_ladder_rungs(base, table, rung_length, cycles,
                            (uint8_t)((1u << AMY_WAVETABLE_LADDER_RUNGS) - 1));  // LOCAL EDIT (S3-Amysynth): rung_mask, for rebuild_rung
-    if (*rungs == NULL) {
-        LUT entry = { preset->sample_ram, WAVETABLE_SAMPLES_PER_CYCLE, WAVETABLE_LOG2_SAMPLES_PER_CYCLE, 127, 1.0f };
-        amy_grab_render_lock();
+    // The table was read unlocked, and an unload or reload meanwhile frees the
+    // preset with its slots: look it up again and compare pointers before
+    // touching any of them.
+    amy_grab_render_lock();
+    int16_t **rungs_now; LUT *set_now;
+    memorypcm_preset_t now_local;
+    memorypcm_preset_t *now = wavetable_ladder_slots(preset_number, &rungs_now, &set_now)
+                              ? get_preset_for_preset_number(preset_number, &now_local) : NULL;
+    if (now == NULL || now->sample_ram != base || rungs_now != rungs || (!is_new && *rungs != table)) {
+        amy_release_render_lock();
+        if (is_new) free(table);
+        fprintf(stderr, "wavetable ladder: preset %d was unloaded or reloaded during the build\n", preset_number);
+        return 0;
+    }
+    if (is_new) {
+        LUT entry = { base, WAVETABLE_SAMPLES_PER_CYCLE, WAVETABLE_LOG2_SAMPLES_PER_CYCLE, 127, 1.0f };
         set[0] = entry;
         for (int r = 0; r < AMY_WAVETABLE_LADDER_RUNGS; ++r) {
             entry.table = table + r * rung_length;
@@ -1248,8 +1322,8 @@ int pcm_wavetable_ladder_build(uint16_t preset_number) {
             set[1 + r] = entry;
         }
         *rungs = table;
-        amy_release_render_lock();
     }
+    amy_release_render_lock();
     return 1;
 }
 
@@ -1258,16 +1332,14 @@ void pcm_wavetable_ladder_free(uint16_t preset_number) {
     if (wavetable_ladder_slots(preset_number, &rungs, &set)) wavetable_ladder_retract(rungs, set);
 }
 
-// LOCAL EDIT (S3-Amysynth): wavetable pitch ladder, one rung rebuilt in place
-// (contract in amy.h), so the custom wavetable builder can spread a rebuild
-// over its idle calls. Not part of the upstream candidate.
+// LOCAL EDIT (S3-Amysynth): one rung of a built ladder, rewritten in place.
 int pcm_wavetable_ladder_rebuild_rung(uint16_t preset_number, uint8_t rung) {
     int16_t **rungs; LUT *set;
     if (rung >= AMY_WAVETABLE_LADDER_RUNGS || !wavetable_ladder_slots(preset_number, &rungs, &set)
         || *rungs == NULL) return 0;
     memorypcm_preset_t rom_local;
     memorypcm_preset_t *preset = get_preset_for_preset_number(preset_number, &rom_local);
-    if (preset == NULL) return 0;
+    if (preset == NULL || preset->sample_ram == NULL || preset->length != WAVETABLE_LADDER_TABLE_LENGTH) return 0;
     uint32_t cycles = preset->length / WAVETABLE_SAMPLES_PER_CYCLE;
     wavetable_ladder_rungs(preset->sample_ram, *rungs, cycles * WAVETABLE_SAMPLES_PER_CYCLE, cycles, (uint8_t)(1u << rung));
     return 1;

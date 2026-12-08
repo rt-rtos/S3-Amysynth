@@ -37,6 +37,73 @@ jobs:
         AMY_TEST_THRESHOLD_DB: "-70.0"
       run: make test
 
+  float-samples:
+    # Build and run the tests with float SAMPLEs (AMY_FLOAT_SAMPLES) instead of
+    # fixed point, so fixed-point-only code (a bare >> on a SAMPLE, S_FRAC_BITS)
+    # can't break the float build unnoticed.  The reference wavs are fixed-point
+    # renders, so the threshold only catches gross breakage: float is within
+    # -25 dB of them on every test (mostly far closer), while silence or garbage
+    # is not.
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.13'
+
+    - name: Install dependencies
+      run: pip install numpy soundfile
+
+    - name: Check for implicit float-to-double promotion (float SAMPLEs)
+      run: make check-double-promotion AMY_FLOAT_SAMPLES=1
+
+    - name: Build and test with float SAMPLEs
+      env:
+        AMY_TEST_THRESHOLD_DB: "-20.0"
+      run: make test AMY_FLOAT_SAMPLES=1
+
+  generated-files:
+    # src/patches.h, src/interp_partials.h and amy/constants.py are generated
+    # (python -m amy.headers) but committed, since the Arduino and ESP-IDF
+    # builds use them as is.  Fail if one is stale -- an input such as
+    # amy/fm.py changed without regenerating it.
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.13'
+
+    - name: Install dependencies
+      run: pip install numpy
+
+    - name: Check the committed generated files are up to date
+      run: make check-generated
+
+  double-promotion:
+    # AMY stays in single precision: fail if a float is implicitly widened to
+    # double (an unsuffixed literal, a double math function, a float passed to
+    # printf), which costs software-double calls on single-precision FPUs.
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Check for implicit float-to-double promotion
+      run: make check-double-promotion
+
+    - name: Install the Cortex-M4F cross compiler
+      run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi
+
+    # Without AMY_DEBUG, no double precision at all: built for a single-precision
+    # FPU, no object may need a software-double routine or a double math function.
+    - name: Check a release build needs no double precision
+      run: make check-single-precision
+
   web:
     # Build the emscripten / WASM target (`make web`) so breaks there are caught.
     # The other CI jobs build the MCU targets and run the Python tests but never

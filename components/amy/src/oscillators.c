@@ -91,7 +91,7 @@ const LUT *choose_from_lutset(float period, const LUT *lutset) {
             INTERP_PART
 
 #define INTERP_LINEAR \
-            sample = b + MUL0_SS(c - b, frac);
+            sample = b + MUL1_SS(c - b, frac);  /* c - b reaches 2.0 across a full-scale edge */
 
 // Miller's optimization -
 // https://github.com/pure-data/pure-data/blob/db777311d808bb3ba728b94ab067f8d333b7d0c2/src/d_array.c#L831C1-L833C76
@@ -251,6 +251,10 @@ AMY_IRAM_ATTR PHASOR render_lut_256(SAMPLE* buf,
                   SAMPLE incoming_amp, SAMPLE ending_amp,
                   const LUT* lut,
                   SAMPLE* pmax_value) {
+#ifndef AMY_USE_FIXEDPOINT
+    // The bit tricks below need the fixed-point phase format.
+    return render_lut(buf, phase, step, incoming_amp, ending_amp, lut, pmax_value);
+#else
     // RENDER_LUT_PREAMBLE
     //int lut_mask = 255;
     //int lut_bits = 8;
@@ -281,6 +285,7 @@ AMY_IRAM_ATTR PHASOR render_lut_256(SAMPLE* buf,
     phase = SHIFTR(phase, 1);  // Restore phase to s_31
     *pmax_value = max_value;
     return phase;
+#endif
 }
 
 AMY_IRAM_ATTR PHASOR render_lut_cub(SAMPLE* buf,
@@ -318,7 +323,6 @@ typedef struct {
     SAMPLE amp;
     const LUT *lut;
     uint8_t idx;  // the copy's place in the deal, which names its phase
-    // LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate.
     float pos;  // the copy's place in its group, -0.5..0.5; WAVETABLE fans the frame over it
 } unison_copy;
 
@@ -429,7 +433,7 @@ static uint8_t unison_prepare(uint16_t osc, unison_copy *c, float freq, SAMPLE l
         c[0].amp = amp;
         c[0].lut = synth[osc]->lut;
         c[0].idx = 0;
-        c[0].pos = 0;  // LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate.
+        c[0].pos = 0;
         return 1;
     }
     uint8_t n = synth[osc]->unison_count;
@@ -453,13 +457,13 @@ static uint8_t unison_prepare(uint16_t osc, unison_copy *c, float freq, SAMPLE l
             lut = choose_from_lutset((float)AMY_SAMPLE_RATE / freq_of_logfreq(msynth[osc]->logfreq + top), lutset);
             if (g == 0) synth[osc]->lut = lut;
         }
-        float grid = (m > 1) ? 1.0f / (float)(m - 1) : 0;  // LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate.
+        float grid = (m > 1) ? 1.0f / (float)(m - 1) : 0;
         for (uint8_t j = 0; j < m; ++j, ++i) {
             float d = unison_clamp_offset(offset + (float)j * spacing + interval);
             c[i].step = F2P(freq_of_logfreq(msynth[osc]->logfreq + d) / (float)AMY_SAMPLE_RATE);
             c[i].lut = lut;
             c[i].idx = i;
-            c[i].pos = (m > 1) ? (float)j * grid - 0.5f : 0;  // LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate.
+            c[i].pos = (m > 1) ? (float)j * grid - 0.5f : 0;
             w[i] = 1.0f - taper * fabsf(d - interval);
             sum += w[i] * w[i];
         }
@@ -500,7 +504,7 @@ SAMPLE render_audio_in(SAMPLE * buf, uint16_t osc, uint8_t channel) {
         buf[c++] = SMULR7(L2S(amy_in_block[i]), F2S(msynth[osc]->amp));
     }
     // We have to return something for max_value or else the zero-amp reaper will come along. 
-    return F2S(1.0); //max_value;
+    return F2S(1.0f); //max_value;
 }
 
 SAMPLE render_external_audio_in(SAMPLE *buf, uint16_t osc, uint8_t channel) {
@@ -509,7 +513,7 @@ SAMPLE render_external_audio_in(SAMPLE *buf, uint16_t osc, uint8_t channel) {
         buf[c++] = SMULR7(L2S(amy_external_in_block[i]), F2S(msynth[osc]->amp));
     }
     // We have to return something for max_value or else the zero-amp reaper will come along. 
-    return F2S(1.0); //max_value;
+    return F2S(1.0f); //max_value;
 }
 
 
@@ -642,6 +646,18 @@ void pulse_mod_trigger(uint16_t osc) {
     //float period = 1. / (freq/mod_sr);
 }
 
+// Phase advance per call for a modulator (compute_mod_*), which runs once a block.
+// At or above half a cycle a call -- the Nyquist rate of the modulation signal --
+// a modulator can't be represented, so it holds its phase.  It also keeps F2P's
+// argument below 1.0, which a fixed-point PHASOR can't hold: that overflow used
+// to be all that held a fast modulator (or a mod osc in its first block, at the
+// default 440 Hz) still, on some platforms.
+static inline PHASOR mod_phase_step(float freq) {
+    float cycles = freq * ((float)AMY_BLOCK_SIZE / (float)AMY_SAMPLE_RATE);  // cycles per sec / calls per sec
+    if (cycles >= 0.5f) return 0;
+    return F2P(cycles);
+}
+
 // dpwe sez to use this method for low-freq mod pulse still 
 SAMPLE compute_mod_pulse(uint16_t osc) {
     // do BW pulse gen at SR=44100/64
@@ -652,9 +668,8 @@ SAMPLE compute_mod_pulse(uint16_t osc) {
     } else {
         sample = F2S(-1.0f);
     }
-    float mod_sr = (float)AMY_SAMPLE_RATE / (float)AMY_BLOCK_SIZE;  // samples per sec / samples per call = calls per sec
     float freq = freq_of_logfreq(msynth[osc]->logfreq);
-    synth[osc]->phase = P_WRAPPED_SUM(synth[osc]->phase, F2P(freq * (1.0f / mod_sr)));  // cycles per sec / calls per sec = cycles per call.  LOCAL EDIT: folded divide
+    synth[osc]->phase = P_WRAPPED_SUM(synth[osc]->phase, mod_phase_step(freq));
     return MULA_SS(sample, F2S(msynth[osc]->amp));
 }
 
@@ -713,9 +728,8 @@ void saw_down_mod_trigger(uint16_t osc) {
 SAMPLE compute_mod_saw(uint16_t osc, int8_t direction) {
     // Saw waveform is just the phasor.
     SAMPLE sample = SHIFTL(P2S(synth[osc]->phase), 1) - F2S(1.0f);
-    float mod_sr = (float)AMY_SAMPLE_RATE / (float)AMY_BLOCK_SIZE;  // samples per sec / samples per call = calls per sec
     float freq = freq_of_logfreq(msynth[osc]->logfreq);
-    synth[osc]->phase = P_WRAPPED_SUM(synth[osc]->phase, F2P(freq * (1.0f / mod_sr)));  // cycles per sec / calls per sec = cycles per call.  LOCAL EDIT: folded divide
+    synth[osc]->phase = P_WRAPPED_SUM(synth[osc]->phase, mod_phase_step(freq));
     return MULA_SS(sample, direction * F2S(msynth[osc]->amp));
 }
 
@@ -772,9 +786,8 @@ SAMPLE compute_mod_triangle(uint16_t osc) {
     if (sample > F2S(4.0f))  sample -= F2S(4.0f);  // 1..4/0..1
     if (sample > F2S(2.0f))  sample = F2S(4.0f) - sample;  // 0..2..0
     sample -= F2S(1.0f);  // -1 .. 1
-    float mod_sr = (float)AMY_SAMPLE_RATE / (float)AMY_BLOCK_SIZE;  // samples per sec / samples per call = calls per sec
     float freq = freq_of_logfreq(msynth[osc]->logfreq);
-    synth[osc]->phase = P_WRAPPED_SUM(synth[osc]->phase, F2P(freq * (1.0f / mod_sr)));  // cycles per sec / calls per sec = cycles per call.  LOCAL EDIT: folded divide
+    synth[osc]->phase = P_WRAPPED_SUM(synth[osc]->phase, mod_phase_step(freq));
     return MULA_SS(sample, F2S(msynth[osc]->amp));
 }
 
@@ -800,8 +813,9 @@ SAMPLE render_fm_sine(SAMPLE* buf, uint16_t osc, SAMPLE* mod, SAMPLE feedback_le
     float freq = freq_of_logfreq(msynth[osc]->logfreq);
     _fm_sine_note_on(osc, freq);
     PHASOR step = F2P(freq * (1.0f / (float)AMY_SAMPLE_RATE));  // cycles per sec / samples per sec -> cycles per sample.  LOCAL EDIT: folded divide
-    SAMPLE amp = MUL8_SS(F2S(msynth[osc]->amp), mod_amp);
-    SAMPLE last_amp = MUL8_SS(F2S(msynth[osc]->last_amp), mod_amp);
+    // dx7_gain is the DX7 key/velocity scaling for this note (1 without it).
+    SAMPLE amp = MUL8_SS(F2S(msynth[osc]->amp * synth[osc]->dx7_gain), mod_amp);
+    SAMPLE last_amp = MUL8_SS(F2S(msynth[osc]->last_amp * synth[osc]->dx7_gain), mod_amp);
     SAMPLE max_value;
     if (feedback_level > 0 && mod)
         synth[osc]->phase = render_lut_fm_fb(buf, synth[osc]->phase, step,
@@ -876,8 +890,7 @@ SAMPLE compute_mod_sine(uint16_t osc) {
     LUTSAMPLE b = lut->table[base_index];
     LUTSAMPLE c = lut->table[(base_index + 1) & lut_mask];
     SAMPLE sample = L2S(b) + MUL0_SS(L2S(c - b), frac);
-    float mod_sr = (float)AMY_SAMPLE_RATE / (float)AMY_BLOCK_SIZE;  // samples per sec / samples per call = calls per sec
-    synth[osc]->phase = P_WRAPPED_SUM(synth[osc]->phase, F2P(freq * (1.0f / mod_sr)));  // cycles per sec / calls per sec = cycles per call.  LOCAL EDIT: folded divide
+    synth[osc]->phase = P_WRAPPED_SUM(synth[osc]->phase, mod_phase_step(freq));
     return MULA_SS(sample, F2S(msynth[osc]->amp));
 }
 
@@ -910,10 +923,10 @@ static inline int32_t my_mrand48(void) {
 #include "pico/rand.h"
 #endif
 
-// Returns a SAMPLE in [-0.5, 0.5); a float build can also return 0.5.
+// Returns a SAMPLE in [-0.5, 0.5), from my_mrand48 so my_srand48 seeds both builds.
 inline static SAMPLE amy_get_random() {
 #ifndef AMY_USE_FIXEDPOINT
-    return ((float)drand48()) - 0.5f;
+    return (float)my_mrand48() * (1.0f / 4294967296.0f);
 #else
     //assert(RAND_MAX == 2147483647); // 2^31 - 1
     return SHIFTR((SAMPLE)my_mrand48(), (32 - S_FRAC_BITS));  // - F2S(0.5f);
@@ -953,7 +966,8 @@ SAMPLE compute_mod_noise(uint16_t osc) {
     float fstep = freq * (1.0f / mod_sr);  // LOCAL EDIT: folded divide
     SAMPLE amp = F2S(msynth[osc]->amp);
     PHASOR starting_phase = synth[osc]->phase;
-    synth[osc]->phase = P_WRAPPED_SUM(synth[osc]->phase, F2P(fstep));  // cycles per sec / calls per sec = cycles per call
+    // Wrapped: above one cycle a call it samples every call anyway, and F2P can't take >= 1.0.
+    synth[osc]->phase = P_WRAPPED_SUM(synth[osc]->phase, F2P(fstep - floorf(fstep)));  // cycles per sec / calls per sec = cycles per call
     if (fstep > 1.0f || synth[osc]->phase < starting_phase) {
         // phase wrapped, take new sample.
         synth[osc]->last_two[0] = MULA_SS(amy_get_random(), amp);
@@ -1304,7 +1318,6 @@ void wavetable_note_on(uint16_t osc, float freq) {
 
 // Structure of waveeditonlie wavetables.
 //const int CYCLES_PER_WAVETABLE = 64;
-// LOCAL EDIT (S3-Amysynth): wavetable pitch ladder, upstream PR candidate (the constants moved to amy.h).
 _Static_assert((1 << WAVETABLE_LOG2_SAMPLES_PER_CYCLE) == WAVETABLE_SAMPLES_PER_CYCLE,
                "WAVETABLE_LOG2_SAMPLES_PER_CYCLE (amy.h) is the log2 of WAVETABLE_SAMPLES_PER_CYCLE");
 
@@ -1324,7 +1337,6 @@ SAMPLE render_wavetable(SAMPLE* buf, uint16_t osc) {
         wavetable_preset = PCM_WAVETABLE_BASE;
     uint32_t sample_length;
     const int16_t *wavetable_samples = pcm_get_sample_ram_for_preset(wavetable_preset, &sample_length);
-    // LOCAL EDIT (S3-Amysynth): wavetable pitch ladder, upstream PR candidate.
     // A preset with rungs built is a lutset: pick the table for the osc's own
     // sharpest copy every block (pitch may move), and let unison_prepare pick
     // per group from the same set, as the saw does.
@@ -1334,8 +1346,8 @@ SAMPLE render_wavetable(SAMPLE* buf, uint16_t osc) {
         : NULL;
     unison_copy copies[AMY_UNISON_MAX];
     uint8_t n = unison_prepare(osc, copies, freq, last_amp, amp, lutset);
-    // LOCAL EDIT (S3-Amysynth): wavetable pitch ladder. The copies hold their
-    // tables now; the osc keeps no pointer into a preset's set past this block.
+    // The copies hold their tables now; the osc keeps no pointer into a
+    // preset's set past this block.
     synth[osc]->lut = NULL;
     if (wavetable_samples == NULL || sample_length < (2 * WAVETABLE_SAMPLES_PER_CYCLE)) {
         // We need at least two cycles to have something to crossfade.
@@ -1346,8 +1358,6 @@ SAMPLE render_wavetable(SAMPLE* buf, uint16_t osc) {
     float interp = MAX(0,
                        MIN(cycles_this_table - 1,
                            (cycles_this_table - 1) * msynth[osc]->duty));
-    // LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate. The per-copy
-    // frame below; floorf stays float (the earlier local edit).
     // A cluster's copies fan over unison_frame_spread of the table around the
     // osc's position (pos -0.5..0.5 in the group); near an end the fan shrinks
     // to the room on that side, so the copies never pile up on the end frame.
@@ -1370,7 +1380,7 @@ SAMPLE render_wavetable(SAMPLE* buf, uint16_t osc) {
                         cycles_this_table - 2);
         // fractional part, normally < 1.0, but == 1.0 for very end of table.
         copy_interp = copy_interp - cycle;
-        wavetable_lut.table = (copies[i].lut != NULL ? copies[i].lut->table : wavetable_samples)   // LOCAL EDIT (S3-Amysynth): wavetable pitch ladder, the copy's rung
+        wavetable_lut.table = (copies[i].lut != NULL ? copies[i].lut->table : wavetable_samples)   // the copy's rung, else the base table
                               + cycle * WAVETABLE_SAMPLES_PER_CYCLE;
         // Point to next cycle.
         next_lut.table = wavetable_lut.table + WAVETABLE_SAMPLES_PER_CYCLE;

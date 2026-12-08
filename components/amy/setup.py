@@ -5,7 +5,7 @@ import os
 import subprocess
 import sys
 # the c++ extension module
-sources = ['algorithms.c', 'amy.c', 'delay.c', 'envelope.c', 'filters.c', 'parse.c', 'sequencer.c', 'transfer.c', 'midi_mappings.c', 'custom.c', 'patches.c', 'libminiaudio-audio.c', 'oscillators.c', 'interp_partials.c', 'pcm.c', 'pyamy.c', 'log2_exp2.c', 'instrument.c', 'amy_midi.c', 'api.c', 'cv_trigger.c']
+sources = ['algorithms.c', 'amy.c', 'delay.c', 'envelope.c', 'filters.c', 'parse.c', 'sequencer.c', 'transfer.c', 'midi_mappings.c', 'custom.c', 'patches.c', 'libminiaudio-audio.c', 'oscillators.c', 'interp_partials.c', 'pcm.c', 'pyamy.c', 'log2_exp2.c', 'instrument.c', 'amy_midi.c', 'api.c', 'cv_trigger.c', 'note_output.c']
 
 for i in range(len(sources)):
 	sources[i] = "src/"+sources[i]
@@ -15,6 +15,8 @@ os.environ["CXX"] = "g++"
 
 comp_args = ["-I/opt/homebrew/include", "-DAMY_DEBUG", "-Wno-unused-but-set-variable", "-Wno-unreachable-code", "-DAMY_WAVETABLE"]
 link_args = ["-L/opt/homebrew/lib","-lpthread"]
+if os.environ.get("AMY_FLOAT_SAMPLES"):
+	comp_args.append("-DAMY_FLOAT_SAMPLES")
 
 # Bake the Gamma9001 drum banks (kits at patches 384-390) into the module, like
 # the web build: generate build/drums_bin.c from sounds/gamma9001/ and link it.

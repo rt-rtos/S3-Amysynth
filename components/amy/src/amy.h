@@ -413,7 +413,6 @@ enum coefs{
 #define AMY_WAVE_IS_PCM(w) ((w) == PCM || (w) == PCM_LEFT || (w) == PCM_RIGHT)
 
 // synth[].status values
-
 #define SYNTH_OFF 0
 #define SYNTH_AUDIBLE 1
 #define SYNTH_INAUDIBLE 2
@@ -566,13 +565,14 @@ enum params{
     UNISON_INTERVAL2,           // octaves from the osc's pitch to group 2
     UNISON_INTERVAL3,           // octaves from the osc's pitch to group 3
     UNISON_RANDOM,              // 1 = random start phases for copies 1..n-1
-    // LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate.
+    DX7_SCALE,                  // DX7 per-operator key/velocity scaling, packed (see DX7_SCALE_* below)
+    FX_LOWCUT_HZ,               // Per-bus (bus in delta.osc): low cut on what chorus/echo/reverb add
     UNISON_FRAME_SPREAD,        // WAVETABLE: the fraction of the table a group's copies fan over
     // LOCAL EDIT (S3-Amysynth, 2026-10-12, experimental): see amy_event.
     MOD_SYNTH_START,
     MOD_SYNTH_END = MOD_SYNTH_START + NUM_MOD_SOURCES,
     PHASE_WARP = MOD_SYNTH_END,
-    NO_PARAM
+    NO_PARAM                    // 210
 };
 // Before there were two mod sources there was just MOD_SOURCE; it names slot 0.
 #define MOD_SOURCE MOD_SOURCE_START
@@ -647,8 +647,8 @@ extern uint64_t profile_start_us;
     if(profiles[tag].calls) {\
         fprintf(stderr,"%40s: %10"PRIu32" calls %10"PRIu64"us total [%6.2f%% wall %6.2f%% render] %9"PRIu64"us per call\n", \
         profile_tag_name(tag), profiles[tag].calls, profiles[tag].us_total, \
-        ((float)(profiles[tag].us_total) / (float)(amy_get_us() - profile_start_us))*100.0, \
-        ((float)(profiles[tag].us_total) / (float)(profiles[AMY_RENDER].us_total))*100.0, \
+        (double)((float)(profiles[tag].us_total) / (float)(amy_get_us() - profile_start_us) * 100.0f), \
+        (double)((float)(profiles[tag].us_total) / (float)(profiles[AMY_RENDER].us_total) * 100.0f), \
         (profiles[tag].us_total)/profiles[tag].calls);\
     }
 
@@ -744,17 +744,15 @@ typedef struct amy_event {
     // Unison cluster: the unison_count copies are dealt into unison_groups
     // groups; copy j of group g renders at the osc's pitch + unison_offset
     // + j * unison_spacing octaves + the group's interval.
-    uint8_t unison_count;  // 1..AMY_UNISON_MAX copies, default 1
     float unison_spacing;  // octaves between adjacent copies, default 0
     float unison_offset;  // octaves from the osc's pitch to copy 0, default 0
     float unison_blend;  // weight of the outer copies, 0..1, default 1 (equal weights)
-    uint8_t unison_groups;  // 1..AMY_UNISON_GROUPS_MAX groups, default 1
     float unison_interval1;  // octaves from the osc's pitch to group 1, default 0
     float unison_interval2;  // octaves from the osc's pitch to group 2, default 0
     float unison_interval3;  // octaves from the osc's pitch to group 3, default 0
-    // LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate.
     float unison_frame_spread;  // WAVETABLE: fraction of the table a group's copies fan over, 0..1, default 0
     uint8_t unison_random;  // 1 = copies 1..n-1 start at random phases, default 0
+    int32_t dx7_scale;  // DX7 operator scaling, packed by dx7_scale_pack(); 0 = none
     // LOCAL EDIT (S3-Amysynth, 2026-10-12, experimental): moves the osc's
     // running phase without storing it, so later note-ons do not reset it
     // (trigger_phase both stores and moves). Struct-only: no wire letter.
@@ -762,6 +760,10 @@ typedef struct amy_event {
     uint16_t sample_offset;  // PCM: start this note-on at a sample offset within its block (0..AMY_BLOCK_SIZE-1)
     float fit_ticks;  // PCM: >0 = time-stretch to this many sequencer ticks; 0 = pitch-shift at original length; <0 = off
     uint16_t fit_search;  // PCM fit engine: grain alignment search half-width in frames (0 = off, unset = PCM_STRETCH_SEARCH)
+    // unison_count and unison_groups (see the unison block above) sit here to
+    // fill fit_search's padding before the next float.
+    uint8_t unison_count;  // 1..AMY_UNISON_MAX copies, default 1
+    uint8_t unison_groups;  // 1..AMY_UNISON_GROUPS_MAX groups, default 1
     float volume;  // event_only; the mixdown volume of `bus` (default bus 0)
     float pitch_bend;  // event_only
     float tempo;  // event_only
@@ -829,6 +831,7 @@ typedef struct amy_event {
     float echo_max_delay_ms;
     float echo_feedback;
     float echo_filter_coef;
+    float fx_lowcut_hz;
     float chorus_level;
     float chorus_max_delay;
     float chorus_lfo_freq;
@@ -923,19 +926,25 @@ struct synthinfo {
     float trigger_phase;
     // Unison cluster: copy j of group g renders at the osc's pitch
     // + unison_offset + j * unison_spacing octaves + the group's interval
-    // (unison_prepare()).
-    uint8_t unison_count;
+    // (unison_prepare()).  The uint8_t fields follow the floats, so they
+    // pack without padding.
     float unison_spacing;
     float unison_offset;
     float unison_blend;
-    uint8_t unison_groups;
     float unison_interval1;
     float unison_interval2;
     float unison_interval3;
-    // LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate.
     float unison_frame_spread;
+    uint8_t unison_count;
+    uint8_t unison_groups;
     uint8_t unison_random;
     uint16_t sample_offset;  // PCM note-on start offset in samples within its block
+    // DX7 operator scaling (algo sources only): the packed voice bytes, and the
+    // gain and envelope speed-up they work out to for the current note
+    // (dx7_scale_note_on(), at the algo osc's note-on).
+    int32_t dx7_scale;
+    float dx7_gain;
+    float dx7_eg_speed;
     float logratio;
     float portamento_alpha;
     float resonance;
@@ -997,6 +1006,26 @@ struct synthinfo {
     int last_filt_norm_bits;
 };
 
+// DX7 operator scaling (the dx7_scale param), one int: the seven per-operator
+// bytes of a DX7 voice that shape an operator by key and velocity.  bp is the
+// keyboard level scaling break point (0..99, 39 = C3), ldepth/rdepth the
+// scaling depth left/right of it (0..99), lcurve/rcurve the curves (0 -LIN,
+// 1 -EXP, 2 +EXP, 3 +LIN), rate the keyboard rate scaling (0..7) and vel the
+// key velocity sensitivity (0..7).  0 is no scaling.
+#define DX7_SCALE_NUM_FIELDS 7
+static inline int32_t dx7_scale_pack(const int *f) {
+    #define _DX7_CLAMP(v, hi) ((v) < 0 ? 0 : ((v) > (hi) ? (hi) : (v)))
+    return (int32_t)(_DX7_CLAMP(f[0], 99) | (_DX7_CLAMP(f[1], 99) << 7) | (_DX7_CLAMP(f[2], 99) << 14)
+                     | (_DX7_CLAMP(f[3], 3) << 21) | (_DX7_CLAMP(f[4], 3) << 23)
+                     | (_DX7_CLAMP(f[5], 7) << 25) | (_DX7_CLAMP(f[6], 7) << 28));
+    #undef _DX7_CLAMP
+}
+static inline void dx7_scale_unpack(int32_t packed, int *f) {
+    f[0] = packed & 127; f[1] = (packed >> 7) & 127; f[2] = (packed >> 14) & 127;
+    f[3] = (packed >> 21) & 3; f[4] = (packed >> 23) & 3;
+    f[5] = (packed >> 25) & 7; f[6] = (packed >> 28) & 7;
+}
+
 // Does the osc render a unison cluster: a LUT-kind osc whose config differs
 // from a single copy at its own pitch?
 static inline bool unison_active(const struct synthinfo *s) {
@@ -1025,6 +1054,7 @@ struct mod_synthinfo {
     uint16_t pcm_delay;  // Samples of silence to leave at the head of the note-on block (sample_offset).
     PHASOR fade_phase;   // PCM retrigger: where the note being replaced is, while it fades out.
     PHASOR fade_end;     // PCM retrigger: the position its fade reaches zero at; 0 = no fade running.
+    float fade_amp;      // PCM retrigger: the gain the note being replaced had, held while it fades.
 };
 
 
@@ -1217,6 +1247,16 @@ typedef struct echo_config {
 } echo_config_t;
 
 
+// Low cut on what a bus's chorus, echo and reverb add (bus_fx_lowcut in
+// filters.c): two first-order sections per channel, each {x[n-1], y[n-1]}.
+typedef struct fx_lowcut_state {
+    float hz;      // 3 dB point of the 12 dB/octave slope.  0 = off.
+    uint16_t fade; // Crossfade between the uncut effects (0, and the stage is off) and the cut ones.
+    SAMPLE coef;   // 1 - pole of each section (see fx_lowcut_set)
+    uint8_t coef_shift;  // Without a 64-bit product, coef is a mantissa: 1 - pole = coef * 2^-(16 + coef_shift).
+    SAMPLE state[AMY_MAX_CHANNELS][2][2];
+} fx_lowcut_state_t;
+
 // Per-bus parameters
 typedef struct bus_state {
     // State of fixed dc-blocking HPF
@@ -1228,6 +1268,12 @@ typedef struct bus_state {
     // dist_block's contract.
     dist_config_t dist;
     dist_state_t dist_state[AMY_MAX_CHANNELS];
+    // Output gain: where the last block left it, and the step per sample that takes this block
+    // to volume[bus], so a volume change is not a step in the output.  Unset until the bus's
+    // first block after start or reset, which takes its volume as it stands.
+    SAMPLE volume_scale;
+    SAMPLE volume_step;
+    fx_lowcut_state_t fx_lowcut;
 } bus_state_t;
 
 // global synth state
@@ -1270,9 +1316,6 @@ typedef struct global_state {
 
     // Buses
     bus_state_t **bus;  // max_buses entries, allocated at amy_start.
-
-    // Per-bus output gain, recomputed each block from volume[]; max_buses entries.
-    SAMPLE *volume_scale;
 
     // Smoothed microseconds per render execution.
     uint32_t render_us;
@@ -1362,6 +1405,7 @@ extern const uint16_t amy_num_algorithms;
 #define AMY_NUM_CUSTOM_ALGORITHMS 2
 void amy_set_custom_algorithm(uint8_t slot, const uint8_t ops[MAX_ALGO_OPS]);
 const uint8_t *amy_algorithm_ops(uint16_t index);
+void * malloc_caps_osc(uint32_t size, uint32_t flags);
 void amy_oom(const char *fmt, ...);
 // Bus numbers arrive unchecked from the API and the wire protocol ('y9' is
 // just an atoi), and every one of them ends up subscripting amy_global.bus[]
@@ -1371,8 +1415,12 @@ uint16_t amy_validate_bus(int bus);
 void config_reverb(uint16_t bus, float level, float liveness, float damping, float xover_hz);
 void config_chorus(uint16_t bus, float level, uint16_t max_delay, float lfo_freq, float depth);
 void config_echo(uint16_t bus, float level, float delay_ms, float max_delay_ms, float feedback, float filter_coef);
+void config_fx_lowcut(uint16_t bus, float hz);
+void fx_lowcut_set(fx_lowcut_state_t *lc, float hz);
+void bus_fx_lowcut(SAMPLE *buf, const SAMPLE *dry, fx_lowcut_state_t *lc);
 void osc_note_on(uint16_t osc, float initial_freq);
 void unison_note_on(uint16_t osc);
+void dx7_scale_note_on(uint16_t osc, uint16_t algo_osc);
 void chorus_note_on(float initial_freq);
 
 float map_60dB_to_01f(float lin);
@@ -1385,6 +1433,7 @@ SAMPLE cos_lut(SAMPLE x);
 
 
 float atoff(const char *s);
+int amy_snprint_float(char *s, size_t n, float v, int decimals, bool trim);  // parse.c: no doubles, no %f
 int8_t oscs_init();
 void alloc_osc(int osc, uint8_t *max_num_breakpoints_per_bpset_or_null);
 void free_osc(int osc);
@@ -1601,7 +1650,6 @@ SAMPLE render_external_audio_in(SAMPLE *buf, uint16_t osc, uint8_t channel);
 extern SAMPLE render_ks(SAMPLE * buf, uint16_t osc); 
 extern SAMPLE render_sine(SAMPLE * buf, uint16_t osc); 
 #ifdef AMY_WAVETABLE
-// LOCAL EDIT (S3-Amysynth): wavetable pitch ladder, upstream PR candidate (was const int in oscillators.c).
 // A wavetable is a run of single cycles of this length (waveeditonline's layout).
 #define WAVETABLE_SAMPLES_PER_CYCLE 256
 #define WAVETABLE_LOG2_SAMPLES_PER_CYCLE 8
@@ -1743,16 +1791,24 @@ extern void pulse_mod_trigger(uint16_t osc);
 extern void pcm_mod_trigger(uint16_t osc);
 extern void custom_mod_trigger(uint16_t osc);
 extern int16_t * pcm_load(uint16_t preset_number, uint32_t length, uint32_t samplerate, uint8_t channels, float midinote, uint32_t loopstart, uint32_t loopend);
-// LOCAL EDIT (S3-Amysynth): wavetable pitch ladder, upstream PR candidate.
 #ifdef AMY_WAVETABLE
-// Wavetable pitch ladders (docs/synth.md, WAVETABLE). build computes all of a
-// preset's rungs (a 64-frame table takes about 60 ms on a 240 MHz ESP32-S3) and
-// returns 0 when nothing was built; called again, it rewrites them in place
-// from the current table. Call build and free from a thread other than the
-// render thread, one at a time per preset, not while that preset is being
-// loaded or unloaded (build reads the table unlocked), and without the queue
-// lock: each takes the render lock to publish or take back the set, so a block
-// reads all of it or none. Unloading the preset frees its rungs the same way.
+// Wavetable pitch ladders (docs/synth.md, WAVETABLE; zW on the wire). build
+// computes all of a preset's rungs (a 64-frame table takes about 90 ms on a
+// 240 MHz ESP32-S3) on about 2 KB of the calling thread's stack and returns 0,
+// with a log line, when nothing was built: the preset is not a memory or
+// built-in wavetable preset, not a mono table of 16,384 samples, still being
+// written by a z load, unloaded or reloaded during the build (checked under
+// the render lock before anything is published), or there is no RAM.
+// Called again, it rewrites them in place from the current table, so a
+// block rendered meanwhile may read a rung half rewritten (publishing and
+// taking back the set are the atomic steps). Call build and free off the render
+// thread where there is another (on it a call works and the audio waits for
+// the build), one at a time per preset, not while that preset is being
+// loaded or unloaded (the check above covers the publish, not the unlocked
+// reads or an in-place rebuild's writes), and without the
+// queue lock: each takes the render lock to publish or take back the set, so a
+// block reads all of it or none. Unloading the preset, or loading new data on
+// its number (over a built-in wavetable too), frees its rungs the same way.
 #define AMY_WAVETABLE_LADDER_RUNGS 4
 extern int pcm_wavetable_ladder_build(uint16_t preset_number);
 extern void pcm_wavetable_ladder_free(uint16_t preset_number);
@@ -1797,7 +1853,6 @@ extern void reset_parametric(uint16_t bus);
 extern float dsps_sqrtf_f32_ansi(float f);
 extern int8_t dsps_biquad_gen_lpf_f32(SAMPLE *coeffs, float f, float qFactor);
 extern int8_t dsps_biquad_f32_ansi(const SAMPLE *input, SAMPLE *output, int len, SAMPLE *coef, SAMPLE *w);
-
 extern SAMPLE scan_max(SAMPLE* block, int len);
 // Use the esp32 optimized biquad filter if available
 #ifdef ESP_PLATFORM
@@ -1823,7 +1878,8 @@ extern SAMPLE scan_max(SAMPLE* block, int len);
 #endif
 #endif
 #define AMY_RENDER_TASK_COREID (0)
-#define AMY_FILL_BUFFER_TASK_COREID (1)
+// Single-core chips (ESP32-C3, -C6, -H2, -S2) have no core 1: pinning a task there fails at boot.
+#define AMY_FILL_BUFFER_TASK_COREID ((portNUM_PROCESSORS) > 1 ? 1 : 0)
 #define AMY_RENDER_TASK_STACK_SIZE (12 * 1024) // 8
 #define AMY_FILL_BUFFER_TASK_STACK_SIZE (16 * 1024) // 16
 #define AMY_RENDER_TASK_NAME      "amy_r_task"

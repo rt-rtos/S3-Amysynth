@@ -83,7 +83,18 @@ void amy_profiles_print() {}
 
 
 // Use the tiny built-in PCM set by default across platforms.
-#ifdef GAMMA9001
+#if defined(AMY_NO_BUILTIN_PCM)
+// No built-in samples, for targets short of flash (saves ~100 KB, ~265 KB
+// with AMY_WAVETABLE). With pcm_samples 0, AMY skips
+// pcm_init and doesn't render PCM oscillators at all.
+#define PCM_AMY_SAMPLE_RATE 22050
+const int16_t pcm[1] PROGMEM = {0};
+const uint16_t pcm_samples = 0;
+const uint16_t pcm_wavetable_base = 0;
+const uint16_t pcm_wavetable_samples = 0;
+const uint32_t pcm_wavetable_len = 0;
+const pcm_map_t pcm_map[1] PROGMEM = {{0, 0, 0, 0, 0}};
+#elif defined(GAMMA9001)
 // The Gamma9001 builds (Tulip, AMYboard, web) bake the full TR-808 bank as
 // their ROM set; the other Gamma9001 banks stream from gamma9001_pcm (pcm.c).
 #include "pcm_gamma808.h"
@@ -222,6 +233,15 @@ output_sample_type * output_block;
 
 
 
+// Alignment of each osc's state block and of its parts (alloc_osc).  The
+// block lives in PSRAM on ESP32-S3 boards, where render time depends on how
+// synthinfo, mod_synthinfo and the breakpoints sit on cache lines.  Unaligned,
+// where mod_synthinfo and the breakpoints landed followed sizeof(struct
+// synthinfo): a 12-byte change moved the AMYboard speedtest by +29us.
+// Aligned to 32 bytes it is ~33us faster.
+#define AMY_OSC_ALIGN 32u
+#define AMY_OSC_ROUND(x) (((x) + AMY_OSC_ALIGN - 1) & ~(AMY_OSC_ALIGN - 1))
+
 #ifndef MALLOC_CAPS_DEFINED
   #define MALLOC_CAPS_DEFINED
   void * malloc_caps(uint32_t size, uint32_t flags) {
@@ -248,6 +268,17 @@ output_sample_type * output_block;
   void * malloc_caps_block(uint32_t size, uint32_t flags) {
   #if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32S3)
     return heap_caps_aligned_alloc(16, (size + 15u) & ~15u, flags);
+  #else
+    return malloc_caps(size, flags);
+  #endif
+  }
+
+  // Allocator for each osc's state block (see alloc_osc), aligned to
+  // AMY_OSC_ALIGN.  Like malloc_caps_block it is a speed matter only, and
+  // free(p) is still the deallocator.
+  void * malloc_caps_osc(uint32_t size, uint32_t flags) {
+  #ifdef ESP_PLATFORM
+    return heap_caps_aligned_alloc(AMY_OSC_ALIGN, AMY_OSC_ROUND(size), flags);
   #else
     return malloc_caps(size, flags);
   #endif
@@ -520,6 +551,28 @@ void config_eq(uint16_t bus, SAMPLE eq_l, SAMPLE eq_m, SAMPLE eq_h) {
 }
 
 
+// fx_lowcut: what the bus's chorus, echo and reverb add is high-passed at
+// `hz`, 0 = off (bus_fx_lowcut in filters.c).
+static SAMPLE *fx_dry_block = NULL;   // The bus before those FX, while they run; one for all buses.
+
+void config_fx_lowcut(uint16_t bus, float hz) {
+    fx_lowcut_state_t *lc = &amy_global.bus[bus]->fx_lowcut;
+    if (!(hz > 0)) hz = 0;
+    if (hz > AMY_SAMPLE_RATE / 8.0f) hz = AMY_SAMPLE_RATE / 8.0f;  // Keeps 1 - pole < 0.5 (fx_lowcut_set).
+    if (hz > 0 && fx_dry_block == NULL) {
+        // Read and written on every sample while the cut runs: keep it in fast internal RAM where
+        // there is a choice (ram_caps_fbl is PSRAM on AMYboard).
+#ifdef MALLOC_CAP_INTERNAL
+        fx_dry_block = malloc_caps(AMY_BLOCK_SIZE * AMY_MAX_CHANNELS * sizeof(SAMPLE), MALLOC_CAP_INTERNAL);
+#endif
+        if (fx_dry_block == NULL)
+            fx_dry_block = malloc_caps(AMY_BLOCK_SIZE * AMY_MAX_CHANNELS * sizeof(SAMPLE), amy_global.config.ram_caps_fbl);
+        if (fx_dry_block == NULL) hz = 0;   // On OOM leave it off, as config_reverb does.
+    }
+    fx_lowcut_set(lc, hz);
+}
+
+
 void bus_reset(uint16_t bus) {
     config_eq(bus, F2S(1.0f), F2S(1.0f), F2S(1.0f));
     filters_init(bus);
@@ -530,17 +583,24 @@ void bus_reset(uint16_t bus) {
     amy_global.bus[bus]->dist.bits = 16;
     amy_global.bus[bus]->dist.rate = 1;
     amy_global.bus[bus]->dist.mix = 1.0f;
+    AMY_UNSET(amy_global.bus[bus]->volume_scale);
+    amy_global.bus[bus]->volume_step = 0;
     for (int c = 0; c < AMY_MAX_CHANNELS; ++c) {
         amy_global.bus[bus]->dist_state[c].hold = 0;
         amy_global.bus[bus]->dist_state[c].hold_count = 0;
         amy_global.bus[bus]->dist_state[c].hpf_yn1 = 0;
     }
 
+    config_fx_lowcut(bus, 0);
+    amy_global.bus[bus]->fx_lowcut.fade = 0;
     if (AMY_HAS_CHORUS) config_chorus(bus, CHORUS_DEFAULT_LEVEL, CHORUS_DEFAULT_MAX_DELAY, CHORUS_DEFAULT_LFO_FREQ, CHORUS_DEFAULT_MOD_DEPTH);
     if (AMY_HAS_REVERB) config_reverb(bus, REVERB_DEFAULT_LEVEL, REVERB_DEFAULT_LIVENESS, REVERB_DEFAULT_DAMPING, REVERB_DEFAULT_XOVER_HZ);
     if (AMY_HAS_ECHO)   config_echo(bus, S2F(ECHO_DEFAULT_LEVEL), ECHO_DEFAULT_DELAY_MS, ECHO_DEFAULT_MAX_DELAY_MS, S2F(ECHO_DEFAULT_FEEDBACK), S2F(ECHO_DEFAULT_FILTER_COEF));
 }
 
+
+// Bus volume is supposed to max out at 10, so scale by 0.1.
+#define BUS_VOLUME_SCALE(volume) MUL4_SS(F2S(0.1f), F2S(volume))
 
 void buses_reset() {
     for (int i = 0; i < amy_global.config.max_buses; ++i) {
@@ -569,11 +629,9 @@ int8_t global_init(amy_config_t c) {
     // fixed-width array any more.
     amy_global.volume = (float *)malloc_caps(sizeof(float) * amy_global.config.max_buses,
                                              amy_global.config.ram_caps_synth);
-    amy_global.volume_scale = (SAMPLE *)malloc_caps(sizeof(SAMPLE) * amy_global.config.max_buses,
-                                                    amy_global.config.ram_caps_synth);
     amy_global.bus = (bus_state_t **)malloc_caps(sizeof(bus_state_t *) * amy_global.config.max_buses,
                                                  amy_global.config.ram_caps_synth);
-    if (amy_global.volume == NULL || amy_global.volume_scale == NULL || amy_global.bus == NULL) {
+    if (amy_global.volume == NULL || amy_global.bus == NULL) {
         fprintf(stderr, "unable to alloc %d buses\n", amy_global.config.max_buses);
         return -1;
     }
@@ -621,12 +679,12 @@ int8_t global_init(amy_config_t c) {
 
 void global_deinit(void) {
     for (int bus = 0; bus < amy_global.config.max_buses; ++bus)  filters_deinit(bus);
+    free(fx_dry_block);
+    fx_dry_block = NULL;
     free(amy_global.bus[0]);  // One allocation for every bus_state; bus[i] points into it.
     free(amy_global.bus);
-    free(amy_global.volume_scale);
     free(amy_global.volume);
     amy_global.bus = NULL;
-    amy_global.volume_scale = NULL;
     amy_global.volume = NULL;
 }
 
@@ -654,19 +712,32 @@ float drive_of_logdrive(float logdrive) {
 
 // Convert to and from the log-frequency scale.
 // A log-frequency scale is good for summing control inputs.
+
+// Control inputs combine in log space, so a 0 Hz const (ZERO_HZ_LOG_VAL) reaches
+// freq_of_logfreq as ZERO_HZ_LOG_VAL plus a few octaves of note, bend, EG or LFO:
+// any logfreq this low (440 Hz * 2^-28, ~1.6 uHz) is 0 Hz.  Lower would also
+// over-shift exp2_lut.
+#define MIN_FREQ_LOGFREQ -28.0f
+
 float logfreq_of_freq(float freq) {
-    // logfreq is defined as log_2(freq / 8.18 Hz)
-    //if (freq==0) return ZERO_HZ_LOG_VAL;
-    // Actually, special-case zero to mean middle C, for convenience.
-    // Negative frequencies (possible from wire messages) get the same
-    // treatment; log2 of them is undefined.
-    if (freq<=0) return 0;  // i.e. == logfreq_of_freq(ZERO_LOGFREQ_IN_HZ).
+    // logfreq is defined as log_2(freq / ZERO_LOGFREQ_IN_HZ)
+    // 0 Hz means 0 Hz -- an osc that holds its phase, whatever the other
+    // coefficients add.  Negative frequencies (possible from wire messages)
+    // get the same treatment; log2 of them is undefined.
+    if (freq<=0) return ZERO_HZ_LOG_VAL;
     //return log2f(freq / ZERO_LOGFREQ_IN_HZ);
     return 2.0f + S2F(log2_lut(F2S(freq / (4 * ZERO_LOGFREQ_IN_HZ))));
 }
 
+// exp2_lut's SAMPLE result tops out below 256, 8 octaves above logfreq 2, so
+// freq_of_logfreq clamps here (440 Hz * 2^9, ~225 kHz).  Higher -- wire junk, a
+// huge pitch bend -- overflowed: garbage in fixed point, and with float SAMPLEs
+// an inf frequency, then a NaN phase, whose (int) LUT index is INT_MIN on x86.
+#define MAX_FREQ_LOGFREQ 9.0f
+
 float freq_of_logfreq(float logfreq) {
-    if (logfreq==ZERO_HZ_LOG_VAL) return 0;
+    if (logfreq <= MIN_FREQ_LOGFREQ) return 0;
+    if (!(logfreq < MAX_FREQ_LOGFREQ)) logfreq = MAX_FREQ_LOGFREQ;  // catches NaN too
     //return ZERO_LOGFREQ_IN_HZ * exp2f(logfreq);
     // Use fixed-point, but max val is 256 (which is 112 kHz after multiplying by 440), so scale down by 4.
     return (4 * ZERO_LOGFREQ_IN_HZ) * S2F(exp2_lut(F2S(logfreq - 2.0f)));
@@ -843,6 +914,7 @@ void amy_event_to_deltas_queue(amy_event *e, uint16_t base_osc, uint16_t oscs_pe
         EVENT_TO_DELTA_F(echo_delay_ms, ECHO_DELAY_MS)
         EVENT_TO_DELTA_F(echo_feedback, ECHO_FEEDBACK)
         EVENT_TO_DELTA_F(echo_filter_coef, ECHO_FILTER_COEF)
+        EVENT_TO_DELTA_F(fx_lowcut_hz, FX_LOWCUT_HZ)
         EVENT_TO_DELTA_F(chorus_max_delay, CHORUS_MAX_DELAY)   // set MAX_DELAY first
         EVENT_TO_DELTA_F(chorus_level, CHORUS_LEVEL)
         EVENT_TO_DELTA_F(chorus_lfo_freq, CHORUS_LFO_FREQ)
@@ -947,9 +1019,9 @@ void amy_event_to_deltas_queue(amy_event *e, uint16_t base_osc, uint16_t oscs_pe
     EVENT_TO_DELTA_F(unison_interval1, UNISON_INTERVAL1)
     EVENT_TO_DELTA_F(unison_interval2, UNISON_INTERVAL2)
     EVENT_TO_DELTA_F(unison_interval3, UNISON_INTERVAL3)
-    // LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate.
     EVENT_TO_DELTA_F(unison_frame_spread, UNISON_FRAME_SPREAD)
     EVENT_TO_DELTA_I(unison_random, UNISON_RANDOM)
+    EVENT_TO_DELTA_I(dx7_scale, DX7_SCALE)
     EVENT_TO_DELTA_F(phase_warp, PHASE_WARP)  // LOCAL EDIT (S3-Amysynth): see amy_event.
     EVENT_TO_DELTA_I(sample_offset, SAMPLE_OFFSET)
     EVENT_TO_DELTA_F(fit_ticks, FIT)
@@ -1095,6 +1167,7 @@ void reset_modosc(struct mod_synthinfo *pmsynth) {
         pmsynth->state = 0;
         pmsynth->pcm_delay = 0;
         pmsynth->fade_end = 0;
+        pmsynth->fade_amp = 0;
     }
 }
 
@@ -1224,8 +1297,11 @@ void reset_osc_params(struct synthinfo *psynth) {
     psynth->unison_interval1 = 0;
     psynth->unison_interval2 = 0;
     psynth->unison_interval3 = 0;
-    psynth->unison_frame_spread = 0;  // LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate.
+    psynth->unison_frame_spread = 0;
     psynth->unison_random = 0;
+    psynth->dx7_scale = 0;
+    psynth->dx7_gain = 1.0f;
+    psynth->dx7_eg_speed = 1.0f;
     AMY_UNSET(psynth->sample_offset);
     AMY_UNSET(psynth->logratio);
     psynth->portamento_alpha = 0;
@@ -1341,9 +1417,12 @@ void alloc_osc(int osc, uint8_t *max_num_breakpoints) {
     }
     int total_num_breakpoints = 0;
     for (int i=0; i < MAX_BREAKPOINT_SETS; ++i)  total_num_breakpoints += max_num_breakpoints[i];
-    uint8_t *ptr = malloc_caps(sizeof(struct synthinfo) + sizeof(struct mod_synthinfo)
-                               + total_num_breakpoints * (sizeof(float) + sizeof(uint32_t)),
-                               amy_global.config.ram_caps_oscs);
+    // synthinfo, mod_synthinfo and the breakpoints share one block, each part
+    // starting on an AMY_OSC_ALIGN boundary.
+    size_t msynth_offset = AMY_OSC_ROUND(sizeof(struct synthinfo));
+    size_t breakpoint_offset = msynth_offset + AMY_OSC_ROUND(sizeof(struct mod_synthinfo));
+    uint8_t *ptr = malloc_caps_osc(breakpoint_offset + total_num_breakpoints * (sizeof(float) + sizeof(uint32_t)),
+                                   amy_global.config.ram_caps_oscs);
     // On OOM leave the osc NULL; the voice goes silent instead of crashing.
     if (ptr == NULL) {
         amy_oom("alloc_osc: out of memory allocating osc %d\n", osc);
@@ -1352,9 +1431,9 @@ void alloc_osc(int osc, uint8_t *max_num_breakpoints) {
         return;
     }
     synth[osc] = (struct synthinfo *)ptr;
-    msynth[osc] = (struct mod_synthinfo *)(ptr + sizeof(struct synthinfo));
+    msynth[osc] = (struct mod_synthinfo *)(ptr + msynth_offset);
     // Point to the breakpoint sets.
-    uint8_t *breakpoint_area = ptr + sizeof(struct synthinfo) + sizeof(struct mod_synthinfo);
+    uint8_t *breakpoint_area = ptr + breakpoint_offset;
     for (int i=0; i < MAX_BREAKPOINT_SETS; ++i) {
         synth[osc]->max_num_breakpoints[i] = max_num_breakpoints[i];
         synth[osc]->breakpoint_times[i] = (uint32_t *)breakpoint_area;
@@ -1510,10 +1589,11 @@ int8_t oscs_init() {
     return 0;
 }
 
+#ifdef AMY_DEBUG
 void fprint_combo_coefs(char *name, const float *coefs) {
     fprintf(stderr, "  %s:", name);
     for (int i=0; i < NUM_COMBO_COEFS; ++i) {
-        fprintf(stderr, " %.3f", coefs[i]);
+        fprintf(stderr, " %.3f", (double)coefs[i]);
     }
     fprintf(stderr, "\n");
 }
@@ -1528,7 +1608,7 @@ void print_osc_debug(uint16_t i /* osc */, bool show_eg) {
     }
     fprintf(stderr,"osc %" PRIu16 ": status %" PRIu8 " role %" PRIu8 " wave %" PRIu16 " mode %" PRIu16 " mod_source %" PRIu16 ",%" PRIu16 " velocity %f logratio %f feedback %f filtype %" PRIu8 " resonance %f portamento_alpha %f chained %" PRIu16 " algo %" PRIu8 " algo_source %" PRIu16 ",%" PRIu16 ",%" PRIu16 ",%" PRIu16 ",%" PRIu16 ",%" PRIu16 "  \n",
             i, synth[i]->status, synth[i]->role, synth[i]->wave, synth[i]->mode, synth[i]->mod_source[0], synth[i]->mod_source[1],
-            synth[i]->velocity, synth[i]->logratio, synth[i]->feedback, synth[i]->filter_type, synth[i]->resonance, synth[i]->portamento_alpha, synth[i]->chained_osc,
+            (double)synth[i]->velocity, (double)synth[i]->logratio, (double)synth[i]->feedback, synth[i]->filter_type, (double)synth[i]->resonance, (double)synth[i]->portamento_alpha, synth[i]->chained_osc,
             is_algo ? synth[i]->algorithm : 0,
             algo_src[0], algo_src[1], algo_src[2], algo_src[3], algo_src[4], algo_src[5] );
     fprint_combo_coefs("amp_coefs", synth[i]->amp_coefs);
@@ -1543,11 +1623,11 @@ void print_osc_debug(uint16_t i /* osc */, bool show_eg) {
         for(uint8_t j=0;j<MAX_BREAKPOINT_SETS;j++) {
             fprintf(stderr,"  eg%" PRIu8 " (type %" PRIu8 "): ", j, synth[i]->eg_type[j]);
             for(uint8_t k=0;k<synth[i]->max_num_breakpoints[j];k++) {
-                fprintf(stderr,"%" PRIi32 ": %f ", synth[i]->breakpoint_times[j][k], synth[i]->breakpoint_values[j][k]);
+                fprintf(stderr,"%" PRIi32 ": %f ", synth[i]->breakpoint_times[j][k], (double)synth[i]->breakpoint_values[j][k]);
             }
             fprintf(stderr,"\n");
         }
-        fprintf(stderr,"mod osc %" PRIu16 ": amp: %f, logfreq %f duty %f filter_logfreq %f resonance %f fb/bw %f pan %f state %" PRIu16 "\n", i, msynth[i]->amp, msynth[i]->logfreq, msynth[i]->duty, msynth[i]->filter_logfreq, msynth[i]->resonance, msynth[i]->feedback, msynth[i]->pan, msynth[i]->state);
+        fprintf(stderr,"mod osc %" PRIu16 ": amp: %f, logfreq %f duty %f filter_logfreq %f resonance %f fb/bw %f pan %f state %" PRIu16 "\n", i, (double)msynth[i]->amp, (double)msynth[i]->logfreq, (double)msynth[i]->duty, (double)msynth[i]->filter_logfreq, (double)msynth[i]->resonance, (double)msynth[i]->feedback, (double)msynth[i]->pan, msynth[i]->state);
     }
 }
 
@@ -1565,7 +1645,7 @@ void show_debug(uint8_t type) {
         uint16_t q = amy_global.delta_qsize;
         if(q > 25) q = 25;
         for(uint16_t i=0;i<q;i++) {
-            fprintf(stderr,"%" PRIu16 " time %" PRIu32 " osc %" PRIu16 " param %d - %f %" PRIu32 "\n", i, ptr->time, ptr->osc, ptr->param, ptr->data.f, ptr->data.i);
+            fprintf(stderr,"%" PRIu16 " time %" PRIu32 " osc %" PRIu16 " param %d - %f %" PRIu32 "\n", i, ptr->time, ptr->osc, ptr->param, (double)ptr->data.f, ptr->data.i);
             ptr = ptr->next;
         }
         fprintf(stderr, "deltas_queue len %" PRIi32 ", free len %" PRIi32 "\n", delta_list_len(amy_global.delta_queue), delta_num_free());
@@ -1578,8 +1658,8 @@ void show_debug(uint8_t type) {
         // max_buses is, which reads past the end of a build with fewer.
         fprintf(stderr, "global: volume");
         for (int bus = 0; bus < amy_global.config.max_buses; ++bus)
-            fprintf(stderr, " %.3f", amy_global.volume[bus]);
-        fprintf(stderr, " bend %f bus 0 eq: %f %f %f \n", amy_global.pitch_bend, S2F(amy_global.bus[0]->eq.eq[0]), S2F(amy_global.bus[0]->eq.eq[1]), S2F(amy_global.bus[0]->eq.eq[2]));
+            fprintf(stderr, " %.3f", (double)amy_global.volume[bus]);
+        fprintf(stderr, " bend %f bus 0 eq: %f %f %f \n", (double)amy_global.pitch_bend, (double)S2F(amy_global.bus[0]->eq.eq[0]), (double)S2F(amy_global.bus[0]->eq.eq[1]), (double)S2F(amy_global.bus[0]->eq.eq[2]));
         for(uint16_t i=0;i<10 /* AMY_OSCS */;i++) {
             print_osc_debug(i, (type > 3) /* show_eg */);
         }
@@ -1610,6 +1690,16 @@ void show_debug(uint8_t type) {
         fprintf(stderr, "\n");
     }
 }
+#else
+// Without AMY_DEBUG the debug dumps are stubs. They print floats, and a float
+// passed to printf is a double: on single-precision-FPU targets that links
+// software-double code, and needs a C library whose printf has %f.
+void print_osc_debug(uint16_t i, bool show_eg) { (void)i; (void)show_eg; }
+void show_debug(uint8_t type) {
+    (void)type;
+    fprintf(stderr, "show_debug: AMY was built without AMY_DEBUG\n");
+}
+#endif // AMY_DEBUG
 
 void oscs_deinit() {
     cv_from_osc_deinit();
@@ -1845,11 +1935,10 @@ void play_delta(struct delta *d) {
         }
     }
     if(d->param == WAVE) {
+        // A switch to another wave drops the old wave's table; the saw, pulse
+        // and triangle pick theirs when it is NULL.
+        if (synth[d->osc]->wave != d->data.i) synth[d->osc]->lut = NULL;
         synth[d->osc]->wave = d->data.i;
-        // LOCAL EDIT (S3-Amysynth): wavetable pitch ladder, upstream PR candidate.
-        // The old wave's table (a wavetable's may be a preset's rung) is not the
-        // new wave's; the saw, pulse and triangle pick theirs when it is NULL.
-        synth[d->osc]->lut = NULL;
         // A wave with kind-specific config claims the union; any other wave
         // leaves it alone (nothing reads it).
         uint8_t kind = wave_kind_of_wave(synth[d->osc]->wave);
@@ -1911,9 +2000,9 @@ void play_delta(struct delta *d) {
     DELTA_TO_SYNTH_F_CLAMPED(UNISON_INTERVAL1, unison_interval1, -AMY_UNISON_MAX_OCTAVES, AMY_UNISON_MAX_OCTAVES)
     DELTA_TO_SYNTH_F_CLAMPED(UNISON_INTERVAL2, unison_interval2, -AMY_UNISON_MAX_OCTAVES, AMY_UNISON_MAX_OCTAVES)
     DELTA_TO_SYNTH_F_CLAMPED(UNISON_INTERVAL3, unison_interval3, -AMY_UNISON_MAX_OCTAVES, AMY_UNISON_MAX_OCTAVES)
-    // LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate.
     DELTA_TO_SYNTH_F_CLAMPED(UNISON_FRAME_SPREAD, unison_frame_spread, 0.0f, 1.0f)
     DELTA_TO_SYNTH_I_CLAMPED(UNISON_RANDOM, unison_random, 0, 1)
+    DELTA_TO_SYNTH_I(DX7_SCALE, dx7_scale)
     if (d->param >= UNISON_COUNT && d->param <= UNISON_RANDOM) unison_claim_kind(d->osc);
     // A mid-note change of count, groups or an interval respreads the copies
     // from copy 0, as at note-on, not from where they were left.
@@ -2125,11 +2214,15 @@ void play_delta(struct delta *d) {
     if(d->param == TEMPO) {
         // Reject zero/negative/NaN tempo: sequencer_recompute divides by it.
         if (d->data.f > 0) { amy_global.tempo = d->data.f; sequencer_recompute(); }
-        else fprintf(stderr, "bad tempo %f ignored\n", d->data.f);
+        else {
+            char t[24];
+            amy_snprint_float(t, sizeof(t), d->data.f, 6, false);
+            fprintf(stderr, "bad tempo %s ignored\n", t);
+        }
     }
-    if(d->param == EQ_L) amy_global.bus[bus]->eq.eq[0] = F2S(powf(10, d->data.f / 20.0));
-    if(d->param == EQ_M) amy_global.bus[bus]->eq.eq[1] = F2S(powf(10, d->data.f / 20.0));
-    if(d->param == EQ_H) amy_global.bus[bus]->eq.eq[2] = F2S(powf(10, d->data.f / 20.0));
+    if(d->param == EQ_L) amy_global.bus[bus]->eq.eq[0] = F2S(powf(10, d->data.f / 20.0f));
+    if(d->param == EQ_M) amy_global.bus[bus]->eq.eq[1] = F2S(powf(10, d->data.f / 20.0f));
+    if(d->param == EQ_H) amy_global.bus[bus]->eq.eq[2] = F2S(powf(10, d->data.f / 20.0f));
     if(d->param == EQ_L || d->param == EQ_M || d->param == EQ_H) parametric_eq_update(bus);
     if(d->param == ECHO_LEVEL) config_echo(bus, d->data.f, AMY_UNSET_FLOAT, AMY_UNSET_FLOAT, AMY_UNSET_FLOAT, AMY_UNSET_FLOAT);
     if(d->param == ECHO_DELAY_MS) config_echo(bus, AMY_UNSET_FLOAT, d->data.f, AMY_UNSET_FLOAT, AMY_UNSET_FLOAT, AMY_UNSET_FLOAT);
@@ -2144,6 +2237,7 @@ void play_delta(struct delta *d) {
     if(d->param == REVERB_LIVENESS) config_reverb(bus, AMY_UNSET_FLOAT, d->data.f, AMY_UNSET_FLOAT, AMY_UNSET_FLOAT);
     if(d->param == REVERB_DAMPING) config_reverb(bus, AMY_UNSET_FLOAT, AMY_UNSET_FLOAT, d->data.f, AMY_UNSET_FLOAT);
     if(d->param == REVERB_XOVER_HZ) config_reverb(bus, AMY_UNSET_FLOAT, AMY_UNSET_FLOAT, AMY_UNSET_FLOAT, d->data.f);
+    if(d->param == FX_LOWCUT_HZ) config_fx_lowcut(bus, d->data.f);
     // Per-bus distortion: same range rules as the per-osc stage (clamped here
     // so dist_process_bus doesn't range-check per block).
     if(d->param == BUS_DIST_CLIP_EN) {
@@ -2324,7 +2418,7 @@ AMY_IRAM_ATTR float amp_combine_controls(float *controls, float *coefs) {
         float val = controls[i];
         if (i == COEF_CONST)  {val = coef; coef = 1.0f;}   // coef[CONST] is always 1.0f, so swap them.  We're going to map the val.
         if (i != COEF_MOD0 && i != COEF_MOD1) {
-            val = map_60dB_to_01f(MAX(0, val)) - 1.0;    // const, vel, eg0, eg1 get log-compressed.
+            val = map_60dB_to_01f(MAX(0, val)) - 1.0f;    // const, vel, eg0, eg1 get log-compressed.
             // make 0 mean "no amp" and 1 mean "regular (full) amp".
         }
         result += coef * val;
@@ -2463,8 +2557,8 @@ AMY_IRAM_ATTR void mix_with_pan(SAMPLE *stereo_dest, SAMPLE *mono_src, float pan
         float rgain_start = rgain_of_pan(pan_start) * level;
         SAMPLE gain_l = F2S(lgain_start);
         SAMPLE gain_r = F2S(rgain_start);
-        SAMPLE d_gain_l = F2S((lgain_of_pan(pan_end) * level - lgain_start)) >> BLOCK_SIZE_BITS;
-        SAMPLE d_gain_r = F2S((rgain_of_pan(pan_end) * level - rgain_start)) >> BLOCK_SIZE_BITS;
+        SAMPLE d_gain_l = SHIFTR(F2S(lgain_of_pan(pan_end) * level - lgain_start), BLOCK_SIZE_BITS);
+        SAMPLE d_gain_r = SHIFTR(F2S(rgain_of_pan(pan_end) * level - rgain_start), BLOCK_SIZE_BITS);
         for(uint16_t i=0;i<AMY_BLOCK_SIZE;i++) {
             stereo_dest[i] += MUL8_SS(gain_l, mono_src[i]);
             stereo_dest[AMY_BLOCK_SIZE + i] += MUL8_SS(gain_r, mono_src[i]);
@@ -2675,11 +2769,13 @@ AMY_IRAM_ATTR void amy_render(uint16_t start, uint16_t end, uint8_t core) {
         }
     }
 
+#ifdef AMY_DEBUG  // debug_flag is set by show_debug
     if (amy_global.debug_flag) {
         amy_global.debug_flag = 0;  // Only do this once each time debug_flag is set.
         SAMPLE smax = scan_max(fbl[core][0 /* bus */], AMY_BLOCK_SIZE);
-        fprintf(stderr, "time %" PRIu32 " core %d bus 0 max_max=%.3f post-eq max=%.3f\n", amy_global.total_samples, core, S2F(max_max), S2F(smax));
+        fprintf(stderr, "time %" PRIu32 " core %d bus 0 max_max=%.3f post-eq max=%.3f\n", amy_global.total_samples, core, (double)S2F(max_max), (double)S2F(smax));
     }
+#endif
 
     // LOCAL EDIT (S3-Amysynth, 2026-06-17): release amy_queue_lock. See AMY-EDITS.md.
     amy_release_lock();
@@ -2824,6 +2920,10 @@ AMY_IRAM_ATTR int16_t * amy_fill_buffer() {
         if (amy_global.bus[bus]->eq.eq[0] != F2S(1.0f) || amy_global.bus[bus]->eq.eq[1] != F2S(1.0f) || amy_global.bus[bus]->eq.eq[2] != F2S(1.0f)) {
             parametric_eq_process(bus, fbl[0][bus]);
         }
+        // fx_lowcut: keep the bus as it stands before chorus, echo and reverb.
+        bool fx_lowcut = amy_global.bus[bus]->fx_lowcut.hz > 0 || amy_global.bus[bus]->fx_lowcut.fade;
+        if (fx_lowcut)
+            memcpy(fx_dry_block, fbl[0][bus], AMY_BLOCK_SIZE * AMY_NCHANS * sizeof(SAMPLE));
         if(AMY_HAS_CHORUS) {
             // apply per-bus chorus.
             if(amy_global.bus[bus]->chorus.level > 0 && amy_global.bus[bus]->chorus.chorus_delay_lines[0] != NULL) {
@@ -2857,6 +2957,10 @@ AMY_IRAM_ATTR int16_t * amy_fill_buffer() {
                 }
             }
         }
+        if (fx_lowcut) {
+            // ... and high-pass what they added to it.
+            bus_fx_lowcut(fbl[0][bus], fx_dry_block, &amy_global.bus[bus]->fx_lowcut);
+        }
         if(amy_global.config.amy_external_bus_postprocess_hook != NULL) {
             amy_global.config.amy_external_bus_postprocess_hook(bus, fbl[0][bus], AMY_BLOCK_SIZE);
         }
@@ -2876,17 +2980,31 @@ AMY_IRAM_ATTR int16_t * amy_fill_buffer() {
         }, bus, fbl[0][bus], AMY_BLOCK_SIZE, AMY_NCHANS);
         #endif
     }  // end of per-bus FX
-    // global volume is supposed to max out at 10, so scale by 0.1.
-    SAMPLE *volume_scale = amy_global.volume_scale;  // max_buses long, allocated at start.
-    for (int bus = 0; bus <= amy_global.highest_bus; ++bus)
-        volume_scale[bus] = MUL4_SS(F2S(0.1f), F2S(amy_global.volume[bus]));
+    // Each bus's gain moves from where the last block left it to its volume across this block:
+    // one step at the block edge is a click under a sounding note.
+    // A bus's volume_scale is its running gain: it starts the block at target - AMY_BLOCK_SIZE * step
+    // (where the last block left it, up to the step's rounding) and takes one step per sample, so
+    // it ends the block exactly on target.
+    bus_state_t *buses = amy_global.bus[0];  // One allocation for every bus_state (see global_init).
+    bool ramping = false;  // Any bus's gain moving this block?  Usually not: then skip the steps.
+    for (int bus = 0; bus <= amy_global.highest_bus; ++bus) {
+        bus_state_t *b = &buses[bus];
+        SAMPLE target = BUS_VOLUME_SCALE(amy_global.volume[bus]);
+        // A bus that has not rendered since start or reset takes its volume as it stands.
+        b->volume_step = AMY_IS_UNSET(b->volume_scale) ? 0 : (target - b->volume_scale) / AMY_BLOCK_SIZE;
+        b->volume_scale = target - AMY_BLOCK_SIZE * b->volume_step;
+        if (b->volume_step != 0) ramping = true;
+    }
     for(int16_t i=0; i < AMY_BLOCK_SIZE; ++i) {
+        if (ramping)
+            for (int bus = 0; bus <= amy_global.highest_bus; ++bus)
+                buses[bus].volume_scale += buses[bus].volume_step;
         for (int16_t c=0; c < AMY_NCHANS; ++c) {
 
             SAMPLE fsample = 0;
             for (int bus = 0; bus <= amy_global.highest_bus; ++bus) {
                 // Convert the mixed sample into the int16 range, applying overall gain.
-                fsample += MUL8_SS(volume_scale[bus], fbl[0][bus][i + c * AMY_BLOCK_SIZE]);
+                fsample += MUL8_SS(buses[bus].volume_scale, fbl[0][bus][i + c * AMY_BLOCK_SIZE]);
             }
 
             // One-pole high-pass filter to remove large low-frequency excursions from
@@ -2907,6 +3025,11 @@ AMY_IRAM_ATTR int16_t * amy_fill_buffer() {
                 fsample = -fsample;
             }
 
+#ifndef AMY_USE_FIXEDPOINT
+            // With float SAMPLEs S2L is an (int) cast: keep it in range (and NaN
+            // out) -- anything this big hard-clips anyway.
+            if (!(fsample < 2.0f)) fsample = 2.0f;
+#endif
             int32_t uintval = S2L(fsample);
             if (uintval >= FIRST_NONLIN) {
                 if (uintval >= FIRST_HARDCLIP) {
@@ -2918,8 +3041,6 @@ AMY_IRAM_ATTR int16_t * amy_fill_buffer() {
             int16_t sample;
 
             // TODO -- the esp stuff here could sit outside of AMY
-            // LOCAL EDIT (S3-Amysynth): no ESP halving; it undid MSB-slot I2S read one bit late
-            // by I2S-format DACs, now framed as Philips in esp32_setup_i2s() (#1169).
             // Teensy 4.x: drop a bit to stop hard wrapping through AudioOutputPT8211 (#425); the cause there is not known.
 #if defined(__IMXRT1062__)
             uintval >>= 1;
@@ -2929,6 +3050,12 @@ AMY_IRAM_ATTR int16_t * amy_fill_buffer() {
             } else {
               sample = -uintval;
             }
+#ifdef ESP_PLATFORM
+            // PCM510x DACs (AMYboard, Tulip) go into analog mute after ~1024 all-zero
+            // samples, which makes the noise floor audibly gate on and off.  Never emit
+            // exact zero: 1 LSB is inaudible and keeps the DAC awake.
+            if (sample == 0) sample = 1;
+#endif
             if(AMY_NCHANS == 1) {
 #ifdef ESP_PLATFORM
                     // esp32's i2s driver has this bug

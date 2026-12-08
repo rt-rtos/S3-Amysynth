@@ -69,16 +69,16 @@ int8_t dsps_biquad_gen_lpf_f32(SAMPLE *coeffs, float f, float qFactor)
     // Where exactly are those poles?  Impose minima on (1 - r) and w0.
     float r = -99, ww = 0;
     if (false && a2 > 0) { 
-        printf("before: r %f a %f %f %f\n", sqrtf(a2 / a0), a0, a1, a2);
+        printf("before: r %f a %f %f %f\n", (double)sqrtf(a2 / a0), (double)a0, (double)a1, (double)a2);
         // Limit how close complex poles can get to the unit circle.
         r = MIN(0.99f, sqrtf(a2 / a0));
         float alphadash = (1 - r * r) / (1 + r * r);
         float cosww = c / sqrtf(1 - alphadash * alphadash);
-        if (fabs(cosww) < 1.0) {
+        if (fabsf(cosww) < 1.0f) {
             ww = acosf(cosww);
             a1 = a0 * (-2 * r * cosf(ww));
             a2 = a0 * r * r;
-            printf(" after: r %f a %f %f %f\n", r, a0, a1, a2);
+            printf(" after: r %f a %f %f %f\n", (double)r, (double)a0, (double)a1, (double)a2);
         }
     }
 
@@ -211,7 +211,6 @@ int8_t dsps_biquad_gen_notch_f32(SAMPLE *coeffs, float f, float qFactor)
 #define FILT_MUL_SS(a, b) SMULR6(a, b)
 #endif
 
-// LOCAL EDIT (S3-Amysynth): high-word biquad multiply (upstream PR candidate)
 // FILT_MUL_SS for a coefficient fixed across a loop.  SMUL64R's shift does not land
 // on a word boundary, so it needs both words of the product and shifts to join them.
 // Moving that shift into the coefficient, once, leaves just the high word, with the
@@ -310,7 +309,6 @@ int8_t dsps_biquad_f32_ansi_commuted(const SAMPLE *input, SAMPLE *output, int le
     return 0;
 }
 
-// LOCAL EDIT (S3-Amysynth): high-word biquad multiply (upstream PR candidate)
 // Each loop below is written once and expanded for both multiplies.
 #define BIQUAD_SPLIT_FB_LOOP(MUL) \
     for (int i = 0 ; i < len ; i++) { \
@@ -378,12 +376,14 @@ AMY_IRAM_ATTR SAMPLE scan_max(SAMPLE* block, int len) {
 // 16 bit pseudo floating-point multiply.
 // See https://colab.research.google.com/drive/1_uQto5WSVMiSPHQ34cHbCC6qkF614EoN#scrollTo=njPHwSB9VIJi
 
+#ifdef AMY_USE_FIXEDPOINT
 static inline SAMPLE ABS(SAMPLE a) {
     if (a > 0)
         return a;
     else
         return -a;
 }
+#endif
 
 static inline int headroom(SAMPLE a) {
     // How many bits bigger can this value get before overflow?
@@ -392,7 +392,7 @@ static inline int headroom(SAMPLE a) {
 #else  // !AMY_USE_FIXEDPOINT
     // How many bits can you shift before this max overflows?
     int bits = 0;
-    while(a < F2S(128.0) && bits < 32) {
+    while(a < F2S(128.0f) && bits < 32) {
         a = SHIFTL(a, 1);
         ++bits;
     }
@@ -407,7 +407,7 @@ static inline int nheadroom16(SAMPLE a) {
 #else  // !AMY_USE_FIXEDPOINT
     // How many bits can you shift before this max overflows?
     int bits = 0;
-    while(a < F2S(128.0) && bits < 32) {
+    while(a < F2S(128.0f) && bits < 32) {
         a = SHIFTL(a, 1);
         ++bits;
     }
@@ -622,7 +622,6 @@ AMY_IRAM_ATTR SAMPLE dsps_biquad_f32_ansi_split_fb_once_fixedzeros(const SAMPLE 
     return max_out;
 }
 
-// LOCAL EDIT (S3-Amysynth): high-word biquad multiply (upstream PR candidate)
 #define BIQUAD_SPLIT_FB_TWICE_LOOP(MUL) \
     for (int i = 0 ; i < len ; i++) { \
         SAMPLE x0, w0, v0; \
@@ -702,16 +701,19 @@ void filters_deinit(uint16_t bus) {
 void filters_init(uint16_t bus) {
     SAMPLE ***p_eq_coeffs = &amy_global.bus[bus]->eq.eq_coeffs;
     SAMPLE ****p_eq_delay = &amy_global.bus[bus]->eq.eq_delay;
-    *p_eq_coeffs = malloc_caps(sizeof(SAMPLE*)*3, amy_global.config.ram_caps_fbl);
-    *p_eq_delay = malloc_caps(sizeof(SAMPLE**)*AMY_NCHANS, amy_global.config.ram_caps_fbl);
-    for(uint16_t i=0;i<3;i++) {
-        (*p_eq_coeffs)[i] = malloc_caps(sizeof(SAMPLE) * 5, amy_global.config.ram_caps_fbl);
-    }
-    for(uint16_t i=0;i<AMY_NCHANS;i++) {
-        (*p_eq_delay)[i] = malloc_caps(sizeof(SAMPLE*) * 3, amy_global.config.ram_caps_fbl);
-        for(uint16_t j=0;j<3;j++) {
-            (*p_eq_delay)[i][j] = malloc_caps(sizeof(SAMPLE) * FILT_NUM_DELAYS, amy_global.config.ram_caps_fbl);
-
+    // bus_reset() runs at start and again on every RESET_ALL_OSCS: allocate
+    // once (global_deinit() frees), and only clear the state below after that.
+    if (*p_eq_coeffs == NULL) {
+        *p_eq_coeffs = malloc_caps(sizeof(SAMPLE*)*3, amy_global.config.ram_caps_fbl);
+        *p_eq_delay = malloc_caps(sizeof(SAMPLE**)*AMY_NCHANS, amy_global.config.ram_caps_fbl);
+        for(uint16_t i=0;i<3;i++) {
+            (*p_eq_coeffs)[i] = malloc_caps(sizeof(SAMPLE) * 5, amy_global.config.ram_caps_fbl);
+        }
+        for(uint16_t i=0;i<AMY_NCHANS;i++) {
+            (*p_eq_delay)[i] = malloc_caps(sizeof(SAMPLE*) * 3, amy_global.config.ram_caps_fbl);
+            for(uint16_t j=0;j<3;j++) {
+                (*p_eq_delay)[i][j] = malloc_caps(sizeof(SAMPLE) * FILT_NUM_DELAYS, amy_global.config.ram_caps_fbl);
+            }
         }
     }
 
@@ -739,7 +741,6 @@ void filters_init(uint16_t bus) {
 // 32x32 -> 64 multiply), so EQ_MULH(x, EQ_COEF(f)) = x * f / 2 in every build.
 #ifdef AMY_USE_FIXEDPOINT
 #if defined(AMY_HAS_MUL64) && !defined(AMY_EQ_MUL32)
-// LOCAL EDIT (S3-Amysynth): high-word biquad multiply (upstream PR candidate)
 #define EQ_MULH(x, k) FILT_MULH(x, k)
 static SAMPLE EQ_COEF(float f) {
     f = MAX(-1.0f, MIN(0.99999994f, f));
@@ -890,7 +891,7 @@ void hpf_buf(SAMPLE *buf, SAMPLE *state) {
     AMY_PROFILE_START(HPF_BUF)
 
     // Implement a dc-blocking HPF with a pole at (decay + 0j) and a zero at (1 + 0j).
-    SAMPLE pole = F2S(0.99);
+    SAMPLE pole = F2S(0.99f);
     SAMPLE xn1 = state[0];
     SAMPLE yn1 = state[1];
     for (uint16_t i = 0; i < AMY_BLOCK_SIZE; ++i) {
@@ -903,6 +904,126 @@ void hpf_buf(SAMPLE *buf, SAMPLE *state) {
     state[1] = yn1;
     AMY_PROFILE_STOP(HPF_BUF)
 
+}
+
+// fx_lowcut: keep a bus's chorus, echo and reverb out of its low end.  Each
+// of them adds its output onto the bus (delay.c), so `buf` after them minus
+// `dry` before them is what they contributed, one feeding the next included.
+// That difference is high-passed and put back on `dry`: below the cutoff the
+// bus is the dry signal, and what the effects generate down there themselves
+// (chorus sidebands, feedback build-up, rounding DC) goes with the rest.
+//
+// The filter is two first-order sections in series, y = g*(x - x1) + p*y1 with g = (1 + p) / 2:
+// 12 dB/octave, 3 dB down at `hz`.  Each has its zero exactly at DC and amplifies its own
+// rounding noise by 1/(1-p) only; a direct-form biquad with both poles this close to 1 squares
+// that.  With c = 1 - p and d = x - x1 the same section is y = y1 + d - c*(y1 + d/2): one
+// multiply, by the small c, instead of two by coefficients close to 1.
+//
+// FX_LOWCUT_MUL(v, c, shift) is v * c:
+//  - float builds: a plain multiply.
+//  - with a 32x32 -> 64 multiply: FILT_MULH, c held as c * 2^32 (it is below 0.5, so it fits), so
+//    the product is just its high word: one instruction on the ESP32-S3 (mulsh).  SMUL64R where
+//    that is not available (USE_ROUNDING_IN_SMUL64).  SMULR6's 12-bit operands cannot hold c.
+//  - ARMv6-M (RP2040) has only MULS, 32x32 -> low 32, so an int64_t product is an __aeabi_lmul
+//    call.  There c is a 15-bit mantissa and a shift, c = k * 2^-(16 + shift), and v * k >> 16
+//    splits over v's signed high and unsigned low 16 bits as EQ_MULH does: two MULS, and still
+//    the floor of v * k * 2^-(16 + shift), with c held to 15 significant bits at any cutoff.
+//    That needs k < 2^15, i.e. c < 0.5.  AMY_FX_LOWCUT_MUL32 selects this on any host, to check it.
+// c < 0.5 holds because config_fx_lowcut clamps the cutoff to an eighth of the sample rate.
+// FX_LOWCUT_GAIN(v, g) is v * g for the crossfade gain g, 0..1 as a SAMPLE.
+#if !defined(AMY_USE_FIXEDPOINT)
+#define FX_LOWCUT_MUL(v, c, shift) ((v) * (c))
+#define FX_LOWCUT_GAIN(v, g) ((v) * (g))
+#elif defined(AMY_HAS_MUL64) && !defined(AMY_FX_LOWCUT_MUL32)
+#ifdef FILT_HAS_MULH
+#define FX_LOWCUT_MULH_COEF
+#define FX_LOWCUT_MUL(v, c, shift) FILT_MULH(v, c)
+#else
+#define FX_LOWCUT_MUL(v, c, shift) SMUL64R(v, c)
+#endif
+#define FX_LOWCUT_GAIN(v, g) SMUL64R(v, g)
+#else
+#define FX_LOWCUT_SPLIT_COEF
+#define FX_LOWCUT_MULH16(v, k) (((v) >> 16) * (k) + ((((v) & 0xffff) * (k)) >> 16))
+#define FX_LOWCUT_MUL(v, c, shift) (FX_LOWCUT_MULH16(v, c) >> (shift))
+// The gain as Q15 (2^15 still fits the split's low half).
+#define FX_LOWCUT_GAIN(v, g) (FX_LOWCUT_MULH16(v, (g) >> (S_FRAC_BITS - 15)) << 1)
+#endif
+// One sample through both sections: x in, y1b out; d is scratch.
+#define FX_LOWCUT_STEP(x) do { \
+        SAMPLE d = (x) - x1a; \
+        x1a = (x); \
+        y1a += d - FX_LOWCUT_MUL(y1a + SHIFTR(d, 1), coef, shift); \
+        d = y1a - x1b; \
+        x1b = y1a; \
+        y1b += d - FX_LOWCUT_MUL(y1b + SHIFTR(d, 1), coef, shift); \
+    } while (0)
+// Switching the cut off, or back on before that has finished, crossfades between the cut and the
+// uncut effects over this many blocks (a quarter second), so it does not click.
+#define FX_LOWCUT_FADE (AMY_SAMPLE_RATE / AMY_BLOCK_SIZE / 4)
+
+void fx_lowcut_set(fx_lowcut_state_t *lc, float hz) {
+    if (hz > 0) {
+        if (lc->fade == 0) {
+            // From off: a cleared high-pass passes its input, so it starts without a step.
+            memset(lc->state, 0, sizeof(lc->state));
+            lc->fade = FX_LOWCUT_FADE;
+        }
+        // Two sections are 3 dB down at hz when each one's (prewarped) corner is sqrt(sqrt(2) - 1) of it.
+        // A running cut keeps its state when moved.
+        float t = 0.6435943f * tanf((float)M_PI * hz / AMY_SAMPLE_RATE);
+        float c = 2.0f * t / (1.0f + t);   // 1 - pole, below 0.5
+        lc->coef_shift = 0;
+#if defined(FX_LOWCUT_SPLIT_COEF)
+        float k = c * 65536.0f;
+        while (k < 16384.0f && lc->coef_shift < 30) { k *= 2.0f; ++lc->coef_shift; }
+        lc->coef = (SAMPLE)lrintf(MIN(k, 32767.0f));
+#elif defined(FX_LOWCUT_MULH_COEF)
+        lc->coef = (SAMPLE)lrintf(MIN(c, 0.49999997f) * 4294967296.0f);
+#else
+        lc->coef = F2S(c);
+#endif
+    }
+    lc->hz = hz;
+}
+
+AMY_IRAM_ATTR void bus_fx_lowcut(SAMPLE *buf, const SAMPLE *dry, fx_lowcut_state_t *lc) {
+    const SAMPLE coef = lc->coef;
+    const uint8_t shift = lc->coef_shift;
+    (void)shift;
+    // `open` is the share of the uncut effects: 0 with the cut on, and on its way while `fade` is.
+    uint16_t target = lc->hz > 0 ? FX_LOWCUT_FADE : 0;
+    SAMPLE open_step = F2S(1.0f / (FX_LOWCUT_FADE * AMY_BLOCK_SIZE));
+    SAMPLE open_start = (FX_LOWCUT_FADE - lc->fade) * AMY_BLOCK_SIZE * open_step;
+    if (lc->fade < target) open_step = -open_step;
+    for (int chan = 0; chan < AMY_NCHANS; ++chan) {
+        SAMPLE *b = buf + chan * AMY_BLOCK_SIZE;
+        const SAMPLE *dr = dry + chan * AMY_BLOCK_SIZE;
+        SAMPLE x1a = lc->state[chan][0][0], y1a = lc->state[chan][0][1];
+        SAMPLE x1b = lc->state[chan][1][0], y1b = lc->state[chan][1][1];
+        if (lc->fade == target) {
+            // The cut is simply on: the usual case.
+            for (uint16_t i = 0; i < AMY_BLOCK_SIZE; ++i) {
+                SAMPLE x = b[i] - dr[i];
+                FX_LOWCUT_STEP(x);
+                b[i] = dr[i] + y1b;
+            }
+        } else {
+            SAMPLE open = open_start;
+            for (uint16_t i = 0; i < AMY_BLOCK_SIZE; ++i) {
+                SAMPLE x = b[i] - dr[i];
+                FX_LOWCUT_STEP(x);
+                b[i] = dr[i] + y1b + FX_LOWCUT_GAIN(x - y1b, open);
+                open += open_step;
+            }
+        }
+        lc->state[chan][0][0] = x1a;
+        lc->state[chan][0][1] = y1a;
+        lc->state[chan][1][0] = x1b;
+        lc->state[chan][1][1] = y1b;
+    }
+    if (lc->fade < target) lc->fade++;
+    else if (lc->fade > target) lc->fade--;
 }
 
 void check_overflow(SAMPLE* block, int osc, char *msg) {
@@ -923,8 +1044,8 @@ void check_overflow(SAMPLE* block, int osc, char *msg) {
     }
     if (maxdiff > F2S(0.2f))
         fprintf(stderr, "Overflow at timeframe %.3f max=%.3f maxdiff=%.3f osc=%d msg=%s\n",
-                (float)(amy_global.total_blocks*AMY_BLOCK_SIZE) / AMY_SAMPLE_RATE,
-                S2F(max), S2F(maxdiff), osc, msg);
+                (double)((float)(amy_global.total_blocks*AMY_BLOCK_SIZE) / AMY_SAMPLE_RATE),
+                (double)S2F(max), (double)S2F(maxdiff), osc, msg);
 
 #endif // AMY_DEBUG
 }

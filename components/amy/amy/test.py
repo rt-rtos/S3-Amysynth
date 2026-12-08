@@ -201,6 +201,185 @@ class TestPcmShift(AmyTest):
     amy_send_at(time=500, note=70, vel=1)
 
 
+class TestPcmEnvelopeRamp(AmyTest):
+  """A PCM osc's gain follows its envelope within a block, and keeps playing while silent.
+
+  render_pcm used to apply one gain (the envelope at the end of the block) to the
+  whole block, so an envelope fade was a staircase of steps at block boundaries."""
+
+  def test(self):
+    sr = amy.AMY_SAMPLE_RATE
+    t = np.arange(int(0.6 * sr)) / sr
+    # A smooth, loud, low-frequency waveform, where a gain step is audible.
+    sample = 0.3 * np.sin(2 * np.pi * 40 * t) * np.minimum(t / 0.002, 1)
+    payload = (sample * 32767).astype('<i2').tobytes()
+
+    def play(bp0, eg0_type=amy.ENVELOPE_NORMAL, **note_args):
+      _amy.stop()
+      _amy.start(0)
+      amy.load_sample_bytes(payload, preset=1024, midinote=60)
+      amy.send(osc=0, wave=amy.PCM, preset=1024, eg0_type=eg0_type, bp0=bp0)
+      amy.send(osc=0, note=60, vel=1, **note_args)
+      return amy.render(0.4)[:, 0]
+
+    fade = slice(int(0.045 * sr), int(0.085 * sr))
+    results = []
+    # fit= renders through the time-stretch engine, which applies the gain separately.
+    for name, eg0_type, note_args in (('normal', amy.ENVELOPE_NORMAL, {}), ('linear', amy.ENVELOPE_LINEAR, {}),
+                                      ('exp', amy.ENVELOPE_TRUE_EXPONENTIAL, {}),
+                                      ('fit', amy.ENVELOPE_NORMAL, {'fit': 48})):
+      held = play('0,1,1000,1,0,0', eg0_type, **note_args)
+      # Hold for 50 ms (mid-block), then fade out over 30 ms.
+      gated = play('0,1,50,1,30,0,0,0', eg0_type, **note_args)
+      # The fade must not move the waveform faster than the waveform itself does.
+      results.append((name, np.max(np.abs(np.diff(gated[fade]))) / np.max(np.abs(np.diff(held[fade])))))
+    smooth = all(ratio < 1.2 for _, ratio in results)
+    # Fade out, stay silent, then come back: the sample must have kept playing
+    # in the meantime, so it resumes exactly where the held note is.
+    held = play('0,1,1000,1,0,0')
+    dip = play('0,1,50,1,30,0,120,0,10,1,1000,1,0,0')
+    after = slice(int(0.25 * sr), int(0.3 * sr))
+    kept_playing = np.array_equal(dip[after], held[after])
+    message = self.__class__.__name__ + ': ' + ', '.join(
+        '%s max jump/held %.2f' % result for result in results) + ', kept playing while silent=%s' % kept_playing
+    return smooth and kept_playing, message
+
+class TestPcmRetriggerSilentTail(AmyTest):
+  """Retriggering a PCM osc whose envelope has already faded it to silence restarts at once.
+
+  The zero-crossing wait plays the old waveform on, but the note-on has already restarted the
+  envelope, so a silent tail jumped back to the new note's gain mid-waveform: a click."""
+
+  def test(self):
+    sr = amy.AMY_SAMPLE_RATE
+    block = amy.AMY_BLOCK_SIZE
+    def render_blocks(seconds):
+      return amy.render(int(np.ceil(seconds * sr / block)) * block / sr)[:, 0]
+    t = np.arange(int(0.3 * sr)) / sr
+    # A smooth low-frequency tone with a short attack from zero.
+    sample = 0.3 * np.sin(2 * np.pi * 40 * t) * np.minimum(t / 0.002, 1)
+    payload = (sample * 32767).astype('<i2').tobytes()
+    gated = '0,1,72,1,30,0,0,0'  # a choked hit: silent from 102 ms
+
+    def start():
+      _amy.stop()
+      _amy.start(0)
+      amy.load_sample_bytes(payload, preset=1024, midinote=36)
+      amy.send(osc=0, wave=amy.PCM, preset=1024, note=36, vel=1, bp0=gated)
+
+    start()
+    fresh = render_blocks(0.035)
+    smooth = np.max(np.abs(np.diff(fresh)))
+    start()
+    old = render_blocks(0.11)
+    amy.send(osc=0, vel=1)  # retrigger the same hit
+    retriggered = render_blocks(0.035)
+    jump = np.max(np.abs(np.diff(np.concatenate((old[-1:], retriggered)))))
+    same = bool(np.array_equal(retriggered, fresh))
+    # The old note is silent at the retrigger; the retrigger sounds exactly like the first hit,
+    # with no large discontinuity.
+    is_ok = bool(smooth > 0 and old[-1] == 0 and same and jump <= 2 * smooth)
+    return is_ok, '%s: maxjump %.5f, fresh note maxjump %.5f, same as a fresh note=%s' % (
+        self.__class__.__name__, jump, smooth, same)
+
+class TestPcmRetriggerOnset(AmyTest):
+  """Retriggering a sounding PCM osc starts the new note on its note-on, at any phase of the old one.
+
+  The restart used to wait for the old waveform's next zero crossing, up to 512 source
+  frames away, so its onset moved with the phase of the old note at the note-on.  Now the
+  old note fades out under the new one instead."""
+
+  def test(self):
+    sr = amy.AMY_SAMPLE_RATE
+    block = amy.AMY_BLOCK_SIZE
+    t = np.arange(int(0.6 * sr)) / sr
+    # 40 Hz: half a period is longer than the old 512-frame search window.
+    sample = 0.3 * np.sin(2 * np.pi * 40 * t) * np.minimum(t / 0.002, 1)
+    payload = (sample * 32767).astype('<i2').tobytes()
+
+    def start():
+      _amy.stop()
+      _amy.start(0)
+      amy.load_sample_bytes(payload, preset=1024, midinote=60)
+      amy.send(osc=0, wave=amy.PCM, preset=1024, note=60, vel=1)
+
+    start()
+    fresh = amy.render(8 * block / sr)[:, 0]
+    smooth = np.max(np.abs(np.diff(fresh)))
+    peak = np.max(np.abs(fresh))
+    on_time, jumps = [], []
+    # Retrigger at six phases of the old waveform, one block apart.
+    for k in range(16, 22):
+      start()
+      before = amy.render(k * block / sr)[:, 0]
+      amy.send(osc=0, vel=1)
+      after = amy.render(6 * block / sr)[:, 0]
+      # Past the 64-frame fade (64 output samples: the sample is at the output rate, so the step
+      # is 1), the output is a fresh note timed from the note-on, sample for sample (constant
+      # gain: key-gate envelope, same velocity); under it, fresh plus a fading tail.
+      on_time.append(bool(np.array_equal(after[64:2 * block], fresh[64:2 * block])
+                          and np.max(np.abs(after[:64] - fresh[:64])) <= peak))
+      jumps.append(np.max(np.abs(np.diff(np.concatenate((before[-1:], after[:2 * block]))))))
+    # A note-on repeated before the first has rendered changes nothing.
+    start()
+    amy.render(16 * block / sr)
+    amy.send(osc=0, vel=1)
+    single = amy.render(6 * block / sr)[:, 0]
+    start()
+    amy.render(16 * block / sr)
+    amy.send(osc=0, vel=1)
+    amy.send(osc=0, vel=1)
+    double = amy.render(6 * block / sr)[:, 0]
+    repeated_ok = bool(np.array_equal(single, double))
+    # The ramp adds at most peak/64 per source frame to the tone's own slew.
+    bound = 2 * smooth + peak / 64
+    is_ok = bool(all(on_time) and max(jumps) <= bound and repeated_ok)
+    return is_ok, '%s: new note on its note-on at all phases=%s, maxjump through the fade %.5f (fresh note %.5f), repeated note-on same as one=%s' % (
+        self.__class__.__name__, all(on_time), max(jumps), smooth, repeated_ok)
+
+
+class TestPcmRetriggerGain(AmyTest):
+  """A PCM note-on starts the note at its own gain; a note it retriggers fades at the gain it had.
+
+  Both used to share the block's amp ramp, from the old note's gain to the new one's, so a ghost
+  note after an accent started at the accent's level, and an accent after a ghost at the ghost's.
+  A note-on after a note-off that stopped the osc ramped from the stopped note's gain too."""
+
+  def test(self):
+    sr = amy.AMY_SAMPLE_RATE
+    block = amy.AMY_BLOCK_SIZE
+    t = np.arange(int(0.6 * sr)) / sr
+    sample = 0.3 * np.sin(2 * np.pi * 40 * t) * np.minimum(t / 0.002, 1)
+    payload = (sample * 32767).astype('<i2').tobytes()
+
+    def render(old_vel, new_vel, note_off=False):
+      _amy.stop()
+      _amy.start(0)
+      amy.load_sample_bytes(payload, preset=1024, midinote=60)
+      amy.send(osc=0, wave=amy.PCM, preset=1024)
+      if old_vel:
+        amy.send(osc=0, note=60, vel=old_vel)
+        amy.render(18 * block / sr)
+      if note_off:
+        amy.send(osc=0, vel=0)  # PCM_PLAY_STOP: stops the osc
+      if new_vel:
+        amy.send(osc=0, note=60, vel=new_vel)
+      return amy.render(2 * block / sr)[:, 0]
+
+    # The sample plays at the output rate (step 1), so the 64-frame fade is 64 output samples.
+    fade = np.maximum(0, 64 - np.arange(2 * block)) / 64
+    errors = []
+    for old_vel, new_vel in ((1, 0.25), (0.25, 1)):
+      got = render(old_vel, new_vel)
+      expected = render(0, new_vel) + render(old_vel, 0) * fade
+      errors.append(np.max(np.abs(got - expected)))
+    # A note-on after a note-off that stopped the osc is a fresh note: nothing fades, and it must not
+    # start at the stopped note's gain either.
+    errors.append(np.max(np.abs(render(1, 0.25, note_off=True) - render(0, 0.25))))
+    is_ok = bool(max(errors) <= 2e-4)
+    return is_ok, '%s: max err vs fresh note + old note x fade: ghost after accent %.5f, accent after ghost %.5f; after a note-off %.5f' % (
+        self.__class__.__name__, errors[0], errors[1], errors[2])
+
 class TestPcmPatchChange(AmyTest):
   """There was a bug where switching PCM preset would persist the base note of the preceding preset."""
 
@@ -211,6 +390,45 @@ class TestPcmPatchChange(AmyTest):
     amy_send_at(time=500, vel=1)
 
 
+class TestPcmNoteOffDuringRestart(AmyTest):
+  """A note-off that arrives while a retrigger waits for its zero crossing is not lost.
+
+  Retriggering a playing PCM osc defers the restart to the next zero crossing
+  (state PCM_LOOP_ONCE_INTERNAL); pcm_note_off ignored that state, so the new note
+  played on (or looped forever) instead of stopping."""
+
+  def test(self):
+    sr = amy.AMY_SAMPLE_RATE
+    t = np.arange(int(0.6 * sr)) / sr
+    # 40 Hz: the next zero crossing can be more than a block away.
+    sample = 0.3 * np.sin(2 * np.pi * 40 * t) * np.minimum(t / 0.002, 1)
+    payload = (sample * 32767).astype('<i2').tobytes()
+
+    def tail(mode, retrigger, after):
+      _amy.stop()
+      _amy.start(0)
+      amy.load_sample_bytes(payload, preset=1024, midinote=60)
+      amy.send(osc=0, wave=amy.PCM, preset=1024, mode=mode)
+      amy.send(osc=0, note=60, vel=1)
+      # 18 blocks in, the waveform is well inside the 512-frame zero-crossing search window
+      # from its next crossing (~350 frames at 256-frame blocks, 44.1 kHz).
+      amy.render(18 * amy.AMY_BLOCK_SIZE / sr)
+      if retrigger:
+        amy.send(osc=0, note=60, vel=1)
+      amy.send(osc=0, vel=0)
+      out = amy.render(after + 0.1)[:, 0]
+      return np.max(np.abs(out[int(after * sr):]))
+
+    results = []
+    # STOP modes stop at note-off; PCM_LOOP plays out to the end of the sample.
+    for name, mode, after in (('PLAY_STOP', amy.PCM_PLAY_STOP, 0.03), ('LOOP_STOP', amy.PCM_LOOP_STOP, 0.03),
+                              ('LOOP', amy.PCM_LOOP, 0.8)):
+      results.append((name, tail(mode, False, after), tail(mode, True, after)))
+    message = self.__class__.__name__ + ': ' + ', '.join(
+        '%s peak after note-off plain %.4f retriggered %.4f' % result for result in results)
+    return all(plain == 0 and retriggered == 0 for _, plain, retriggered in results), message
+
+
 class TestPcmTriggerPhase(AmyTest):
   """PCM: a trigger_phase (P) sent with a note-on sets the sample start point
      (start_frame / 2^23).   It persist for that osc."""
@@ -219,6 +437,38 @@ class TestPcmTriggerPhase(AmyTest):
     amy_send_at(time=0, osc=0, wave=amy.PCM, preset=1)
     amy_send_at(time=100, osc=0, phase=0.0005, vel=1)   # start ~4200 frames in
     amy_send_at(time=600, osc=0, vel=1)                 # starts at the same point again.
+
+
+class TestPcmRetriggerPastEnd(AmyTest):
+  """A note-on that switches a playing osc to a preset shorter than its play position still plays.
+
+  The zero-crossing search for the deferred restart starts at the old play position,
+  which is past the end of the new preset; it found nothing, returned -1 (loopend
+  0xFFFFFFFF), and the osc reached end-of-sample and stopped without playing the note."""
+
+  def test(self):
+    sr = amy.AMY_SAMPLE_RATE
+
+    def sine(seconds, freq):
+      t = np.arange(int(seconds * sr)) / sr
+      return (0.3 * np.sin(2 * np.pi * freq * t) * 32767).astype('<i2').tobytes()
+
+    def short_peak(switch):
+      _amy.stop()
+      _amy.start(0)
+      amy.load_sample_bytes(sine(0.6, 40), preset=1024, midinote=60)
+      amy.load_sample_bytes(sine(0.05, 400), preset=1025, midinote=60)
+      if switch:
+        # Playing the long preset, 0.2 s in: past the end of the 0.05 s one.
+        amy.send(osc=0, wave=amy.PCM, preset=1024)
+        amy.send(osc=0, vel=1)
+        amy.render(0.2)
+      amy.send(osc=0, wave=amy.PCM, preset=1025, vel=1)
+      return np.max(np.abs(amy.render(0.04)[:, 0]))
+
+    ratio = short_peak(True) / short_peak(False)
+    message = self.__class__.__name__ + ': switch to shorter preset peak/fresh note peak %.2f' % ratio
+    return bool(ratio > 0.9), message
 
 
 class TestPcmLoop(AmyTest):
@@ -455,6 +705,32 @@ class TestAlgo(AmyTest):
     amy_send_at(time=500, synth=1, vel=0)
 
 
+class TestDX7Scaling(AmyTest):
+  """DX7 operator key/velocity scaling (dx7_scale): E.PIANO 1 gets brighter with
+  velocity and its level follows the keyboard scaling."""
+
+  def run(self):
+    amy_send_at(time=0, synth=1, num_voices=4, patch=128+10)
+    for i, (note, vel) in enumerate([(48, 0.3), (48, 1.0), (84, 0.3), (84, 1.0)]):
+      amy_send_at(time=50 + 230 * i, synth=1, note=note, vel=vel)
+      amy_send_at(time=250 + 230 * i, synth=1, note=note, vel=0)
+
+
+class TestDX7ScaleWire(AmyTest):
+  """dx7_scale reaches the synth over the wire and reads back from it."""
+
+  def test(self):
+    _amy.stop()
+    _amy.start(0)
+    amy_send_at(time=0, synth=1, num_voices=1, oscs_per_voice=2)
+    amy_send_at(time=0, synth=1, osc=1, dx7_scale=[39, 54, 50, 1, 1, 4, 2])
+    amy.render(1)  # Let the events execute.
+    commands = amy.get_synth_commands(1)
+    is_ok = 'J39,54,50,1,1,4,2' in commands
+    message = self.__class__.__name__ + (' : ok' if is_ok else ': dx7_scale missing from:\n' + commands)
+    return is_ok, message
+
+
 class TestAlgo2(AmyTest):
 
   def run(self):
@@ -545,7 +821,7 @@ class TestLFO(AmyTest):
     #amy_send_at(time=0, osc=1, wave=amy.SINE, freq=4, amp=0.1)
     # With unit-per-octave scaling, that's approx log2(0.9) = -0.152, log2(1.1) = 0.138
     amy_send_at(time=0, osc=1, wave=amy.SINE, freq=4, amp=0.138)
-    amy_send_at(time=0, osc=0, wave=amy.SINE, mod_source=1, freq='0,1,0,0,0,1')
+    amy_send_at(time=0, osc=0, wave=amy.SINE, mod_source=1, freq='440,1,0,0,0,1')
     amy_send_at(time=100, note=70, vel=1)
     amy_send_at(time=500, vel=0)
 
@@ -1154,7 +1430,7 @@ class TestSynthDrumsChan20(AmyTest):
 
 
 class TestBlueMonday(AmyTest):
-  """Re-initing PCM samples was leading to discontinuity; test new mechanism to delay until zero crossing."""
+  """Re-initing PCM samples was leading to discontinuity; test the restart mechanism (the old note fades out under the new one)."""
 
   def __init__(self):
     super().__init__()
@@ -1550,7 +1826,7 @@ class TestGetSynthCommandsGetsBus(AmyTest):
     expected = """iv4in2Z
 v0f110c1Z
 v1w3f880Z
-y2V0.1x0,0,0M0.5,500,,0,0k0,320,0.5,0.5h0,0.85,0.5,3000Z"""
+y2V0.1x0,0,0M0.5,500,,0,0k0,512,0.5,0.5h0,0.85,0.5,3000Z"""
     if commands != expected:
       is_ok = False
       message = self.__class__.__name__ + ': get_synth_commands mismatch: expected:\n++\n%s\n--\n;saw:\n++\n%s\n--;' % (expected, commands)
@@ -1575,7 +1851,7 @@ class TestGetSynthCommandsGetsMidiCcs(AmyTest):
     expected = """iv4in2Z
 v0f110c1Z
 v1w3f880Z
-y0V1x0,0,0M0,500,,0,0k0,320,0.5,0.5h0,0.85,0.5,3000Z
+y0V1x0,0,0M0,500,,0,0k0,512,0.5,0.5h0,0.85,0.5,3000Z
 ic5,0,0,10,0,helloZ
 ic10,1,1,100,1,i%id%vZ"""
     if commands != expected:
@@ -1605,7 +1881,7 @@ class TestClearMidiCCs(AmyTest):
     expected = """iv4in2Z
 v0f220c1Z
 v1w3f880Z
-y0V1x0,0,0M0,500,,0,0k0,320,0.5,0.5h0,0.85,0.5,3000Z"""
+y0V1x0,0,0M0,500,,0,0k0,512,0.5,0.5h0,0.85,0.5,3000Z"""
     if commands != expected:
       is_ok = False
       message = self.__class__.__name__ + ' : get_synth_commands mismatch: expected:\n++\n%s\n--\n;saw:\n++\n%s\n--;' % (expected, commands)
@@ -1631,7 +1907,7 @@ class TestClearOneMidiCC(AmyTest):
     expected = """iv4in2Z
 v0f220c1Z
 v1w3f880Z
-y0V1x0,0,0M0,500,,0,0k0,320,0.5,0.5h0,0.85,0.5,3000Z
+y0V1x0,0,0M0,500,,0,0k0,512,0.5,0.5h0,0.85,0.5,3000Z
 ic10,1,1,100,1,i%id%vZ"""
     if commands != expected:
       is_ok = False
@@ -1778,15 +2054,152 @@ class TestBuses(AmyTest):
     amy_send_at(time=700, synth=2, note=70, vel=5)
 
 
+class TestFxLowCut(AmyTest):
+  """fx_lowcut keeps a bus's chorus, echo and reverb out of its low end and leaves the dry signal alone."""
+
+  def _render(self, note, fx_level, lowcut=0, off_at=(), on_again=0, seconds=1.0):
+    _amy.stop()
+    _amy.start(0)
+    _reset_test_clock()
+    amy_send_at(time=0, synth=1, num_voices=1, oscs_per_voice=1, bus=1)
+    amy_send_at(time=0, synth=1, osc=0, wave=amy.SINE, bp0='20,1,10000,1,50,0')
+    amy_send_at(time=0, bus=1, reverb=fx_level, echo='%s,125,,0.4' % fx_level, chorus=fx_level,
+                fx_lowcut=lowcut)
+    amy_send_at(time=20, synth=1, note=note, vel=1)
+    for time in off_at:
+      amy_send_at(time=time, bus=1, fx_lowcut=0)
+    if on_again:
+      amy_send_at(time=on_again, bus=1, fx_lowcut=lowcut)
+    amy_send_at(time=500, synth=1, vel=0)
+    return _finish_test_clock(seconds)
+
+  def _added_db(self, note, lowcut):
+    """Level of what the effects add to a sine at `note`: the bus with them minus the bus without."""
+    return dB(rms(self._render(note, 1, lowcut) - self._render(note, 0)))
+
+  def test(self):
+    name = self.__class__.__name__
+    problems = []
+    # With no effect on, the bus is the same sample for sample.
+    if not np.array_equal(self._render(33, 0), self._render(33, 0, lowcut=200)):
+      problems.append('changed a bus whose effects are off')
+    # 55 Hz under a 200 Hz cutoff: two first-order sections, 3 dB down at 200 Hz, give 16 dB.
+    low = self._added_db(33, 0) - self._added_db(33, 200)
+    if abs(low - 16.2) > 1.5:
+      problems.append('55 Hz of the effects dropped %.1f dB, expected 16.2' % low)
+    # 2 kHz is clear of it.
+    high = self._added_db(96, 0) - self._added_db(96, 200)
+    if abs(high) > 0.5:
+      problems.append('2 kHz of the effects changed by %.2f dB' % high)
+    # Switched off under a held note (and told so twice): the lows come back without a step, and
+    # once the stage has stopped the bus is the one that never had a cut.
+    never = self._render(33, 1, seconds=1.6)
+    back = self._render(33, 1, lowcut=200, off_at=(100, 150), seconds=1.6) - never
+    step = np.max(np.abs(np.diff(back, axis=0))) / np.max(np.abs(back))
+    if step > 0.05:
+      problems.append('switching off stepped the bus by %.2f of what the cut held back' % step)
+    if np.any(back[-2048:]):
+      problems.append('the bus differs after the cut has stopped')
+    # Switched on again half way through that fade: no step either, and it ends as a cut that stayed on.
+    stayed = self._render(33, 1, lowcut=200, seconds=1.6)
+    again = self._render(33, 1, lowcut=200, off_at=(100,), on_again=220, seconds=1.6) - stayed
+    step = np.max(np.abs(np.diff(again, axis=0))) / np.max(np.abs(again))
+    if step > 0.05:
+      problems.append('switching on inside the fade stepped the bus by %.2f' % step)
+    if np.any(again[-2048:]):
+      problems.append('the bus differs from a cut that stayed on')
+    # A set cut reads back.
+    amy.send(bus=1, fx_lowcut=200)
+    amy.render(0.01)
+    if 'Gf200' not in amy.dump_state():
+      problems.append('not in dump_state')
+    message = ('%-32s:' % name) + (' effects at 55 Hz -%.1f dB, at 2 kHz %+.2f dB' % (low, high))
+    return not problems, message + ''.join(' / ' + p for p in problems)
+
+
+class TestBusVolumeRamp(AmyTest):
+  """A bus volume change under a sounding note is a ramp across one block, not a step at its edge."""
+
+  def _render(self, volume_to=None, volume_from=None):
+    _amy.stop()
+    _amy.start(0)
+    _reset_test_clock()
+    amy_send_at(time=0, synth=1, num_voices=1, oscs_per_voice=1, bus=1)
+    amy_send_at(time=0, synth=1, osc=0, wave=amy.SINE, bp0='0,1,10000,1,50,0')
+    if volume_from is not None:
+      amy_send_at(time=0, bus=1, volume=volume_from)
+    amy_send_at(time=0, synth=1, osc=0, freq=55, vel=0.3)
+    if volume_to is not None:
+      amy_send_at(time=300, bus=1, volume=volume_to)
+    return _finish_test_clock(0.6)
+
+  def test(self):
+    name = self.__class__.__name__
+    problems = []
+    steady = self._render()
+    own_step = np.max(np.abs(np.diff(steady, axis=0)))
+    changed = int(0.3 * amy.AMY_SAMPLE_RATE)
+    after = slice(changed + 2 * amy.AMY_BLOCK_SIZE, changed + 2 * amy.AMY_BLOCK_SIZE + 4096)
+    steps = []
+    for volume_from, volume_to in ((None, 0.2), (0.2, 1)):
+      moved = self._render(volume_to, volume_from)
+      # The largest sample-to-sample step is about the steady note's own, on both channels (a step
+      # at the block edge is 20 times that) ...
+      steps.append(np.max(np.abs(np.diff(moved, axis=0))) / own_step)
+      if steps[-1] > 1.5:
+        problems.append('%s -> %s stepped the output: %.1fx the note\'s own largest step'
+                        % (volume_from, volume_to, steps[-1]))
+      # ... and two blocks later the bus is at its new volume.  (About 14 dB for 0.2: the bus gain
+      # keeps 11 fractional bits.)
+      ratio = dB(rms(moved[after])) - dB(rms(steady[after]))
+      if abs(ratio - 20 * np.log10(volume_to)) > 0.3:
+        problems.append('%s -> %s is %.2f dB from the steady note two blocks on' % (volume_from, volume_to, ratio))
+    # A bus's first block takes its volume as it stands: muted from the start is silent from the start.
+    if np.any(self._render(volume_from=0)):
+      problems.append('a bus muted before its first block made a sound')
+    # The same for a bus first used while others are already running ...
+    amy_send_at(time=700, synth=2, num_voices=1, oscs_per_voice=1, bus=2)
+    amy_send_at(time=700, bus=2, volume=0)
+    amy_send_at(time=700, synth=2, osc=0, wave=amy.SINE, freq=55, vel=0.3)
+    amy_send_at(time=700, bus=1, volume=0)
+    if np.any(_finish_test_clock(1.0)[int(0.69 * amy.AMY_SAMPLE_RATE):]):
+      problems.append('a bus first used later, muted, made a sound')
+    # ... and after a reset: the note that follows starts at full volume, not on a ramp up from the mute.
+    amy_send_at(time=1100, reset=amy.RESET_ALL_OSCS)
+    amy_send_at(time=1100, synth=1, num_voices=1, oscs_per_voice=1, bus=1)
+    amy_send_at(time=1100, synth=1, osc=0, wave=amy.SINE, bp0='0,1,10000,1,50,0')
+    amy_send_at(time=1100, synth=1, osc=0, freq=55, vel=0.3)
+    after_reset = _finish_test_clock(1.4)[int(1.1 * amy.AMY_SAMPLE_RATE):, 0]
+    first = lambda x: x[np.flatnonzero(x)[0]:][:128]   # the note's first 128 samples
+    onset = rms(first(after_reset)) / rms(first(steady[:, 0]))
+    if abs(onset - 1) > 0.05:
+      problems.append('the first note after a reset started at %.2f of its level' % onset)
+    message = ('%-32s:' % name) + (' largest step %.2fx / %.2fx the steady note\'s' % tuple(steps))
+    return not problems, message + ''.join(' / ' + p for p in problems)
+
+
 class TestZeroFreqModPhase(AmyTest):
   """Test that we can set a constant value for mod_osc via its phase."""
 
   def run(self):
     # Make ext0 come from osc 1
     amy_send_at(time=0, osc=0, freq={'const': 440, 'mod': 1}, mod_source=1)
-    amy_send_at(time=0, osc=1, freq=0)  # Starts in phase 0, so sin = 0
+    amy_send_at(time=0, osc=1, freq=0)  # 0 Hz, starts in phase 0, so sin = 0
     amy_send_at(time=100, osc=0, vel=1)
     amy_send_at(time=200, osc=1, phase=0.25)  # sin(0.25 pi) = 1.0, octave jump
+    amy_send_at(time=400, osc=0, vel=0)
+
+
+class TestZeroHzWithNote(AmyTest):
+  """freq=0 is 0 Hz even when other coefficients add to it: freq='0,1' with a
+  note and a pitch bend (on by default) still has no pitch -- the osc holds its
+  phase, so phase=0.25 gives a steady level under the envelope.  (freq=0 used to
+  be an alias for 440 Hz, which made this a tone at the note's pitch.)"""
+
+  def run(self):
+    amy_send_at(time=0, osc=0, wave=amy.SINE, freq={'const': 0, 'note': 1}, phase=0.25)
+    amy_send_at(time=0, pitch_bend=0.5)
+    amy_send_at(time=100, osc=0, note=60, vel=1)
     amy_send_at(time=400, osc=0, vel=0)
 
 
@@ -2108,8 +2521,8 @@ i1io39,0,0,1,0,i%in40l%vZ
 i2ic255Z
 i2iv1in1y1Z
 i2v0Z
-y0V1x0,0,0M0,500,,0,0k0,320,0.5,0.5h0,0.85,0.5,3000Z
-y1V0.5x0,0,0M0,500,,0,0k0,320,0.5,0.5h0,0.85,0.5,3000Z
+y0V1x0,0,0M0,500,,0,0k0,512,0.5,0.5h0,0.85,0.5,3000Z
+y1V0.5x0,0,0M0,500,,0,0k0,512,0.5,0.5h0,0.85,0.5,3000Z
 """
     if commands != expected:
       is_ok = False

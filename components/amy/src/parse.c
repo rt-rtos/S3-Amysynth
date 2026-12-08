@@ -45,6 +45,74 @@ float atoff(const char *s) {
     return whole + frac;
 }
 
+// The text of a float, as snprintf(s, n, "%.*f", decimals, (double)v) writes it, but without
+// double arithmetic or a float-capable printf: single-precision-FPU targets (ESP32-S3, RP2350,
+// Cortex-M4F, ...) do doubles in software, and small C libraries often leave %f out of printf.
+// decimals is 0..9; trim drops trailing zeros and a bare point ("1.500" -> "1.5", "2.000" -> "2"),
+// AMY's stand-in for %g (no exponent form: atoff() can't read one). Returns what snprintf would.
+// The float's bits are turned into digits with integers: its value is m * 2^e2 with m < 2^24, so
+// the integer part fits in 128 bits and, as anything below 2^-31 shows as 0 at nine decimals, the
+// fraction in 64. Rounding is to nearest, exact ties to even, as the C library rounds.
+int amy_snprint_float(char *s, size_t n, float v, int decimals, bool trim) {
+    union { float f; uint32_t u; } x = { .f = v };
+    uint32_t m = x.u & 0x7FFFFFu, limb[4] = {0, 0, 0, 0};
+    int ex = (int)((x.u >> 23) & 0xFFu), e2, sh = 0, len = 0, nd = 0, i, up;
+    uint64_t rem = 0, mask = 0;
+    char out[64], dig[10], ip[40];
+    if (decimals < 0) decimals = 0;
+    if (decimals > 9) decimals = 9;
+    if (x.u >> 31) out[len++] = '-';
+    if (ex == 0xFF) {
+        const char *t = m ? "nan" : "inf";
+        while (*t) out[len++] = *t++;
+    } else {
+        if (ex) m |= 1u << 23;
+        e2 = ex ? ex - 150 : -149;               // v = m * 2^e2
+        if (e2 >= 0) {                           // integer: m << e2 (e2 <= 104), in four 32-bit limbs
+            uint64_t w = (uint64_t)m << (e2 % 32);
+            limb[e2 / 32] = (uint32_t)w;
+            if (e2 / 32 < 3) limb[e2 / 32 + 1] = (uint32_t)(w >> 32);
+        } else if (e2 >= -55) {
+            sh = -e2;
+            limb[0] = sh < 24 ? m >> sh : 0;
+            mask = ((uint64_t)1 << sh) - 1;
+            rem = m & mask;
+        }
+        for (i = 0; i <= decimals; i++) {        // the decimals, and one more to round with
+            rem *= 10;
+            dig[i] = sh ? (char)(rem >> sh) : 0;
+            rem &= mask;
+        }
+        up = dig[decimals] > 5 || (dig[decimals] == 5 && (rem || ((decimals ? dig[decimals - 1] : (char)limb[0]) & 1)));
+        if (up) {
+            for (i = decimals - 1; i >= 0 && ++dig[i] == 10; i--) dig[i] = 0;
+            if (i < 0) for (i = 0; i < 4 && ++limb[i] == 0; i++) ;   // carry into the integer part
+        }
+        do {                                     // the integer part's digits, by long division by 10
+            uint64_t r = 0;
+            for (i = 3; i >= 0; i--) {
+                uint64_t cur = (r << 32) | limb[i];
+                limb[i] = (uint32_t)(cur / 10);
+                r = cur % 10;
+            }
+            ip[nd++] = (char)('0' + r);
+        } while (limb[0] | limb[1] | limb[2] | limb[3]);
+        while (nd) out[len++] = ip[--nd];
+        if (trim) while (decimals > 0 && dig[decimals - 1] == 0) decimals--;
+        if (decimals > 0) {
+            out[len++] = '.';
+            for (i = 0; i < decimals; i++) out[len++] = (char)('0' + dig[i]);
+        }
+    }
+    out[len] = '\0';
+    if (n) {
+        size_t k = (size_t)len < n - 1 ? (size_t)len : n - 1;
+        memcpy(s, out, k);
+        s[k] = '\0';
+    }
+    return len;
+}
+
 
 #define PARSE_LIST_STRSPN1(var) _Generic((var), \
     float:    " -0123456789,.", \
@@ -182,10 +250,12 @@ uint16_t parse_list_file_transfer_params(char *message, char *filename, size_t f
 }
 
 
-void copy_param_list_substring(char *dest, const char *src) {
-    // Copy wire command string up to next parameter char.
-    uint16_t c = 0;
-    uint16_t stop = strspn(src, " 0123456789-,.");  // Note space & period.
+void copy_param_list_substring(char *dest, size_t dest_len, const char *src) {
+    // Copy wire command string up to next parameter char, bounded to dest_len.
+    if (dest_len == 0) return;
+    size_t c = 0;
+    size_t stop = strspn(src, " 0123456789-,.");  // Note space & period.
+    if (stop >= dest_len) stop = dest_len - 1;
     while (c < stop && src[c]) {
         dest[c] = src[c];
         c++;
@@ -389,7 +459,9 @@ int midi_mapping_from_message(char *message, char cmd, int instr_num, int skip_c
         midi_store_mapping(instr_num, type, code, is_log, min_val, max_val, offset_val, message + pos + skip_chars, sub_mlen - skip_chars);
         pos = next_pos;
         if (pos < mlen && message[pos] != 'i') break;
-        cmd = message[pos + 1];
+        // At the end (pos == mlen) there's no next command to read; the loop
+        // exits with pos - 1 == mlen + 1, which leaves the caller at the end.
+        cmd = (pos + 1 < mlen) ? message[pos + 1] : 0;
         pos += 2;
     }
     return pos - 1;
@@ -554,6 +626,7 @@ int amy_parse_dist_layer_message(char *message, amy_event *e) {
     }
     else if (cmd == 'D')  parse_coef_message(message, e->dist_drive_coefs);
     else if (cmd == 'M')  parse_coef_message(message, e->dist_mix_coefs);
+    else if (cmd == 'f')  e->fx_lowcut_hz = atoff(message);  // Bus FX low cut, not a distortion stage.
     else fprintf(stderr, "Unrecognized distortion command '%s'\n", message - 1);
     return 1;  // skip the sub-command letter.
 }
@@ -650,6 +723,22 @@ uint16_t amy_parse_transfer_layer_message(char *message) {
         stop_receiving_sample();
         return 1;
     }
+#ifdef AMY_WAVETABLE
+    else if (cmd == 'W') {
+        // zW: wavetable pitch ladder. zW<preset> builds the preset's rungs,
+        // zW<preset>,0 frees them. The build runs here, on the thread parsing
+        // the message (pcm_wavetable_ladder_build in amy.h).
+        uint16_t vals[2];
+        parse_list_uint16_t(message, vals, 2, AMY_UNSET_VALUE(vals[0]));
+        // A queued reset must land first, as for the z load: played during
+        // the build, it would unload the preset being read.
+        amy_settle_deltas();
+        if (AMY_IS_UNSET(vals[0])) fprintf(stderr, "zW needs a preset number\n");
+        else if (AMY_IS_SET(vals[1]) && vals[1] == 0) pcm_wavetable_ladder_free(vals[0]);
+        else pcm_wavetable_ladder_build(vals[0]);
+        return 1;
+    }
+#endif
     else if (cmd == 'D') {
         // zD: Dump data over MIDI sysex.
         //   zD[Z]              — dump all active instrument state + global effects.
@@ -798,21 +887,20 @@ int amy_parse_message(char * message, amy_event *e) {
             case 'a': parse_coef_message(arg, e->amp_coefs);break;
             case 'A': {
                 char bp_msg[MAX_PARAM_LEN];
-                copy_param_list_substring(bp_msg, arg);
+                copy_param_list_substring(bp_msg, sizeof(bp_msg), arg);
                 parse_event_breakpoints(bp_msg, e->eg0_times, e->eg0_values);
                 e->bp_is_set[0] = 1;
                 break;
             }
             case 'B': {
                 char bp_msg[MAX_PARAM_LEN];
-                copy_param_list_substring(bp_msg, arg);
+                copy_param_list_substring(bp_msg, sizeof(bp_msg), arg);
                 parse_event_breakpoints(bp_msg, e->eg1_times, e->eg1_values);
                 e->bp_is_set[1] = 1;
                 break;
             }
             case 'b': e->feedback = atoff(arg); break;
             case 'c': e->chained_osc = atoi(arg); break;
-            // LOCAL EDIT (S3-Amysynth): unison frame spread, upstream PR candidate. (tenth value)
             // unison cluster: count, spacing, offset, blend, groups, interval1, interval2, interval3, random, frame_spread
             case 'C': {
                 float unison_params[10];
@@ -850,7 +938,16 @@ int amy_parse_message(char * message, amy_event *e) {
             case 'i': pos += amy_parse_synth_layer_message(arg, e); break;  // Skip over second cmd letter, if any, or entire MIDI CC code string.
             case 'I': e->ratio = atoff(arg); break;
             case 'j': e->tempo = atoff(arg); break;
-            /* J available */
+            // DX7 operator scaling: bp,ldepth,rdepth,lcurve,rcurve,rate,vel (see dx7_scale_pack)
+            case 'J': {
+                int16_t vals[DX7_SCALE_NUM_FIELDS];
+                int f[DX7_SCALE_NUM_FIELDS];
+                for (int i = 0; i < DX7_SCALE_NUM_FIELDS; ++i) vals[i] = 0;
+                parse_list_int16_t(arg, vals, DX7_SCALE_NUM_FIELDS, 0);
+                for (int i = 0; i < DX7_SCALE_NUM_FIELDS; ++i) f[i] = vals[i];
+                e->dx7_scale = dx7_scale_pack(f);
+                break;
+            }
             // chorus.level
             case 'k': if(AMY_HAS_CHORUS) {
                 float chorus_params[4];
