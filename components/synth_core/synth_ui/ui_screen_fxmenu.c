@@ -98,8 +98,9 @@ bool fxhub_item_is_back(uint8_t idx)
 typedef enum {
     FXI_SPLIT = 0,  /* route this bus's group off bus 0 (no-op row on bus 0) */
     /* Rows follow the per-bus chain order in amy_fill_buffer():
-     * dist -> EQ -> chorus -> echo -> reverb, then the bus dynamics hook
-     * (the compressor), then the bus gain. */
+     * dist -> EQ -> chorus -> echo -> reverb (AMY's fx_lowcut, no row here,
+     * high-passes what those three add), then the bus dynamics hook (the
+     * compressor), then the bus gain. */
     FXI_DIST_TYPE,
     FXI_DIST_DRIVE,
     FXI_DIST_BITS,

@@ -11,6 +11,7 @@
  * Render task only, except bus_dyn_get_comp_gr_x10. */
 
 #include "bus_dyn_internal.h"
+#include "amy_fx.h"
 
 #define COMP_DB_TO_LOG2      1393318   /* log2(10) / 20, s8.23 */
 #define COMP_LOG2_TO_DBX10   3945660   /* 200 / log2(10), Q16: log2 to 0.1 dB */
@@ -123,10 +124,13 @@ void bus_dyn_comp_detect(const bus_dyn_block_t *blk)
             continue;
         }
         const int32_t *l = blk->buf[c->key];
-        /* The mixdown's gain for the key bus, as amy_fill_buffer computes
-         * it after the hooks. */
-        SAMPLE scale = MUL4_SS(F2S(0.1f), F2S(amy_global.volume[c->key]));
+        /* The mixdown's gain for the key bus, as amy_fill_buffer ramps it
+         * after the hooks; per sub-block the larger of its two ends. */
+        int32_t g0, step;
+        amy_fx_mix_gain(c->key, &g0, &step);
         for (int k = 0; k < BUS_DYN_NSUB; k++) {
+            int32_t ga = g0 + (k * BUS_DYN_SUB + 1) * step, gb = g0 + (k + 1) * BUS_DYN_SUB * step;
+            int32_t scale = ga > gb ? ga : gb;
             const int32_t *lk = l + k * BUS_DYN_SUB, *rk = lk + BUS_DYN_BS;
             int32_t p = c->filt == 0 ? dyn_peak2(lk, rk)
                       : c->filt < 0 ? dyn_peak_lp(lk, rk, c->filt_a, &c->fst)

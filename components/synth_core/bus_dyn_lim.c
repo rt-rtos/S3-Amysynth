@@ -8,6 +8,7 @@
  * the init and the two UI-task getters at the bottom. */
 
 #include "bus_dyn_internal.h"
+#include "amy_fx.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 
@@ -115,16 +116,22 @@ void bus_dyn_lim_apply(bus_dyn_block_t *blk)
         s_g = BUS_DYN_UNITY;
     }
 
-    /* This block's mixdown gain per bus, as the mixdown will compute it
-     * (amy_global.volume_scale[] still holds the last block's). */
-    int32_t vs[FX_BUS_COUNT];
+    /* This block's mixdown gain per bus, ramped as the mixdown will ramp it. */
     int32_t *sum = s_mem;
     bool any = false;
+    uint32_t heard = 0;   /* buses with a nonzero mixdown gain this block */
     for (uint8_t b = 0; b < blk->nb; b++) {
-        vs[b] = MUL4_SS(F2S(0.1f), F2S(amy_global.volume[b]));
-        if (vs[b] == 0) continue;
-        if (!any) dyn_sum_set(sum, blk->buf[b], vs[b]);
-        else      dyn_sum_add(sum, blk->buf[b], vs[b]);
+        int32_t g0, step;
+        amy_fx_mix_gain(b, &g0, &step);
+        if (step == 0) {
+            if (g0 == 0) continue;
+            if (!any) dyn_sum_set(sum, blk->buf[b], g0);
+            else      dyn_sum_add(sum, blk->buf[b], g0);
+        } else {
+            if (!any) dyn_sum_set_ramp(sum, blk->buf[b], g0, step);
+            else      dyn_sum_add_ramp(sum, blk->buf[b], g0, step);
+        }
+        heard |= 1u << b;
         any = true;
     }
 
@@ -178,7 +185,7 @@ void bus_dyn_lim_apply(bus_dyn_block_t *blk)
         for (int k = 0; k < BUS_DYN_NSUB; k++) {
             if (g[k] == BUS_DYN_UNITY && g[k + 1] == BUS_DYN_UNITY) continue;
             for (uint8_t b = 0; b < blk->nb; b++) {
-                if (vs[b] == 0) continue;
+                if (!(heard & (1u << b))) continue;
                 int32_t *l = blk->buf[b] + k * BUS_DYN_SUB;
                 dyn_ramp2_cut(l, l + BUS_DYN_BS, g[k], g[k + 1]);
             }

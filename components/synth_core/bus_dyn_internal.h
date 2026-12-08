@@ -120,6 +120,10 @@ void dyn_ramp2_cut(int32_t *l, int32_t *r, int32_t g0, int32_t g1);
  * of a block (AMY_NCHANS * BUS_DYN_BS words); dyn_sum_add adds it to s. */
 void dyn_sum_set(int32_t *s, const int32_t *x, int32_t vs);
 void dyn_sum_add(int32_t *s, const int32_t *x, int32_t vs);
+/* The same with the mixdown's ramped gain (amy_fx_mix_gain): frame i of
+ * both channels scaled by g0 + (i + 1) * step. */
+void dyn_sum_set_ramp(int32_t *s, const int32_t *x, int32_t g0, int32_t step);
+void dyn_sum_add_ramp(int32_t *s, const int32_t *x, int32_t g0, int32_t step);
 
 /* In place: both channels of a bus block delayed by BUS_DYN_SUB frames,
  * through carry (AMY_NCHANS * BUS_DYN_SUB words: in, the frames that open

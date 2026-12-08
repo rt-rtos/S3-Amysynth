@@ -8,6 +8,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "fx_bus.h"
+#include "amy_fx.h"
 #include "sequencer_core.h"
 #include "seq_core_config.h"
 #include "custompatches/clip_player.h"
@@ -390,19 +391,25 @@ void clip_bounce_bus_hook(uint16_t bus, SAMPLE *buf, uint16_t len)
     if (st != CLIP_BOUNCE_RECORDING && st != CLIP_BOUNCE_TAIL) return;
     if (bus >= FX_BUS_CLIPS) return;
 
-    /* The same per-bus gain the mixdown applies (amy_render_audio), so the
-     * clip holds what the host hears; the clip bus carries the inverse
-     * (FX_BUS_CLIPS_MAKEUP) so the mixdown's 0.1 is not applied twice. */
-    SAMPLE scale = MUL4_SS(F2S(0.1f), F2S(amy_global.volume[bus]));
-    uint32_t n = (uint32_t)len * AMY_NCHANS;
-    if (n > AMY_NCHANS * AMY_BLOCK_SIZE) n = AMY_NCHANS * AMY_BLOCK_SIZE;
+    /* The same per-bus gain the mixdown applies, ramp included
+     * (amy_fx_mix_gain), so the clip holds what the host hears; the clip bus
+     * carries the inverse (FX_BUS_CLIPS_MAKEUP) so the mixdown's 0.1 is not
+     * applied twice. buf is AMY_NCHANS channel blocks of len frames. */
+    int32_t g0, step;
+    amy_fx_mix_gain((uint8_t)bus, &g0, &step);
+    uint32_t frames = len > AMY_BLOCK_SIZE ? AMY_BLOCK_SIZE : len;
 
     /* AMY walks the buses in order and bus 0 is never idle, so bus 0 opens
      * the block's sum instead of clearing the accumulator separately. */
-    if (bus == 0) {
-        for (uint32_t i = 0; i < n; i++) s_acc[i] = MUL8_SS(scale, buf[i]);
-    } else {
-        for (uint32_t i = 0; i < n; i++) s_acc[i] += MUL8_SS(scale, buf[i]);
+    for (uint32_t c = 0; c < AMY_NCHANS; c++) {
+        const SAMPLE *x = buf + c * len;
+        SAMPLE *a = s_acc + c * AMY_BLOCK_SIZE;
+        SAMPLE g = g0;
+        if (bus == 0) {
+            for (uint32_t i = 0; i < frames; i++) { g += step; a[i] = MUL8_SS(g, x[i]); }
+        } else {
+            for (uint32_t i = 0; i < frames; i++) { g += step; a[i] += MUL8_SS(g, x[i]); }
+        }
     }
 }
 

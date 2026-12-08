@@ -106,6 +106,18 @@ static void push_volume(uint8_t bus)
     amy_global.volume[bus] = v;
 }
 
+/* amy_fill_buffer()'s bus gain step, computed from the same state: the bus
+ * ends the block on its target, starting from where its last block left it
+ * (AMY_UNSET before its first block: no ramp). */
+void amy_fx_mix_gain(uint8_t bus, int32_t *start, int32_t *step)
+{
+    SAMPLE target = MUL4_SS(F2S(0.1f), F2S(amy_global.volume[bus]));
+    SAMPLE prev = amy_global.bus[bus]->volume_scale;
+    SAMPLE st = AMY_IS_UNSET(prev) ? 0 : (target - prev) / AMY_BLOCK_SIZE;
+    *step = st;
+    *start = target - AMY_BLOCK_SIZE * st;
+}
+
 /* ── FX push helpers ────────────────────────────────────────────────────── */
 void fx_push_eq(uint8_t bus)
 {

@@ -106,6 +106,26 @@ __attribute__((noinline)) AMY_IRAM_ATTR void dyn_sum_add(int32_t *s, const int32
     for (int i = 0; i < AMY_NCHANS * BUS_DYN_BS; i++) s[i] += MUL8_SS(vs, x[i]);
 }
 
+__attribute__((noinline)) AMY_IRAM_ATTR void dyn_sum_set_ramp(int32_t *s, const int32_t *x, int32_t g0, int32_t step)
+{
+    int32_t g = g0;
+    for (int i = 0; i < BUS_DYN_BS; i++) {
+        g += step;
+        s[i] = MUL8_SS(g, x[i]);
+        s[i + BUS_DYN_BS] = MUL8_SS(g, x[i + BUS_DYN_BS]);
+    }
+}
+
+__attribute__((noinline)) AMY_IRAM_ATTR void dyn_sum_add_ramp(int32_t *s, const int32_t *x, int32_t g0, int32_t step)
+{
+    int32_t g = g0;
+    for (int i = 0; i < BUS_DYN_BS; i++) {
+        g += step;
+        s[i] += MUL8_SS(g, x[i]);
+        s[i + BUS_DYN_BS] += MUL8_SS(g, x[i + BUS_DYN_BS]);
+    }
+}
+
 /* Sub-block j of the delayed channel is sub-block j - 1 of the input, the
  * carry standing in for sub-block -1; one pass per frame offset walks the
  * eight sub-blocks, so no loop is a block move the compiler would turn into

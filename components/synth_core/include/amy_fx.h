@@ -158,6 +158,15 @@ float amy_fx_get_master_volume(void);      /* returns current cached value    */
 /* Per-bus trim, 0..200 percent of the master volume. */
 void  amy_fx_set_bus_level(uint8_t bus, uint8_t pct);
 
+/* The s8.23 gain amy_fill_buffer() gives `bus` in this block's mixdown:
+ * frame i (0-based) of either channel is scaled by *start + (i + 1) * *step.
+ * *step is 0 unless amy_global.volume[bus] moved since the bus's last block
+ * (the mixdown ramps it across the block). Render thread only, inside AMY's
+ * amy_external_bus_postprocess_hook, before the mixdown reads the same
+ * state; a volume write landing in between moves the mixdown's ramp, not
+ * this one. */
+void amy_fx_mix_gain(uint8_t bus, int32_t *start, int32_t *step);
+
 #ifdef __cplusplus
 }
 #endif
