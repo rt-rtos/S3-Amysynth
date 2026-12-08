@@ -67,11 +67,12 @@ static uint32_t us_per_tick_for_bpm(uint16_t bpm)
 }
 
 /* The freq const that plays the clip at rate rec/now: logfreq is log2 of
- * freq over ZERO_LOGFREQ_IN_HZ, and the PCM rate is 2^logfreq. Zero means
- * "unset" and restores the exact-rate path. */
+ * freq over ZERO_LOGFREQ_IN_HZ, and the PCM rate is 2^logfreq.
+ * ZERO_LOGFREQ_IN_HZ itself is logfreq 0, the exact-rate path; a const of 0
+ * would be 0 Hz. */
 static float vari_freq_const(const clip_slot_t *s, uint32_t upt_now)
 {
-    if (s->mode != CLIP_TEMPO_VARI || upt_now == s->rec_us_per_tick) return 0.0f;
+    if (s->mode != CLIP_TEMPO_VARI || upt_now == s->rec_us_per_tick) return ZERO_LOGFREQ_IN_HZ;
     return ZERO_LOGFREQ_IN_HZ * (float)s->rec_us_per_tick / (float)upt_now;
 }
 
