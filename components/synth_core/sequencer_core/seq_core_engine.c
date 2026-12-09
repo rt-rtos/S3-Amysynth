@@ -214,6 +214,8 @@ _Static_assert(MAX_LAYERS * (SEQ_TRACKS * SEQ_MAX_STEPS * 2)
                "sequencer preview tags overlap the arp tag space");
 _Static_assert(SEQ_DROP_TAG_BASE > SEQ_ARP_TAG_MAX && SEQ_DROP_TAG_MAX < SEQ_RATCHET_TAG_BASE,
                "drop tag space overlaps its neighbours");
+_Static_assert(SEQ_TRIG_EVENT_SLOTS >= SEQ_RATCHET_TAG_COUNT + SEQ_CHORD_TAG_COUNT,
+               "decorated event budget smaller than its own tags");
 
 /* Chord edit-preview tags: extra-tone (1..SEQ_CHORD_MAX_NOTES-1) on/off pairs
  * for the one-shot preview path; tone 0 stays on the preview pair above.

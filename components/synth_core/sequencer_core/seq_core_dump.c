@@ -227,6 +227,8 @@ void sequencer_core_dump_state(void)
     unsigned stacked = 0;
     for (uint32_t tag = 0; tag <= SEQ_CLIP_TAG_MAX; tag++) {
         if (tag >= SEQ_DROP_TAG_BASE && tag <= SEQ_DROP_TAG_MAX) continue;
+        /* Decorated one-shots stack by design: one pair per track. */
+        if (tag >= SEQ_RATCHET_TAG_BASE && tag <= SEQ_CHORD_TAG_MAX) continue;
         uint16_t n = sequencer_tag_count(tag);
         if (n > 1) {
             DP("STACKED tag=%u events=%u", (unsigned)tag, (unsigned)n);

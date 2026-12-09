@@ -176,7 +176,7 @@ SEQ_ARP_TAG_COUNT = 2 * max(ARP_MAX_SLOTS * ARP_OCT_MAX, ARP_BAR_MAX_STEPS)
 SEQ_ARP_TAG_MAX   = 1320 + 96 - 1 = 1415
 ─────────────────────────────────────────────────────────────────────────────────
 ball drop loops       : 1416 .. 1419
-ratchet one-shots     : 1420 .. 1579  (decorated sequencer steps)
+ratchet one-shots     : 1420 .. 1459  (decorated sequencer steps)
 ```
 
 Each arp step `i` uses tag `SEQ_ARP_TAG_BASE + i*2` (note-on) and `+1`
@@ -187,8 +187,8 @@ needs at most 32 steps, an unrolled bar (repeat rate above 1) at most 48.
 > `tag >= max_sequences`, fixing the historical off-by-one where a write at
 > index `max_sequences` overran `sequences[]`. To stay clear, `main.c` sets
 > `amy_cfg.max_sequencer_tags = SEQ_AMY_SEQUENCE_SLOTS` (2893: two above the
-> highest window - the clip start tags - at 2383, plus the drop's events
-> beyond its four tags).
+> highest window - the clip start tags - at 1783, plus the drop's and the
+> decorated steps' events beyond their tags).
 > `sequencer_core_arp_emit_note()` also defensively drops any tag
 > `> SEQ_ARP_TAG_MAX`. Keep `max_sequencer_tags`, `SEQ_ARP_TAG_BASE/COUNT`,
 > the ratchet window, and the sequencer tag formula in sync.
@@ -197,7 +197,7 @@ The arp's slice of the global AMY tag ID space:
 
 ```mermaid
 flowchart LR
-    A["Sequencer steps\n0 .. 1279"] --> B["Sequencer previews\n1280 .. 1319"] --> C["Arp tags\n1320 .. 1415"] --> E["Ball drop\n1416 .. 1419"] --> D["Ratchet one-shots\n1420 .. 1579"]
+    A["Sequencer steps\n0 .. 1279"] --> B["Sequencer previews\n1280 .. 1319"] --> C["Arp tags\n1320 .. 1415"] --> E["Ball drop\n1416 .. 1419"] --> D["Ratchet one-shots\n1420 .. 1459"]
 ```
 
 ### Rate → ticks

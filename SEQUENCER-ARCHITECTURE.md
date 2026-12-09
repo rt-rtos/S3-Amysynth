@@ -254,15 +254,17 @@ With `MAX_LAYERS=4`, `SEQ_TRACKS=5`, `SEQ_MAX_STEPS=32` the full map
 | 1280-1319 | one-shot preview events (an ON/OFF pair per layer per track) |
 | 1320-1415 | arpeggiator (`SEQ_ARP_TAG_BASE` .. `SEQ_ARP_TAG_MAX`) |
 | 1416-1419 | ball drop loops (`SEQ_DROP_TAG_BASE` .. `SEQ_DROP_TAG_MAX`) |
-| 1420-1579 | ratchet one-shots for decorated steps (`SEQ_RATCHET_TAG_BASE` ..) |
-| 1580-2219 | chord one-shots (`SEQ_CHORD_TAG_BASE` .. `SEQ_CHORD_TAG_MAX`) |
-| 2220-2379 | chord preview one-shots (`SEQ_CHORD_PREVIEW_TAG_BASE` ..) |
-| 2380-2383 | bounce clip start tags (`SEQ_CLIP_TAG_BASE` .. `SEQ_CLIP_TAG_MAX`) |
+| 1420-1459 | ratchet one-shots for decorated steps, one pair per track (`SEQ_RATCHET_TAG_BASE` ..) |
+| 1460-1619 | chord one-shots, one pair per track per extra tone (`SEQ_CHORD_TAG_BASE` .. `SEQ_CHORD_TAG_MAX`) |
+| 1620-1779 | chord preview one-shots (`SEQ_CHORD_PREVIEW_TAG_BASE` ..) |
+| 1780-1783 | bounce clip start tags (`SEQ_CLIP_TAG_BASE` .. `SEQ_CLIP_TAG_MAX`) |
 
 The chord ranges scale with `SEQ_CHORD_MAX_NOTES` (5), so `main.c` does not
 hardcode the ceiling: it sets `amy_cfg.max_sequencer_tags =
 SEQ_AMY_SEQUENCE_SLOTS` (= 2893 as shipped: `SEQ_CLIP_TAG_MAX + 2` plus the
-drop's events beyond its four tags), clearing the highest used
+events beyond their tags' own slots - the drop's, and the decorated-step
+budget `SEQ_TRIG_EVENT_SLOTS` past the ratchet and chord pairs, since every
+sub-hit of a fire accumulates on its track's pair), clearing the highest used
 tag with the margin the layout comment requires (AMY's `sequencer_add_wire()`
 rejects `tag >= max_sequences` - see ARP-ARCHITECTURE.md). Widening a chord
 moves the top tag; deriving it is what keeps the two in step.

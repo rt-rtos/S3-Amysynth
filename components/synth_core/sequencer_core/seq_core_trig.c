@@ -92,42 +92,41 @@ static bool trig_transform_offset(uint8_t layer_idx, const seq_layer_t *layer,
 }
 
 /* ── Ratchet tag formula ──────────────────────────────────────────────────
- * Statically assigned per (layer, track, ratchet-slot), never pooled across
- * tracks, so a slow ratchet group cannot overwrite another track's in-flight
- * schedule. Only one step per track is ever current, so SEQ_MAX_RATCHET slots
- * per track cover the worst case. Tag-space layout: seq_core_config.h. */
-static inline uint32_t ratchet_slot_index(uint8_t layer, uint8_t track, uint8_t slot)
+ * One on/off pair per (layer, track), never shared across tracks, so clearing
+ * one track's in-flight schedule leaves the others alone. Every sub-hit of a
+ * fire goes to the same pair: AMY tags accumulate events, so hits never
+ * overwrite each other. Tag-space layout and pool sizing: seq_core_config.h. */
+static inline uint32_t ratchet_track_index(uint8_t layer, uint8_t track)
 {
-    return ((uint32_t)layer * SEQ_TRACKS + track) * SEQ_MAX_RATCHET + slot;
+    return (uint32_t)layer * SEQ_TRACKS + track;
 }
 
-static inline uint32_t ratchet_on_tag(uint8_t layer, uint8_t track, uint8_t slot)
+static inline uint32_t ratchet_on_tag(uint8_t layer, uint8_t track)
 {
-    return SEQ_RATCHET_TAG_BASE + ratchet_slot_index(layer, track, slot) * 2u;
+    return SEQ_RATCHET_TAG_BASE + ratchet_track_index(layer, track) * 2u;
 }
 
-static inline uint32_t ratchet_off_tag(uint8_t layer, uint8_t track, uint8_t slot)
+static inline uint32_t ratchet_off_tag(uint8_t layer, uint8_t track)
 {
-    return ratchet_on_tag(layer, track, slot) + 1u;
+    return ratchet_on_tag(layer, track) + 1u;
 }
 
 /* ── Chord-tone tag formula ───────────────────────────────────────────────
  * Extra chord tones (1..SEQ_CHORD_MAX_NOTES-1; tone 0 rides the ratchet tags
- * above) get a statically assigned one-shot pair per (layer, track, slot,
- * tone), same never-pooled discipline as the ratchets. Layout in
- * seq_core_config.h (SEQ_CHORD_TAG_BASE..MAX). */
-static inline uint32_t chord_on_tag(uint8_t layer, uint8_t track, uint8_t slot,
+ * above) get one pair per (layer, track, tone), shared by every sub-hit like
+ * the ratchet pair. Layout in seq_core_config.h (SEQ_CHORD_TAG_BASE..MAX). */
+static inline uint32_t chord_on_tag(uint8_t layer, uint8_t track,
                                     uint8_t tone /* 1.. */)
 {
     return SEQ_CHORD_TAG_BASE
-         + (ratchet_slot_index(layer, track, slot) * (SEQ_CHORD_MAX_NOTES - 1)
+         + (ratchet_track_index(layer, track) * (SEQ_CHORD_MAX_NOTES - 1)
             + (uint32_t)(tone - 1)) * 2u;
 }
 
-static inline uint32_t chord_off_tag(uint8_t layer, uint8_t track, uint8_t slot,
+static inline uint32_t chord_off_tag(uint8_t layer, uint8_t track,
                                      uint8_t tone /* 1.. */)
 {
-    return chord_on_tag(layer, track, slot, tone) + 1u;
+    return chord_on_tag(layer, track, tone) + 1u;
 }
 
 bool sequencer_core_step_is_decorated(const seq_layer_t *layer, uint8_t track, uint8_t step)
@@ -171,13 +170,11 @@ void sequencer_core_trig_clear_all(uint8_t layer_idx)
 {
     if (layer_idx >= MAX_LAYERS) return;
     for (uint8_t t = 0; t < SEQ_TRACKS; t++) {
-        for (uint8_t k = 0; k < SEQ_MAX_RATCHET; k++) {
-            sequencer_emit_clear_tag(ratchet_on_tag(layer_idx, t, k));
-            sequencer_emit_clear_tag(ratchet_off_tag(layer_idx, t, k));
-            for (uint8_t tone = 1; tone < SEQ_CHORD_MAX_NOTES; tone++) {
-                sequencer_emit_clear_tag(chord_on_tag(layer_idx, t, k, tone));
-                sequencer_emit_clear_tag(chord_off_tag(layer_idx, t, k, tone));
-            }
+        sequencer_emit_clear_tag(ratchet_on_tag(layer_idx, t));
+        sequencer_emit_clear_tag(ratchet_off_tag(layer_idx, t));
+        for (uint8_t tone = 1; tone < SEQ_CHORD_MAX_NOTES; tone++) {
+            sequencer_emit_clear_tag(chord_on_tag(layer_idx, t, tone));
+            sequencer_emit_clear_tag(chord_off_tag(layer_idx, t, tone));
         }
     }
 }
@@ -185,21 +182,17 @@ void sequencer_core_trig_clear_all(uint8_t layer_idx)
 void sequencer_core_trig_clear_track_chord(uint8_t layer_idx, uint8_t track)
 {
     if (layer_idx >= MAX_LAYERS || track >= SEQ_TRACKS) return;
-    for (uint8_t k = 0; k < SEQ_MAX_RATCHET; k++) {
-        for (uint8_t tone = 1; tone < SEQ_CHORD_MAX_NOTES; tone++) {
-            sequencer_emit_clear_tag(chord_on_tag(layer_idx, track, k, tone));
-            sequencer_emit_clear_tag(chord_off_tag(layer_idx, track, k, tone));
-        }
+    for (uint8_t tone = 1; tone < SEQ_CHORD_MAX_NOTES; tone++) {
+        sequencer_emit_clear_tag(chord_on_tag(layer_idx, track, tone));
+        sequencer_emit_clear_tag(chord_off_tag(layer_idx, track, tone));
     }
 }
 
 void sequencer_core_trig_clear_track(uint8_t layer_idx, uint8_t track)
 {
     if (layer_idx >= MAX_LAYERS || track >= SEQ_TRACKS) return;
-    for (uint8_t k = 0; k < SEQ_MAX_RATCHET; k++) {
-        sequencer_emit_clear_tag(ratchet_on_tag(layer_idx, track, k));
-        sequencer_emit_clear_tag(ratchet_off_tag(layer_idx, track, k));
-    }
+    sequencer_emit_clear_tag(ratchet_on_tag(layer_idx, track));
+    sequencer_emit_clear_tag(ratchet_off_tag(layer_idx, track));
     sequencer_core_trig_clear_track_chord(layer_idx, track);
 }
 
@@ -337,16 +330,16 @@ void trig_schedule_ratchets(uint8_t layer_idx, const seq_layer_t *layer,
         uint32_t tick_on  = (uint32_t)base + (uint32_t)k * sub_ticks;
         uint32_t tick_off = tick_on + gate;
         amy_helpers_note_send_duty(synth, (float)tones[0], v,
-                                   ratchet_on_tag(layer_idx, track, k), tick_on, 0, duty);
+                                   ratchet_on_tag(layer_idx, track), tick_on, 0, duty);
         if (send_offs)
             amy_helpers_note_send(synth, (float)tones[0], 0.0f,
-                                ratchet_off_tag(layer_idx, track, k), tick_off, 0);
+                                ratchet_off_tag(layer_idx, track), tick_off, 0);
         for (uint8_t i = 1; i < ntones; i++) {
             amy_helpers_note_send_duty(synth, (float)tones[i], v,
-                                       chord_on_tag(layer_idx, track, k, i), tick_on, 0, duty);
+                                       chord_on_tag(layer_idx, track, i), tick_on, 0, duty);
             if (send_offs)
                 amy_helpers_note_send(synth, (float)tones[i], 0.0f,
-                                    chord_off_tag(layer_idx, track, k, i), tick_off, 0);
+                                    chord_off_tag(layer_idx, track, i), tick_off, 0);
         }
     }
 }

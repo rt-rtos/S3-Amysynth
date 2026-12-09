@@ -165,7 +165,8 @@
  * AMY's sequencer_add_wire rejects `tag >= max_sequences`, so sequences[]
  * needs at least (highest_tag + 1) user-addressable entries. The same count
  * is the event pool: sends to a tag add to it, so the app clears a tag before
- * re-sending, and every tag outside the drop's holds at most one event.
+ * re-sending, and every tag outside the drop, ratchet and chord blocks holds
+ * at most one event.
  * main.c sizes amy_cfg.max_sequencer_tags from SEQ_AMY_SEQUENCE_SLOTS (below
  * the clip block, the top one), so appending a block means moving that
  * reference. */
@@ -194,43 +195,57 @@
 /* ── Ratchet tag space ────────────────────────────────────────────────────
  * A decorated step never uses the plain per-step ON/OFF pair: instead
  * sequencer_core_service_tick() one-shot schedules up to SEQ_MAX_RATCHET
- * note-on/off pairs per firing, each on its own statically assigned tag so
- * sub-hits never overwrite each other. */
+ * note-on/off pairs per firing, all on the track's one ON/OFF pair. Sends to
+ * a tag accumulate, so sub-hits never overwrite each other; the pair exists
+ * so a clear can take back one track's schedule. */
 #define SEQ_RATCHET_TAG_BASE  (SEQ_DROP_TAG_MAX + 1u)                         /* 1420 */
-#define SEQ_RATCHET_TAG_COUNT (MAX_LAYERS * SEQ_TRACKS * SEQ_MAX_RATCHET * 2) /* 160 */
-#define SEQ_RATCHET_TAG_MAX   (SEQ_RATCHET_TAG_BASE + SEQ_RATCHET_TAG_COUNT - 1) /* 1579 */
+#define SEQ_RATCHET_TAG_COUNT (MAX_LAYERS * SEQ_TRACKS * 2)                   /* 40 */
+#define SEQ_RATCHET_TAG_MAX   (SEQ_RATCHET_TAG_BASE + SEQ_RATCHET_TAG_COUNT - 1) /* 1459 */
 
 /* ── Chord tag space ──────────────────────────────────────────────────────
  * Chord steps always take the decorated one-shot path (a chord sentinel in
  * step_note makes the step decorated, see seq_core_trig.c), so chord tones need
  * one-shot tags only, never a periodic per-step block. Tone 0 reuses the
- * ratchet pair; higher tones get a statically assigned pair per (layer, track,
- * ratchet-slot, tone), plus a second small block for the edit-preview path.
- * Each tag slot (sequence_info_t) is 20 B of internal DRAM in AMY, plus its
- * wire string while occupied, which is why the one-shot scheme (800 tags)
- * beat a periodic per-step chord block (~3.5 K tags). */
-#define SEQ_CHORD_TAG_BASE    (SEQ_RATCHET_TAG_MAX + 1u)                      /* 1580 */
-#define SEQ_CHORD_TAG_COUNT   (MAX_LAYERS * SEQ_TRACKS * SEQ_MAX_RATCHET \
-                               * (SEQ_CHORD_MAX_NOTES - 1) * 2)               /* 640 */
-#define SEQ_CHORD_TAG_MAX     (SEQ_CHORD_TAG_BASE + SEQ_CHORD_TAG_COUNT - 1)  /* 2219 */
-#define SEQ_CHORD_PREVIEW_TAG_BASE  (SEQ_CHORD_TAG_MAX + 1u)                  /* 2220 */
+ * ratchet pair; higher tones get one pair per (layer, track, tone), shared by
+ * every sub-hit, plus a second small block for the edit-preview path. */
+#define SEQ_CHORD_TAG_BASE    (SEQ_RATCHET_TAG_MAX + 1u)                      /* 1460 */
+#define SEQ_CHORD_TAG_COUNT   (MAX_LAYERS * SEQ_TRACKS \
+                               * (SEQ_CHORD_MAX_NOTES - 1) * 2)               /* 160 */
+#define SEQ_CHORD_TAG_MAX     (SEQ_CHORD_TAG_BASE + SEQ_CHORD_TAG_COUNT - 1)  /* 1619 */
+#define SEQ_CHORD_PREVIEW_TAG_BASE  (SEQ_CHORD_TAG_MAX + 1u)                  /* 1620 */
 #define SEQ_CHORD_PREVIEW_TAG_COUNT (MAX_LAYERS * SEQ_TRACKS \
                                      * (SEQ_CHORD_MAX_NOTES - 1) * 2)         /* 160 */
 #define SEQ_CHORD_PREVIEW_TAG_MAX   (SEQ_CHORD_PREVIEW_TAG_BASE + \
-                                     SEQ_CHORD_PREVIEW_TAG_COUNT - 1)         /* 2379 */
+                                     SEQ_CHORD_PREVIEW_TAG_COUNT - 1)         /* 1779 */
 
 /* ── Bounce clip start tags ──────────────────────────────────────────────
  * Two per clip slot (clip_player.c): an aux config entry that sets the
  * right-channel osc's start parameters, then the note-on that starts the clip
  * at its end tick or re-anchors it on a bar line. The aux tag is the lower
  * one so it fires first within the tick. */
-#define SEQ_CLIP_TAG_BASE     (SEQ_CHORD_PREVIEW_TAG_MAX + 1u)                /* 2380 */
+#define SEQ_CLIP_TAG_BASE     (SEQ_CHORD_PREVIEW_TAG_MAX + 1u)                /* 1780 */
 #define SEQ_CLIP_TAG_COUNT    (2u * CLIP_SLOT_COUNT)
-#define SEQ_CLIP_TAG_MAX      (SEQ_CLIP_TAG_BASE + SEQ_CLIP_TAG_COUNT - 1)    /* 2383 */
+#define SEQ_CLIP_TAG_MAX      (SEQ_CLIP_TAG_BASE + SEQ_CLIP_TAG_COUNT - 1)    /* 1783 */
+
+/* ── Decorated-step event budget ──────────────────────────────────────────
+ * Events one decorated fire may schedule: every sub-hit times every chord
+ * tone, on and off. The pool below reserves this many slots per track, one
+ * fire's worth. A track can hold two fires at once (the next is scheduled
+ * about a step ahead while the last one's offs may still be pending); the
+ * second fire's share comes from the rest of the pool, chiefly the periodic
+ * step pairs a decorated step leaves empty. That is an observed margin, not
+ * a proven worst case. On a full pool AMY drops the event, and a dropped
+ * off leaves the note hanging. */
+#define SEQ_TRIG_FIRE_EVENTS  (SEQ_MAX_RATCHET * SEQ_CHORD_MAX_NOTES * 2u)    /* 40 */
+#define SEQ_TRIG_EVENT_SLOTS  (MAX_LAYERS * SEQ_TRACKS * SEQ_TRIG_FIRE_EVENTS) /* 800 */
 
 /* AMY's sequence pool (amy_cfg.max_sequencer_tags): the tag space plus the
- * two above the top tag, plus the drop's events beyond its four tags. */
-#define SEQ_AMY_SEQUENCE_SLOTS (SEQ_CLIP_TAG_MAX + 2u + SEQ_DROP_EVENT_MAX - SEQ_DROP_TAG_COUNT) /* 2893 */
+ * two above the top tag, plus the events beyond their tags' own slots: the
+ * drop's, and the decorated budget past the ratchet and chord pairs. */
+#define SEQ_AMY_SEQUENCE_SLOTS (SEQ_CLIP_TAG_MAX + 2u \
+                                + SEQ_DROP_EVENT_MAX - SEQ_DROP_TAG_COUNT \
+                                + SEQ_TRIG_EVENT_SLOTS \
+                                - SEQ_RATCHET_TAG_COUNT - SEQ_CHORD_TAG_COUNT) /* 2893 */
 
 /* ── Global chord progression ────────────────────────────────────────────── */
 #define CHORD_PROG_MAX_ENTRIES 8
