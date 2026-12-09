@@ -484,11 +484,6 @@ void trig_schedule_ratchets(uint8_t layer_idx, const seq_layer_t *layer,
  * is zeroed. track < SEQ_TRACKS, step < SEQ_MAX_STEPS. Pure, any task. */
 uint8_t seq_ratchet_hits_resolve(const seq_layer_t *layer, uint8_t track,
                                  uint8_t step, uint8_t out[SEQ_MAX_RATCHET]);
-/* True when hits[0..n-1] is a storable custom list: 1 <= n <= SEQ_MAX_RATCHET,
- * every hit USED, columns below SEQ_TICKS_PER_STEP ascending at least
- * SEQ_RHIT_MIN_GAP apart, pitch within +/-SEQ_RHIT_PITCH_MAX. Pure, any task;
- * NULL hits is invalid. */
-bool    seq_ratchet_hits_valid(const uint8_t *hits, uint8_t n);
 
 /* From seq_trig_pump.c - hands a decorated-step job from the render task to
  * the pump's urgent source (why: the header of seq_trig_pump.c). Decisions

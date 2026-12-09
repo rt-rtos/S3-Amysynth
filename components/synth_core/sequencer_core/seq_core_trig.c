@@ -220,7 +220,7 @@ static bool trig_roll_probability(uint8_t prob_pct)
 }
 
 /* ── Ratchet hit lists (SEQ_RHIT_* encoding, seq_model.h) ──────────────── */
-bool seq_ratchet_hits_valid(const uint8_t *hits, uint8_t n)
+bool sequencer_core_ratchet_hits_valid(const uint8_t *hits, uint8_t n)
 {
     if (!hits || n < 1 || n > SEQ_MAX_RATCHET) return false;
     for (uint8_t k = 0; k < n; k++) {
@@ -542,7 +542,7 @@ bool sequencer_core_set_step_ratchet_hits(uint8_t layer_idx, uint8_t track, uint
     if (layer_idx >= s_num_layers) return false;
     seq_layer_t *layer = &s_layers[layer_idx];
     if (track >= layer->num_tracks || step >= layer->num_steps) return false;
-    if (!seq_ratchet_hits_valid(hits, n)) return false;
+    if (!sequencer_core_ratchet_hits_valid(hits, n)) return false;
     uint8_t even[SEQ_MAX_RATCHET];
     ratchet_even_hits(n, even);
     uint8_t *dst = layer->step_ratchet_hit[track][step];

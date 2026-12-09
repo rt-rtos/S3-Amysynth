@@ -19,7 +19,7 @@ extern "C" {
 typedef struct {
     uint8_t layer_idx;       /* 0-based; not drawn (Step Trig shows it) */
     uint8_t track_idx;       /* 0-based; not drawn (Step Trig shows it) */
-    uint8_t step_idx;        /* 0-based; rendered as 1-based */
+    uint8_t step_idx;        /* 0-based; not drawn (Step Trig shows it) */
     ticklane_view_t lane;    /* hits as marks, dimmed past the fire's budget */
     int8_t  cursor_pitch;    /* pitch of the hit under the cursor, or RATCHET_PITCH_NONE */
 } ratchet_view_t;

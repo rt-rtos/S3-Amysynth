@@ -129,10 +129,11 @@ fire.
 
 Opened from Step Trig's Ratchet field, for the same step. Columns are the 12
 sequencer ticks between this step and the next, rows a pitch offset of +/-3
-semitones; each hit is one filled cell. Up to `SEQ_MAX_RATCHET` hits, at
-least `SEQ_RHIT_MIN_GAP` columns apart. A saved ratchet count shows as that
-many evenly spaced hits. Hits a chord step drops to stay within its event
-budget are drawn as outlines. A refused edit flashes the cursor column.
+semitones. Up to `SEQ_MAX_RATCHET` hits, at least `SEQ_RHIT_MIN_GAP` columns
+apart. A saved ratchet count shows as that many evenly spaced hits. Each cell
+shows its state: outline = free, filled = hit, dotted = a hit a chord step
+drops to stay within its event budget, empty = blocked (an add there would be
+refused). A refused edit flashes the cursor column.
 
 | Input | Action |
 |---|---|

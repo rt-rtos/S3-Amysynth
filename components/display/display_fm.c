@@ -1,4 +1,5 @@
 #include "display_fm.h"
+#include "display_draw.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -151,19 +152,6 @@ static void draw_feedback_loop(u8g2_t *u8g2, uint8_t x, uint8_t y)
     u8g2_DrawVLine(u8g2, (uint8_t)(x + FM_BOX_W + 2), (uint8_t)(y - 2), 6);
     u8g2_DrawHLine(u8g2, (uint8_t)(x + FM_BOX_W - 2), (uint8_t)(y - 2), 5);
     u8g2_DrawVLine(u8g2, (uint8_t)(x + FM_BOX_W - 2), (uint8_t)(y - 2), 2);
-}
-
-/* Box outline with every other pixel lit (a refused link target). */
-static void draw_frame_dotted(u8g2_t *u8g2, uint8_t x, uint8_t y, uint8_t w, uint8_t h)
-{
-    for (uint8_t i = 0; i < w; i += 2u) {
-        u8g2_DrawPixel(u8g2, (uint8_t)(x + i), y);
-        u8g2_DrawPixel(u8g2, (uint8_t)(x + i), (uint8_t)(y + h - 1u));
-    }
-    for (uint8_t j = 0; j < h; j += 2u) {
-        u8g2_DrawPixel(u8g2, x, (uint8_t)(y + j));
-        u8g2_DrawPixel(u8g2, (uint8_t)(x + w - 1u), (uint8_t)(y + j));
-    }
 }
 
 static uint8_t plot_y(uint8_t level)
@@ -330,7 +318,7 @@ void display_fm_draw_frame(u8g2_t *u8g2, const fm_view_t *view)
             u8g2_SetDrawColor(u8g2, 1);
         } else {
             if (view->linking && (view->link_bad & (1u << i))) {
-                draw_frame_dotted(u8g2, x, y, FM_BOX_W, FM_BOX_H);
+                display_draw_frame_dotted(u8g2, x, y, FM_BOX_W, FM_BOX_H);
             } else {
                 u8g2_DrawFrame(u8g2, x, y, FM_BOX_W, FM_BOX_H);
             }

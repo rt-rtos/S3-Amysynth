@@ -56,6 +56,7 @@ only draws the flat view structs it is handed)
 | `display_prog.{c,h}` | chord-progression screen renderer |
 | `display_mixer.{c,h}` | mixer screen renderer: rows of name, level bar, mute cell and two 4-char quick cells from a flat view struct, each row underlined out to its last cell; the selected quick cell outlined, or filled while editing |
 | `display_text.{c,h}` | shared value-to-text formatters (`display_hz_label`: a frequency in four characters) |
+| `display_draw.{c,h}` | shared drawing primitives (`display_draw_frame_dotted`: the dotted "unavailable" outline) |
 | `display_stepedit.{c,h}` | per-step probability / ratchet / conditional-trig popup |
 | `display_ratchet.{c,h}` | ratchet grid over the Step Trig popup: title band and a tick lane of the step's hits |
 | `display_ticklane.{c,h}` | tick-lane widget: columns by signed rows with marks, dimmed marks and a column cursor, from its own view struct |

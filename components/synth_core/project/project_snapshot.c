@@ -72,10 +72,6 @@
 
 static const char *TAG = "project_snapshot";
 
-/* seq_core_trig.c, shared with the step-hits setter. Mirrored prototype:
- * seq_core_internal.h cannot be included here (it defines a TU-local TAG). */
-bool seq_ratchet_hits_valid(const uint8_t *hits, uint8_t n);
-
 /* Section tags (u32, ASCII little-endian). */
 #define TAG_GLOB 0x424F4C47u
 #define TAG_LAYR 0x5259414Cu
@@ -711,7 +707,7 @@ static __attribute__((noinline)) void sanitize_ratchet_hits(uint8_t hit[SEQ_MAX_
     if (!(hit[0] & SEQ_RHIT_USED)) return;
     uint8_t n = 0;
     while (n < SEQ_MAX_RATCHET && (hit[n] & SEQ_RHIT_USED)) n++;
-    if (seq_ratchet_hits_valid(hit, n))
+    if (sequencer_core_ratchet_hits_valid(hit, n))
         *count = n;
     else
         memset(hit, 0, SEQ_MAX_RATCHET);

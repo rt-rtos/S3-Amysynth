@@ -896,14 +896,18 @@ void    sequencer_core_set_step_ratchet(uint8_t layer_idx, uint8_t track,
                                         uint8_t step, uint8_t count);
 uint8_t sequencer_core_get_step_ratchet(uint8_t layer_idx, uint8_t track,
                                         uint8_t step);
+/* True when hits[0..n-1] is a storable custom hit list: 1 <= n <=
+ * SEQ_MAX_RATCHET, every hit USED, columns 0..SEQ_TICKS_PER_STEP-1 ascending
+ * at least SEQ_RHIT_MIN_GAP apart, pitch within +/-SEQ_RHIT_PITCH_MAX. NULL
+ * hits is invalid. The one copy of the rules: the setter below, the project
+ * loader and the ratchet grid all ask it. Pure, any task. */
+bool    sequencer_core_ratchet_hits_valid(const uint8_t *hits, uint8_t n);
 /* Explicit ratchet hits, SEQ_RHIT_* encoded (seq_model.h): column (tick
  * offset inside the step's slot) and pitch offset per hit. The setter takes
- * hits[0..n-1]: 1 <= n <= SEQ_MAX_RATCHET, every hit USED, columns
- * 0..SEQ_TICKS_PER_STEP-1 ascending at least SEQ_RHIT_MIN_GAP apart, pitch
- * within +/-SEQ_RHIT_PITCH_MAX. An invalid list or an out-of-range
- * layer/track/step returns false with nothing changed. A valid list that
- * equals the even spacing for n at pitch 0 is stored as the empty list
- * (a single column-0, pitch-0 hit stays a plain step); either way
+ * a list sequencer_core_ratchet_hits_valid() accepts. An invalid list or an
+ * out-of-range layer/track/step returns false with nothing changed. A valid
+ * list that equals the even spacing for n at pitch 0 is stored as the empty
+ * list (a single column-0, pitch-0 hit stays a plain step); either way
  * step_ratchet becomes n and the step is re-emitted. UI task.
  * The getter fills out[] with the hits the step plays (an empty list
  * expanded to the even spacing) and returns their count; out of range: 1,

@@ -13,10 +13,11 @@
  * Contract and gestures: synth_ui.h. Addressed by the same grid cursor as
  * Step Trig. The hit list lives in the core only: every handler reads it
  * back, edits a copy and writes the whole list through
- * sequencer_core_set_step_ratchet_hits(), whose validation decides whether
- * an add is refused. */
+ * sequencer_core_set_step_ratchet_hits(); whether an add is refused is
+ * sequencer_core_ratchet_hits_valid()'s call (rg_add_candidate). */
 
 _Static_assert(SEQ_MAX_RATCHET <= TICKLANE_MAX_MARKS, "every hit fits the lane's marks");
+_Static_assert(SEQ_TICKS_PER_STEP <= 16, "blocked columns fit the lane's 16-bit mask");
 
 #define RG_REFUSE_MS 250u
 
@@ -44,6 +45,22 @@ static int rg_hit_at(const uint8_t *hits, uint8_t n, uint8_t col)
         if (SEQ_RHIT_COL(hits[k]) == col) return k;
     }
     return -1;
+}
+
+/* The list with a pitch-0 hit added on empty column `col`, into out[0..n].
+ * False when the add is refused: the list is full or the candidate fails
+ * the core's validation (a neighbour closer than SEQ_RHIT_MIN_GAP). The click
+ * and the blocked-column mask both ask this. */
+static bool rg_add_candidate(const uint8_t *hits, uint8_t n, uint8_t col,
+                             uint8_t out[SEQ_MAX_RATCHET])
+{
+    if (n >= SEQ_MAX_RATCHET) return false;
+    uint8_t at = 0;
+    while (at < n && SEQ_RHIT_COL(hits[at]) < col) at++;
+    memcpy(out, hits, at);
+    out[at] = SEQ_RHIT_MAKE(col, 0);
+    memcpy(&out[at + 1u], &hits[at], (size_t)(n - at));
+    return sequencer_core_ratchet_hits_valid(out, (uint8_t)(n + 1u));
 }
 
 bool synth_ui_ratchet_is_active(void)
@@ -114,16 +131,11 @@ bool synth_ui_ratchet_handle_button(void)
             memmove(&hits[k], &hits[k + 1], (size_t)(n - 1u - (uint8_t)k));
             (void)sequencer_core_set_step_ratchet_hits(li, t, s, hits, (uint8_t)(n - 1u));
         }
-    } else if (n >= SEQ_MAX_RATCHET) {
-        rg_refuse();
     } else {
-        /* Insert in column order; the setter refuses a gap below
-         * SEQ_RHIT_MIN_GAP. */
-        uint8_t at = 0;
-        while (at < n && SEQ_RHIT_COL(hits[at]) < s_rg_col) at++;
-        memmove(&hits[at + 1u], &hits[at], (size_t)(n - at));
-        hits[at] = SEQ_RHIT_MAKE(s_rg_col, 0);
-        if (!sequencer_core_set_step_ratchet_hits(li, t, s, hits, (uint8_t)(n + 1u)))
+        uint8_t cand[SEQ_MAX_RATCHET];
+        if (rg_add_candidate(hits, n, s_rg_col, cand))
+            (void)sequencer_core_set_step_ratchet_hits(li, t, s, cand, (uint8_t)(n + 1u));
+        else
             rg_refuse();
     }
     s_force_redraw = true;
@@ -159,6 +171,15 @@ void ratchet_build_view(ratchet_view_t *out)
         lane->marks[k].row = SEQ_RHIT_PITCH(hits[k]);
         lane->marks[k].dim = k >= play ? 1u : 0u;
     }
+    /* Columns where a click would be refused draw no free cells. */
+    uint16_t blocked = 0;
+    for (uint8_t c = 0; c < SEQ_TICKS_PER_STEP; c++) {
+        uint8_t cand[SEQ_MAX_RATCHET];
+        if (rg_hit_at(hits, n, c) < 0 && !rg_add_candidate(hits, n, c, cand))
+            blocked |= (uint16_t)(1u << c);
+    }
+    lane->blocked_lo = (uint8_t)(blocked & 0xFFu);
+    lane->blocked_hi = (uint8_t)(blocked >> 8);
     lane->cursor_col   = s_rg_col;
     lane->cursor_flash = rg_refuse_active() ? 1u : 0u;
     int k = rg_hit_at(hits, n, s_rg_col);
