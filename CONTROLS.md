@@ -106,7 +106,7 @@ the track plays a wavetable patch.
 | Input | Action |
 |---|---|
 | Encoder turn, navigating | Move to the next / previous field (wraps) |
-| Encoder click | On Prev: toggle it. On any other field: enter or leave adjust mode |
+| Encoder click | On Prev: toggle it. On Ratchet: open the Ratchet grid. On any other field: enter or leave adjust mode |
 | Encoder turn, adjusting | Change the value |
 | Button 0 (tap or hold), Button 3 (tap), SHIFT + Button 2 | Close (there is no discard) |
 
@@ -114,7 +114,7 @@ the track plays a wavetable patch.
 |---|---|---|
 | Pitch | 1 semitone | +/- `SEQ_STEP_PITCH_OFS_MAX` |
 | Prob | 5 % | 0..100 |
-| Ratchet | 1 | 1..`SEQ_MAX_RATCHET` |
+| Ratchet | - | shows the hit count; edited in the Ratchet grid |
 | Every | 1 | 1..`SEQ_STEP_EVERY_MAX`; 1 = every loop |
 | Prev | toggle | OFF / ON |
 | Vel | 5 points | +/- `SEQ_STEP_VEL_ADJ_MAX` |
@@ -124,6 +124,25 @@ the track plays a wavetable patch.
 
 Every and Prev are independent conditions; both must hold for the step to
 fire.
+
+## Ratchet grid
+
+Opened from Step Trig's Ratchet field, for the same step. Columns are the 12
+sequencer ticks between this step and the next, rows a pitch offset of +/-3
+semitones; each hit is one filled cell. Up to `SEQ_MAX_RATCHET` hits, at
+least `SEQ_RHIT_MIN_GAP` columns apart. A saved ratchet count shows as that
+many evenly spaced hits. Hits a chord step drops to stay within its event
+budget are drawn as outlines. A refused edit flashes the cursor column.
+
+| Input | Action |
+|---|---|
+| Encoder turn | Move the column cursor (stops at the ends) |
+| SHIFT + turn | Pitch of the hit under the cursor, 1 semitone per detent |
+| Encoder click, SHOULDER (press) | Add a hit at pitch 0, or remove the hit under the cursor; the last hit stays |
+| Button 0 (tap or hold), Button 3 (tap) | Back to Step Trig |
+| SHIFT + Button 2 | Close both |
+
+Edits apply at once; there is no discard.
 
 ## Menu
 

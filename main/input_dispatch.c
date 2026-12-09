@@ -35,7 +35,8 @@ void input_dispatch_button(my_button_id_t button_id, button_event_t event)
      * FM flips the editor page, WT cycles the focused keyframe, the mixer
      * opens the menu on its main list (a dive stays open behind it), MENU
      * leaves a sub-page for the main list (button 3 reopens the last page, so
-     * this is the way home), DROP steps the cursor by rows while held (the
+     * this is the way home), the ratchet grid adds or removes the hit at its
+     * cursor, DROP steps the cursor by rows while held (the
      * hold is recorded on every view); elsewhere (the LFO editor included) it
      * does nothing. Step entry, the polarity flip and the menu jump take PRESS_DOWN
      * for zero tap latency; the page and keyframe flips and the mixer's
@@ -53,6 +54,9 @@ void input_dispatch_button(my_button_id_t button_id, button_event_t event)
                 synth_ui_adsr_flip_depth_polarity();
             } else if (sv == UI_VIEW_MENU) {
                 synth_ui_menu_go_main();
+            } else if (sv == UI_VIEW_RATCHET) {
+                /* Same as the encoder click: second-hand hit entry. */
+                synth_ui_ratchet_handle_shoulder();
             }
 #if CONFIG_SYNTH_CUSTOM_FM
         } else if (event == BUTTON_SINGLE_CLICK && sv == UI_VIEW_FM) {
@@ -437,6 +441,7 @@ void input_dispatch_button(my_button_id_t button_id, button_event_t event)
             case UI_VIEW_LFO:
                 if (event == BUTTON_PRESS_DOWN) synth_ui_lfo_button2();
                 return;
+            case UI_VIEW_RATCHET:
             case UI_VIEW_STEPEDIT:
             case UI_VIEW_DROP_SEG:
                 /* Popup owns the encoder; suppress drum-select hold. */
@@ -464,7 +469,8 @@ void input_dispatch_button(my_button_id_t button_id, button_event_t event)
 
     // MY_BUTTON_3: inside an editor, click cycles editor pages (EG0 -> EG1 ->
     // filter -> LFO1 -> LFO2 while open -> DIST); in either popup it closes; in
-    // the duck graph it returns to the Dynamics page; in FM link mode it ends
+    // the ratchet grid it returns to Step Trig; in the duck graph it returns
+    // to the Dynamics page; in FM link mode it ends
     // linking; in the mixer's track rows it returns to the overview; otherwise
     // it is the menu toggle.
     if (button_id == MY_BUTTON_3) {
@@ -485,6 +491,11 @@ void input_dispatch_button(my_button_id_t button_id, button_event_t event)
         if (v == UI_VIEW_DUCK) {
             /* Back to the Dynamics page, keeping the values. */
             if (event == BUTTON_SINGLE_CLICK) synth_ui_duck_close_commit();
+            return;
+        }
+        if (v == UI_VIEW_RATCHET) {
+            /* Back to the Step Trig popup. */
+            if (event == BUTTON_SINGLE_CLICK) synth_ui_ratchet_close();
             return;
         }
         if (v == UI_VIEW_STEPEDIT) {
@@ -519,6 +530,9 @@ void input_dispatch_button(my_button_id_t button_id, button_event_t event)
                 return;
             case UI_VIEW_DIST:
                 if (event == BUTTON_PRESS_DOWN)  synth_ui_dist_handle_button(false);
+                return;
+            case UI_VIEW_RATCHET:
+                if (event == BUTTON_PRESS_DOWN)  synth_ui_ratchet_handle_button();
                 return;
             case UI_VIEW_STEPEDIT:
                 if (event == BUTTON_PRESS_DOWN)  synth_ui_stepedit_handle_button();
@@ -572,15 +586,17 @@ void input_dispatch_button(my_button_id_t button_id, button_event_t event)
     }
 
     /* MY_BUTTON_0 while an editor is open: tap = commit & close, long press =
-     * cancel/discard (the STEPEDIT and DROP_SEG popups have no discard path;
-     * both just close them). All events consumed, so transport is unavailable
-     * until the editor closes. */
+     * cancel/discard (the STEPEDIT and DROP_SEG popups and the ratchet grid
+     * have no discard path; either event closes them, the grid back to
+     * STEPEDIT). All events consumed, so transport is unavailable until the
+     * editor closes. */
     if (button_id == MY_BUTTON_0 &&
         (v == UI_VIEW_ADSR || v == UI_VIEW_FILTER || v == UI_VIEW_LFO ||
          v == UI_VIEW_DIST || v == UI_VIEW_STEPEDIT || v == UI_VIEW_DROP_SEG ||
-         v == UI_VIEW_DUCK)) {
+         v == UI_VIEW_DUCK || v == UI_VIEW_RATCHET)) {
         if (event == BUTTON_SINGLE_CLICK) {              /* tap = commit & close */
             if (v == UI_VIEW_FILTER)        synth_ui_filter_close_commit();
+            else if (v == UI_VIEW_RATCHET)  synth_ui_ratchet_close();   /* back to Step Trig */
             else if (v == UI_VIEW_DUCK)     synth_ui_duck_close_commit();
             else if (v == UI_VIEW_LFO)      synth_ui_lfo_close_commit();
             else if (v == UI_VIEW_DIST)     synth_ui_dist_close_commit();
@@ -589,6 +605,7 @@ void input_dispatch_button(my_button_id_t button_id, button_event_t event)
             else                            synth_ui_adsr_close_commit();
         } else if (event == BUTTON_LONG_PRESS_START) {   /* hold = cancel / discard */
             if (v == UI_VIEW_FILTER)        synth_ui_filter_handle_button(true);
+            else if (v == UI_VIEW_RATCHET)  synth_ui_ratchet_close();   /* no discard path */
             else if (v == UI_VIEW_DUCK)     synth_ui_duck_handle_button(true);
             else if (v == UI_VIEW_LFO)      synth_ui_lfo_handle_button(true);
             else if (v == UI_VIEW_DIST)     synth_ui_dist_handle_button(true);
@@ -631,6 +648,7 @@ void input_dispatch_encoder_steps(long steps)
         case UI_VIEW_FILTER:   synth_ui_filter_handle_encoder(steps);   return;
         case UI_VIEW_LFO:      synth_ui_lfo_handle_encoder(steps);      return;
         case UI_VIEW_DIST:     synth_ui_dist_handle_encoder(steps);     return;
+        case UI_VIEW_RATCHET:  synth_ui_ratchet_handle_encoder(steps, s_shift_held); return;
         case UI_VIEW_STEPEDIT: synth_ui_stepedit_handle_encoder(steps); return;
         case UI_VIEW_DROP_SEG: synth_ui_dropseg_handle_encoder(steps);  return;
         case UI_VIEW_ADSR:     synth_ui_adsr_handle_encoder(steps);     return;

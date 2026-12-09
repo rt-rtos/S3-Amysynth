@@ -53,8 +53,9 @@ static void se_field_text(const stepedit_view_t *view, uint8_t field,
             snprintf(value_out, value_sz, "%u%%", (unsigned)view->prob);
             break;
         case SE_FIELD_RATCHET:
+            /* Hit count; '>' marks the click that opens the ratchet grid. */
             *label_out = "Ratchet";
-            snprintf(value_out, value_sz, "%u", (unsigned)view->ratchet);
+            snprintf(value_out, value_sz, "%u>", (unsigned)view->ratchet);
             break;
         case SE_FIELD_EVERY:
             *label_out = "Every";

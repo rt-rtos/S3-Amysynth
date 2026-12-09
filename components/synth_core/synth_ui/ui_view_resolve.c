@@ -8,13 +8,14 @@
  * ════════════════════════════════════════════════════════════════════════
  * Precedence is documented at synth_ui_active_view() in synth_ui.h. The
  * STEPEDIT branch is only correct because synth_ui_stepedit_is_active()
- * self-gates to the sequencer screen. */
+ * self-gates to the sequencer screen; RATCHET gates on STEPEDIT. */
 
 ui_view_id_t synth_ui_active_view(void)
 {
     if (s_filter_active)                return UI_VIEW_FILTER;
     if (s_lfo_active)                   return UI_VIEW_LFO;
     if (s_dist_active)                  return UI_VIEW_DIST;
+    if (synth_ui_ratchet_is_active())   return UI_VIEW_RATCHET;  /* self-gated */
     if (synth_ui_stepedit_is_active())  return UI_VIEW_STEPEDIT; /* self-gated */
     if (synth_ui_dropseg_is_active())   return UI_VIEW_DROP_SEG; /* self-gated */
     if (synth_ui_adsr_is_active())      return UI_VIEW_ADSR;
@@ -43,6 +44,7 @@ ui_view_id_t synth_ui_active_view(void)
 static uint32_t sig_filter(ui_view_vw_t *vw)    { (void)vw; return filter_view_signature(); }
 static uint32_t sig_lfo(ui_view_vw_t *vw)       { (void)vw; return lfo_view_signature(); }
 static uint32_t sig_dist(ui_view_vw_t *vw)      { (void)vw; return dist_view_signature(); }
+static uint32_t sig_ratchet(ui_view_vw_t *vw)   { return ratchet_view_signature(&vw->ratchet); }
 static uint32_t sig_stepedit(ui_view_vw_t *vw)  { return stepedit_view_signature(&vw->stepedit); }
 static uint32_t sig_dropseg(ui_view_vw_t *vw)   { return dropseg_view_signature(&vw->dropseg); }
 static uint32_t sig_adsr(ui_view_vw_t *vw)      { (void)vw; return adsr_view_signature(); }
@@ -59,6 +61,7 @@ static uint32_t sig_seq(ui_view_vw_t *vw)       { (void)vw; return seq_view_sign
 static void draw_filter(u8g2_t *g, ui_view_vw_t *vw)    { (void)vw; synth_ui_filter_view_draw(g); }
 static void draw_lfo(u8g2_t *g, ui_view_vw_t *vw)       { (void)vw; synth_ui_lfo_view_draw(g); }
 static void draw_dist(u8g2_t *g, ui_view_vw_t *vw)      { (void)vw; synth_ui_dist_view_draw(g); }
+static void draw_ratchet(u8g2_t *g, ui_view_vw_t *vw)   { display_ratchet_draw_frame(g, &vw->ratchet); }
 static void draw_stepedit(u8g2_t *g, ui_view_vw_t *vw)  { display_stepedit_draw_frame(g, &vw->stepedit); }
 static void draw_dropseg(u8g2_t *g, ui_view_vw_t *vw)   { display_dropseg_draw_frame(g, &vw->dropseg); }
 static void draw_adsr(u8g2_t *g, ui_view_vw_t *vw)      { (void)vw; synth_ui_adsr_view_draw(g); }
@@ -167,6 +170,7 @@ const ui_view_desc_t ui_view_table[UI_VIEW_COUNT] = {
     [UI_VIEW_LFO]       = { "LFO",    sig_lfo,       draw_lfo,       "On/Off", NULL,    "Next",  .badge_x =  68,
                             .b2_fn = synth_ui_lfo_hint_b2 },
     [UI_VIEW_DIST]      = { "DIST",   sig_dist,      draw_dist,      "-",      "-",     "Next",  .badge_x =   0 },
+    [UI_VIEW_RATCHET]   = { "RTCH",   sig_ratchet,   draw_ratchet,   "-",      "-",     "Back",  .badge_x =   0 },
     [UI_VIEW_STEPEDIT]  = { "STEP",   sig_stepedit,  draw_stepedit,  "-",      "-",     "Close", .badge_x =   0 },
     [UI_VIEW_DROP_SEG]  = { "SEG",    sig_dropseg,   draw_dropseg,   "-",      "-",     "Close", .badge_x =   0 },
     [UI_VIEW_ADSR]      = { "ADSR",   sig_adsr,      draw_adsr,      "Type",   NULL,    "Next",  .badge_x =  52,

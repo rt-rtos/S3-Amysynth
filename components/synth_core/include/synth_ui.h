@@ -470,6 +470,32 @@ void synth_ui_stepedit_close(void);
 bool synth_ui_stepedit_handle_encoder(long delta);
 bool synth_ui_stepedit_handle_button(void);
 
+/* ── Ratchet grid (Step Trig -> Ratchet) ─────────────────────────────────────
+ * The Step Trig step's ratchet hits on a tick lane: columns are the ticks
+ * inside the step, rows the pitch offset. Opened by a click on the popup's
+ * Ratchet row, closed back to the popup. Every edit is written at once
+ * through sequencer_core_set_step_ratchet_hits() with the whole edited list,
+ * read back from the core before each edit; a refused edit flashes the
+ * cursor. Gesture-dispatcher context (encoder and button tasks), as Step
+ * Trig.
+ *
+ * is_active: open and Step Trig active (synth_ui_stepedit_is_active()), so
+ * whatever hides or closes Step Trig hides or closes the grid too.
+ * open: no-op unless Step Trig is active; cursor on the first hit's column.
+ * handle_encoder: without shift moves the cursor column (clamped 0..11);
+ * with shift steps the pitch of the hit under the cursor by 1 per detent,
+ * clamped to +/-SEQ_RHIT_PITCH_MAX (no hit there: refused).
+ * handle_button / handle_shoulder: add a pitch-0 hit at the cursor or remove
+ * the hit there. Adding is refused at SEQ_MAX_RATCHET hits or when a
+ * neighbour is closer than SEQ_RHIT_MIN_GAP, removing when it is the last
+ * hit. The two bool calls return false while the grid is closed. */
+bool synth_ui_ratchet_is_active(void);
+void synth_ui_ratchet_open(void);
+void synth_ui_ratchet_close(void);
+bool synth_ui_ratchet_handle_encoder(long steps, bool shift);
+bool synth_ui_ratchet_handle_button(void);
+void synth_ui_ratchet_handle_shoulder(void);
+
 /* ── Ball drop segment popup (per-segment pitch offset / velocity) ─────────
  * Full-screen popup for the segment on the drop cursor's cell, addressed by
  * that cell (col, row), never by segment index. Opened and closed from the
@@ -505,14 +531,15 @@ bool synth_ui_dropseg_handle_button(void);
  * dispatcher entry points, ui_view_table[]) resolves once and dispatches on
  * the result, so input and draw can never disagree.
  *
- * Order (high to low): FILTER > LFO > DIST > STEPEDIT > DROP_SEG > ADSR >
- * DUCK > MENU > mode-tail. The first eight are the input-capturing overlays
+ * Order (high to low): FILTER > LFO > DIST > RATCHET > STEPEDIT > DROP_SEG >
+ * ADSR > DUCK > MENU > mode-tail. The first nine are the input-capturing overlays
  * (UI_VIEW_IS_OVERLAY); the mode-tail comes from seq_state.ui_mode when no
  * overlay is up. */
 typedef enum {
     UI_VIEW_FILTER = 0,
     UI_VIEW_LFO,
     UI_VIEW_DIST,
+    UI_VIEW_RATCHET,
     UI_VIEW_STEPEDIT,
     UI_VIEW_DROP_SEG,
     UI_VIEW_ADSR,
@@ -530,7 +557,7 @@ typedef enum {
     UI_VIEW_COUNT
 } ui_view_id_t;
 
-/* True for the eight leading overlays, which capture encoder/button input
+/* True for the nine leading overlays, which capture encoder/button input
  * outright ahead of any mode screen. */
 #define UI_VIEW_IS_OVERLAY(v)  ((v) <= UI_VIEW_MENU)
 

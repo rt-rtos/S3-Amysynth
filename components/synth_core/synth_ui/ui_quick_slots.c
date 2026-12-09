@@ -19,6 +19,7 @@ static const char *const s_view_names[] = {
     [UI_VIEW_FILTER]    = "FILT",
     [UI_VIEW_LFO]       = "LFO",
     [UI_VIEW_DIST]      = "DIST",
+    [UI_VIEW_RATCHET]   = "RTCH",
     [UI_VIEW_STEPEDIT]  = "STEP",
     [UI_VIEW_DROP_SEG]  = "DSEG",
     [UI_VIEW_ADSR]      = "ADSR",

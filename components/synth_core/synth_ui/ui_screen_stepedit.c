@@ -74,6 +74,9 @@ void synth_ui_stepedit_open(void)
 
 void synth_ui_stepedit_close(void)
 {
+    /* The ratchet grid hangs off the popup: a later open starts on the
+     * field list, not on a grid left latched. */
+    synth_ui_ratchet_close();
     s_se_active  = false;
     s_se_editing = false;
     s_force_redraw = true;
@@ -89,6 +92,9 @@ bool synth_ui_stepedit_handle_button(void)
         uint8_t s  = seq_state.selected_step;
         sequencer_core_set_step_prev(li, t, s,
                                      !sequencer_core_get_step_prev(li, t, s));
+    } else if (s_se_field == SE_FIELD_RATCHET) {
+        /* No adjust mode: the click opens the ratchet grid. */
+        synth_ui_ratchet_open();
     } else {
         s_se_editing = !s_se_editing;
     }
@@ -129,11 +135,6 @@ bool synth_ui_stepedit_handle_encoder(long delta)
             sequencer_core_set_step_prob(li, t, s, SEQ_CLAMP_U8(v, 0, 100));
             break;
         }
-        case SE_FIELD_RATCHET: {
-            int v = (int)sequencer_core_get_step_ratchet(li, t, s) + d;
-            sequencer_core_set_step_ratchet(li, t, s, SEQ_CLAMP_U8(v, 1, SEQ_MAX_RATCHET));
-            break;
-        }
         case SE_FIELD_EVERY: {
             int v = (int)sequencer_core_get_step_every(li, t, s) + d;
             sequencer_core_set_step_every(li, t, s, SEQ_CLAMP_U8(v, 1, SEQ_STEP_EVERY_MAX));
@@ -164,7 +165,8 @@ bool synth_ui_stepedit_handle_encoder(long delta)
             break;
         }
         default:
-            /* SE_FIELD_PREV never enters adjust mode (click-toggle). */
+            /* SE_FIELD_PREV (click-toggle) and SE_FIELD_RATCHET (click opens
+             * the grid) never enter adjust mode. */
             break;
     }
     s_force_redraw = true;

@@ -54,7 +54,7 @@ and its state (`synth_ui_state.c`), the per-screen
 handlers (`ui_screen_menu.c`, `ui_screen_arp.c`, `ui_screen_drone.c`,
 `ui_screen_prog.c`, `ui_screen_proggen.c`,
 `ui_screen_chords.c`, `ui_screen_layermenu.c`, `ui_screen_layer_sub.c`,
-`ui_screen_stepedit.c`, `ui_screen_drop.c`,
+`ui_screen_stepedit.c`, `ui_screen_ratchet.c`, `ui_screen_drop.c`,
 `ui_screen_dropseg.c`, `ui_screen_fxmenu.c`, `ui_screen_bounce.c`, `ui_screen_projects.c`,
 `ui_screen_wireless.c`, `ui_screen_fm.c`, `ui_screen_wt.c`, `ui_screen_mixer.c`,
 `ui_screen_settings.c`, `ui_screen_dev.c`), the modal
