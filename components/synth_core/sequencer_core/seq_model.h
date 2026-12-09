@@ -50,10 +50,25 @@ typedef enum {
     SEQ_FOLLOW_COUNT,
 } seq_follow_t;
 
-/* ── Per-step ratchet (sub-trigger count within one step's slot) ──
- * 1 = plain single trigger (default). >1 subdivides the step into that many
- * evenly-spaced hits, each with its own short gate. */
-#define SEQ_MAX_RATCHET 4
+/* ── Per-step ratchet (sub-triggers within one step's slot) ──
+ * step_ratchet is the hit count, 1 = plain single trigger (default).
+ * step_ratchet_hit optionally lists the hits explicitly; an empty list
+ * (hit[0] without SEQ_RHIT_USED) means step_ratchet hits evenly spaced at
+ * pitch 0. SEQ_MAX_RATCHET caps both forms.
+ * Hit byte: bit 7 used, bits 6..3 column 0..SEQ_TICKS_PER_STEP-1 (tick offset
+ * inside the slot), bits 2..0 pitch offset in semitones, 3-bit two's
+ * complement, valid -SEQ_RHIT_PITCH_MAX..+SEQ_RHIT_PITCH_MAX. A custom list is
+ * packed from index 0, columns strictly ascending, consecutive columns at
+ * least SEQ_RHIT_MIN_GAP apart (a 1-tick gap would land hit k's off on hit
+ * k+1's on tick). */
+#define SEQ_MAX_RATCHET 6
+#define SEQ_RHIT_USED       0x80u
+#define SEQ_RHIT_PITCH_MAX  3
+#define SEQ_RHIT_MIN_GAP    2
+#define SEQ_RHIT_MAKE(col, pitch) \
+    ((uint8_t)(SEQ_RHIT_USED | (((unsigned)(col) & 0x0Fu) << 3) | ((unsigned)(pitch) & 0x07u)))
+#define SEQ_RHIT_COL(h)   ((uint8_t)(((h) >> 3) & 0x0Fu))
+#define SEQ_RHIT_PITCH(h) ((int8_t)((((int)(h) & 0x07) ^ 0x04) - 0x04))
 
 /* ── Per-step conditional trig ──
  * Two independent, composable conditions (both must hold for the step to
@@ -564,6 +579,10 @@ typedef struct {
     int8_t   step_velocity_adj[SEQ_TRACKS][SEQ_MAX_STEPS]; /* signed percentage points added to velocity (0=none) */
     int8_t   step_ratchet_taper[SEQ_TRACKS][SEQ_MAX_STEPS];/* %-per-sub-hit velocity decay across a ratchet (0=flat) */
     uint8_t  step_frame[SEQ_TRACKS][SEQ_MAX_STEPS];        /* wavetable frame lock: 0 = none, 1..64 = frame 0..63 */
+    /* Explicit ratchet hits (SEQ_RHIT_* encoding at SEQ_MAX_RATCHET). All
+     * zero = empty list = even spacing from step_ratchet, so add_layer's
+     * memset suffices. */
+    uint8_t  step_ratchet_hit[SEQ_TRACKS][SEQ_MAX_STEPS][SEQ_MAX_RATCHET];
 } seq_layer_t;
 
 /* Copy one track's first 16 steps over its second 16 (every per-step array),
@@ -586,6 +605,8 @@ static inline void seq_layer_copy_first_half(seq_layer_t *layer, uint8_t track)
         layer->step_velocity_adj[track][d]  = layer->step_velocity_adj[track][s];
         layer->step_ratchet_taper[track][d] = layer->step_ratchet_taper[track][s];
         layer->step_frame[track][d]         = layer->step_frame[track][s];
+        for (uint8_t k = 0; k < SEQ_MAX_RATCHET; k++)
+            layer->step_ratchet_hit[track][d][k] = layer->step_ratchet_hit[track][s][k];
     }
 }
 

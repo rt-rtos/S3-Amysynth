@@ -471,13 +471,24 @@ void sequencer_core_trig_reset_all(void);            /* called on layer add/dele
 void sequencer_core_trig_clear_track_chord(uint8_t layer_idx, uint8_t track);
 /* Clear one track's pending ratchet and chord-tone one-shot tags. */
 void sequencer_core_trig_clear_track(uint8_t layer_idx, uint8_t track);
-/* One-shot schedule step_ratchet sub-hits for a decorated fire: velocity,
+/* One-shot schedule the step's ratchet hits for a decorated fire: velocity,
  * pitch/chord/transform resolve, tag emission via amy_helpers_note_send().
- * grid_tick is the step's absolute grid boundary; sub-hit k lands at
- * grid_tick + 1 + swing + nudge + k*sub_ticks, the same law as the plain path.
+ * grid_tick is the step's absolute grid boundary; hit k lands at
+ * grid_tick + 1 + swing + nudge + column_k, the same law as the plain path.
  * MUST NOT be called from the render task - see seq_trig_pump.c. */
 void trig_schedule_ratchets(uint8_t layer_idx, const seq_layer_t *layer,
                             uint8_t track, uint8_t step, uint32_t grid_tick);
+/* The step's ratchet hits, SEQ_RHIT_* encoded (seq_model.h): a custom list
+ * copied, an empty one expanded to clamp(step_ratchet, 1, SEQ_MAX_RATCHET)
+ * hits at column k*SEQ_TICKS_PER_STEP/n, pitch 0. Returns n >= 1; out[n..]
+ * is zeroed. track < SEQ_TRACKS, step < SEQ_MAX_STEPS. Pure, any task. */
+uint8_t seq_ratchet_hits_resolve(const seq_layer_t *layer, uint8_t track,
+                                 uint8_t step, uint8_t out[SEQ_MAX_RATCHET]);
+/* True when hits[0..n-1] is a storable custom list: 1 <= n <= SEQ_MAX_RATCHET,
+ * every hit USED, columns below SEQ_TICKS_PER_STEP ascending at least
+ * SEQ_RHIT_MIN_GAP apart, pitch within +/-SEQ_RHIT_PITCH_MAX. Pure, any task;
+ * NULL hits is invalid. */
+bool    seq_ratchet_hits_valid(const uint8_t *hits, uint8_t n);
 
 /* From seq_trig_pump.c - hands a decorated-step job from the render task to
  * the pump's urgent source (why: the header of seq_trig_pump.c). Decisions

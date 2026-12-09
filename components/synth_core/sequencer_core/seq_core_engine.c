@@ -216,6 +216,8 @@ _Static_assert(SEQ_DROP_TAG_BASE > SEQ_ARP_TAG_MAX && SEQ_DROP_TAG_MAX < SEQ_RAT
                "drop tag space overlaps its neighbours");
 _Static_assert(SEQ_TRIG_EVENT_SLOTS >= SEQ_RATCHET_TAG_COUNT + SEQ_CHORD_TAG_COUNT,
                "decorated event budget smaller than its own tags");
+_Static_assert(SEQ_MAX_RATCHET * 3 * 2 <= SEQ_TRIG_FIRE_EVENTS,
+               "decorated event budget cuts ratchets of chords up to 3 tones");
 
 /* Chord edit-preview tags: extra-tone (1..SEQ_CHORD_MAX_NOTES-1) on/off pairs
  * for the one-shot preview path; tone 0 stays on the preview pair above.
@@ -824,6 +826,7 @@ void sequencer_core_clear_track_pattern(uint8_t layer_idx, uint8_t track)
         layer->step_velocity_adj[track][s]  = 0;
         layer->step_ratchet_taper[track][s] = 0;
         layer->step_frame[track][s]         = 0;
+        memset(layer->step_ratchet_hit[track][s], 0, sizeof layer->step_ratchet_hit[track][s]);
     }
     for (uint8_t s = 0; s < layer->num_steps; s++) {
         sequencer_emit_step(layer_idx, track, s);

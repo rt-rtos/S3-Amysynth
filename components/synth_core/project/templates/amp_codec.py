@@ -43,6 +43,7 @@ REQUIRED = ('GLOB', 'LAYR')   # another version of these refuses the file
 MAX_LAYERS = 4
 SEQ_TRACKS = 5
 SEQ_MAX_STEPS = 32
+SEQ_MAX_RATCHET = 6
 FX_BUS_COUNT = 4
 ARP_MAX_SLOTS = 8
 DROP_SEG_MAX = 16
@@ -212,6 +213,8 @@ def default_layer(kind):
                 step_ratchet=grid(1), step_every=grid(1), step_prev=grid(0), step_transform=grid(0),
                 step_quant_bypass=grid(0), step_nudge=grid(0), step_frame=grid(0), step_velocity_adj=grid(0),
                 step_ratchet_taper=grid(0),
+                step_ratchet_hit=[[[0] * SEQ_MAX_RATCHET for _ in range(SEQ_MAX_STEPS)]
+                                  for _ in range(SEQ_TRACKS)],
                 gate_pct=92, portamento_ms=0, groove_pct=100, fm_algo_override=0xFF,
                 vp_src=[0] * SEQ_TRACKS, vp_layer=default_vp(), patch_scope=0, num_tracks=4)
 
@@ -387,6 +390,8 @@ STEP_ARRAYS = [('grid', 'B'), ('step_note', 'B'), ('step_pitch_ofs', 'b'), ('ste
                ('step_ratchet', 'B'), ('step_every', 'B'), ('step_prev', 'B'),
                ('step_transform', 'B'), ('step_quant_bypass', 'B'), ('step_nudge', 'b'),
                ('step_frame', 'B'), ('step_velocity_adj', 'b'), ('step_ratchet_taper', 'b')]
+# After STEP_ARRAYS: step_ratchet_hit, SEQ_MAX_RATCHET bytes per step ('B',
+# seq_model.h SEQ_RHIT_* encoding, all zero = even spacing from step_ratchet).
 
 
 def w_layr(L):
@@ -402,6 +407,9 @@ def w_layr(L):
         for k, fmt in STEP_ARRAYS:
             for t in range(SEQ_TRACKS):
                 b.raw(struct.pack('<%d%s' % (SEQ_MAX_STEPS, fmt), *[int(x) for x in L[k][t]]))
+        for t in range(SEQ_TRACKS):
+            for s in range(SEQ_MAX_STEPS):
+                b.raw(struct.pack('<%dB' % SEQ_MAX_RATCHET, *[int(x) for x in L['step_ratchet_hit'][t][s]]))
 
     def tail(b):
         b.put(L, LAYR_NOTE_FX)
@@ -435,6 +443,11 @@ def r_layr(r):
         if bs is not None:
             vals = struct.unpack('<%d%s' % (n, fmt), bs)
             L[k] = [list(vals[t * SEQ_MAX_STEPS:(t + 1) * SEQ_MAX_STEPS]) for t in range(SEQ_TRACKS)]
+    bs = b.raw(n * SEQ_MAX_RATCHET)
+    if bs is not None:
+        m = SEQ_MAX_RATCHET
+        L['step_ratchet_hit'] = [[list(bs[(t * SEQ_MAX_STEPS + s) * m:(t * SEQ_MAX_STEPS + s + 1) * m])
+                                  for s in range(SEQ_MAX_STEPS)] for t in range(SEQ_TRACKS)]
     b = r.block()
     b.fill(L, LAYR_NOTE_FX)
     b.fill_list(L['vp_src'], 'u8')

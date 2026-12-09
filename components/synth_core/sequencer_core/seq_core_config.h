@@ -228,15 +228,18 @@
 #define SEQ_CLIP_TAG_MAX      (SEQ_CLIP_TAG_BASE + SEQ_CLIP_TAG_COUNT - 1)    /* 1783 */
 
 /* ── Decorated-step event budget ──────────────────────────────────────────
- * Events one decorated fire may schedule: every sub-hit times every chord
- * tone, on and off. The pool below reserves this many slots per track, one
- * fire's worth. A track can hold two fires at once (the next is scheduled
- * about a step ahead while the last one's offs may still be pending); the
- * second fire's share comes from the rest of the pool, chiefly the periodic
- * step pairs a decorated step leaves empty. That is an observed margin, not
- * a proven worst case. On a full pool AMY drops the event, and a dropped
- * off leaves the note hanging. */
-#define SEQ_TRIG_FIRE_EVENTS  (SEQ_MAX_RATCHET * SEQ_CHORD_MAX_NOTES * 2u)    /* 40 */
+ * Events one decorated fire may schedule: sub-hits times chord tones, on and
+ * off. The pool below reserves this many slots per track, one fire's worth.
+ * A track can hold two fires at once (the next is scheduled about a step
+ * ahead while the last one's offs may still be pending); the second fire's
+ * share comes from the rest of the pool, chiefly the periodic step pairs a
+ * decorated step leaves empty. That is an observed margin, not a proven
+ * worst case. On a full pool AMY drops the event, and a dropped off leaves
+ * the note hanging.
+ * The budget is the 4 hits x 5 tones it was sized for before the hit cap
+ * rose, so the pool size does not move with SEQ_MAX_RATCHET: chords with
+ * more tones play fewer hits (trig_schedule_ratchets drops the tail). */
+#define SEQ_TRIG_FIRE_EVENTS  40u
 #define SEQ_TRIG_EVENT_SLOTS  (MAX_LAYERS * SEQ_TRACKS * SEQ_TRIG_FIRE_EVENTS) /* 800 */
 
 /* AMY's sequence pool (amy_cfg.max_sequencer_tags): the tag space plus the

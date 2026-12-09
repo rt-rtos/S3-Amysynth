@@ -72,6 +72,10 @@
 
 static const char *TAG = "project_snapshot";
 
+/* seq_core_trig.c, shared with the step-hits setter. Mirrored prototype:
+ * seq_core_internal.h cannot be included here (it defines a TU-local TAG). */
+bool seq_ratchet_hits_valid(const uint8_t *hits, uint8_t n);
+
 /* Section tags (u32, ASCII little-endian). */
 #define TAG_GLOB 0x424F4C47u
 #define TAG_LAYR 0x5259414Cu
@@ -613,6 +617,7 @@ static void ser_layer(tlv_writer_t *w, const seq_layer_t *L)
     tlv_put_bytes(w, L->step_frame,         sizeof L->step_frame);
     tlv_put_bytes(w, L->step_velocity_adj,  sizeof L->step_velocity_adj);
     tlv_put_bytes(w, L->step_ratchet_taper, sizeof L->step_ratchet_taper);
+    tlv_put_bytes(w, L->step_ratchet_hit,   sizeof L->step_ratchet_hit);
     tlv_end_block(w, hb);
     hb = tlv_begin_block(w);   /* note FX + tail */
     /* Note FX: gate length (drum and melodic), glide, GROOVE accent amount. */
@@ -697,6 +702,21 @@ static bool parse_layer_row(tlv_reader_t *r, seq_layer_t *L, int t)
     return de_vp(&b, &L->vp[t]);
 }
 
+/* A custom hit list owns the step's count; a broken one is emptied, so the
+ * step plays even spacing from the stored count. noinline: inlined, it puts
+ * project_snapshot_load_buffer() past the 1 KB -Wstack-usage limit. */
+static __attribute__((noinline)) void sanitize_ratchet_hits(uint8_t hit[SEQ_MAX_RATCHET],
+                                                            uint8_t *count)
+{
+    if (!(hit[0] & SEQ_RHIT_USED)) return;
+    uint8_t n = 0;
+    while (n < SEQ_MAX_RATCHET && (hit[n] & SEQ_RHIT_USED)) n++;
+    if (seq_ratchet_hits_valid(hit, n))
+        *count = n;
+    else
+        memset(hit, 0, SEQ_MAX_RATCHET);
+}
+
 static bool parse_layer_steps(tlv_reader_t *r, seq_layer_t *L)
 {
     tlv_reader_t b;
@@ -714,6 +734,7 @@ static bool parse_layer_steps(tlv_reader_t *r, seq_layer_t *L)
     tlv_get_bytes(&b, L->step_frame,         sizeof L->step_frame);
     tlv_get_bytes(&b, L->step_velocity_adj,  sizeof L->step_velocity_adj);
     tlv_get_bytes(&b, L->step_ratchet_taper, sizeof L->step_ratchet_taper);
+    tlv_get_bytes(&b, L->step_ratchet_hit,   sizeof L->step_ratchet_hit);
 
     /* grid is bool and the file bytes went in raw: a byte other than 0 or 1
      * is not a valid bool, so fold them through a byte view before any bool
@@ -730,6 +751,7 @@ static bool parse_layer_steps(tlv_reader_t *r, seq_layer_t *L)
             L->step_prev[t][s]  = L->step_prev[t][s] ? 1 : 0;
             if (L->step_transform[t][s] >= SEQ_STEP_TRANSFORM_COUNT) L->step_transform[t][s] = SEQ_STEP_TRANSFORM_NONE;
             if (L->step_frame[t][s] > 64u) L->step_frame[t][s] = 0u;
+            sanitize_ratchet_hits(L->step_ratchet_hit[t][s], &L->step_ratchet[t][s]);
         }
     }
     return true;

@@ -889,10 +889,39 @@ void    sequencer_core_set_step_prob(uint8_t layer_idx, uint8_t track,
                                      uint8_t step, uint8_t prob_pct);
 uint8_t sequencer_core_get_step_prob(uint8_t layer_idx, uint8_t track,
                                      uint8_t step);
+/* Ratchet hit count, clamped to 1..SEQ_MAX_RATCHET. The setter also empties
+ * the step's custom hit list, so a count write always means evenly spaced
+ * hits at pitch 0. */
 void    sequencer_core_set_step_ratchet(uint8_t layer_idx, uint8_t track,
                                         uint8_t step, uint8_t count);
 uint8_t sequencer_core_get_step_ratchet(uint8_t layer_idx, uint8_t track,
                                         uint8_t step);
+/* Explicit ratchet hits, SEQ_RHIT_* encoded (seq_model.h): column (tick
+ * offset inside the step's slot) and pitch offset per hit. The setter takes
+ * hits[0..n-1]: 1 <= n <= SEQ_MAX_RATCHET, every hit USED, columns
+ * 0..SEQ_TICKS_PER_STEP-1 ascending at least SEQ_RHIT_MIN_GAP apart, pitch
+ * within +/-SEQ_RHIT_PITCH_MAX. An invalid list or an out-of-range
+ * layer/track/step returns false with nothing changed. A valid list that
+ * equals the even spacing for n at pitch 0 is stored as the empty list
+ * (a single column-0, pitch-0 hit stays a plain step); either way
+ * step_ratchet becomes n and the step is re-emitted. UI task.
+ * The getter fills out[] with the hits the step plays (an empty list
+ * expanded to the even spacing) and returns their count; out of range: 1,
+ * one column-0 hit. UI task. */
+bool    sequencer_core_set_step_ratchet_hits(uint8_t layer_idx, uint8_t track,
+                                             uint8_t step, const uint8_t *hits,
+                                             uint8_t n);
+uint8_t sequencer_core_get_step_ratchet_hits(uint8_t layer_idx, uint8_t track,
+                                             uint8_t step,
+                                             uint8_t out[SEQ_MAX_RATCHET]);
+/* How many leading hits of the step the next fire plays within the per-fire
+ * event budget (SEQ_TRIG_FIRE_EVENTS): fewer than the hit count only on chord
+ * steps with many tones. Resolved against the layer's current chord; a
+ * progression change that lands before the fire tick is not looked ahead, so
+ * the fire can differ when the new chord has a different tone count. 0 for an
+ * undefined chord slot (the fire plays nothing); out of range: 1. UI task. */
+uint8_t sequencer_core_get_step_ratchet_playable(uint8_t layer_idx, uint8_t track,
+                                                 uint8_t step);
 /* EVERY and PREV are independent, composable conditions (both must hold, and
  * only then is probability rolled). n clamps to 1..SEQ_STEP_EVERY_MAX; 1 is
  * neutral (fires every loop). */

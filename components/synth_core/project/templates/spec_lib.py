@@ -129,8 +129,10 @@ def vp(amp_env=None, eg1=None, flt=None, mod=None, dst=None, trim=1.0, melodic=T
 # ── step patterns ──────────────────────────────────────────────────────────
 
 def put_steps(L, track, steps, base_note):
-    """steps: {step: dict(ofs, vel, prob, every, ratchet, taper, nudge, prev, frame)}
-    frame: wavetable frame lock as stored, 0 = none, 1..64 = frame 0..63."""
+    """steps: {step: dict(ofs, vel, prob, every, ratchet, taper, nudge, prev, frame, hits)}
+    frame: wavetable frame lock as stored, 0 = none, 1..64 = frame 0..63.
+    hits: optional explicit ratchet, [(col, pitch), ...] with col 0..11
+    ascending at least 2 apart and pitch -3..+3; it sets the ratchet count."""
     for s in range(C.SEQ_MAX_STEPS):
         L['step_note'][track][s] = base_note
     for s, st in steps.items():
@@ -144,6 +146,12 @@ def put_steps(L, track, steps, base_note):
         L['step_nudge'][track][s] = st.get('nudge', 0)
         L['step_prev'][track][s] = 1 if st.get('prev') else 0
         L['step_frame'][track][s] = st.get('frame', 0)
+        if 'hits' in st:
+            hl = st['hits']
+            assert 1 <= len(hl) <= C.SEQ_MAX_RATCHET
+            L['step_ratchet_hit'][track][s] = [0x80 | (col << 3) | (pitch & 7) for col, pitch in hl] \
+                + [0] * (C.SEQ_MAX_RATCHET - len(hl))
+            L['step_ratchet'][track][s] = len(hl)
 
 
 def hits(pattern, **common):

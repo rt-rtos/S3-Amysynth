@@ -169,10 +169,11 @@ void sequencer_core_dump_state(void)
                            L->step_nudge[t][s] ||
                            L->step_velocity_adj[t][s] ||
                            L->step_ratchet_taper[t][s] ||
-                           L->step_frame[t][s];
+                           L->step_frame[t][s] ||
+                           (L->step_ratchet_hit[t][s][0] & SEQ_RHIT_USED);
                 if (!dec) continue;
 
-                char line[128];
+                char line[192];
                 int n = snprintf(line, sizeof line, "  T%u s%u",
                                  t + 1u, s + 1u);
                 #define AP(...) \
@@ -189,6 +190,14 @@ void sequencer_core_dump_state(void)
                 if (L->step_nudge[t][s])         AP(" nudge=%d", L->step_nudge[t][s]);
                 if (L->step_velocity_adj[t][s])  AP(" vel=%d", L->step_velocity_adj[t][s]);
                 if (L->step_frame[t][s])         AP(" frm=%u", L->step_frame[t][s] - 1u);
+                if (L->step_ratchet_hit[t][s][0] & SEQ_RHIT_USED) {
+                    AP(" rh=");
+                    for (uint8_t k = 0; k < SEQ_MAX_RATCHET &&
+                                        (L->step_ratchet_hit[t][s][k] & SEQ_RHIT_USED); k++)
+                        AP("%s%u:%d", k ? "," : "",
+                           SEQ_RHIT_COL(L->step_ratchet_hit[t][s][k]),
+                           SEQ_RHIT_PITCH(L->step_ratchet_hit[t][s][k]));
+                }
                 #undef AP
                 DP("%s", line);
             }

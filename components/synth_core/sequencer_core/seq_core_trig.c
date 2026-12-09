@@ -5,8 +5,9 @@
  *  Per-step probability / ratchet / conditional-trig engine
  * ════════════════════════════════════════════════════════════════════════
  *
- * A step is "plain" when step_prob==100 && step_ratchet==1 &&
- * step_every<=1 && !step_prev && no note transform && no chord sentinel: it
+ * A step is "plain" when step_prob==100 && step_ratchet==1 && no custom
+ * ratchet hit list && step_every<=1 && !step_prev && no note transform && no
+ * chord sentinel: it
  * keeps sequencer_emit_step()'s always-on repeating AMY sequence tag
  * (seq_core_engine.c) at zero added cost. The predicate is
  * sequencer_core_step_is_decorated(). The plain path emits one repeating tag at
@@ -20,7 +21,7 @@
  * crossing into a new step (O(1) compare per layer per tick, with the per-track
  * decoration check only on that edge, so steady state costs a few comparisons
  * rather than a scan of every step), evaluates the conditional trig and
- * probability roll, and one-shot schedules step_ratchet sub-hits on the
+ * probability roll, and one-shot schedules the step's ratchet hits on the
  * dedicated tag range (SEQ_RATCHET_TAG_BASE.., seq_core_config.h).
  */
 
@@ -138,9 +139,11 @@ bool sequencer_core_step_is_decorated(const seq_layer_t *layer, uint8_t track, u
      * (live table edits) resolve per fire. One-shots self-consume, so chords
      * add no resident periodic events and cannot leave a tag ringing. A
      * ROOT-follow melodic row is decorated for the same reason: its progression
-     * transpose resolves per fire. */
+     * transpose resolves per fire. A custom hit list decorates even at count
+     * 1: its one hit may sit off column 0 or off pitch 0. */
     return layer->step_prob[track][step]      != 100
         || layer->step_ratchet[track][step]   != 1
+        || (layer->step_ratchet_hit[track][step][0] & SEQ_RHIT_USED)
         || layer->step_every[track][step]     > 1
         || layer->step_prev[track][step]      != 0
         || layer->step_transform[track][step] != (uint8_t)SEQ_STEP_TRANSFORM_NONE
@@ -216,29 +219,81 @@ static bool trig_roll_probability(uint8_t prob_pct)
     return trig_rand_pct() < prob_pct;
 }
 
-/* One-shot schedule step_ratchet sub-hits, evenly spaced across the step's
- * slot. n==1 shares sequencer_emit_step()'s note-hold (seq_step_hold_ticks) so
- * a merely probabilistic or conditional step feels identical to a plain one
- * when it fires; n>1 subdivides the slot.
+/* ── Ratchet hit lists (SEQ_RHIT_* encoding, seq_model.h) ──────────────── */
+bool seq_ratchet_hits_valid(const uint8_t *hits, uint8_t n)
+{
+    if (!hits || n < 1 || n > SEQ_MAX_RATCHET) return false;
+    for (uint8_t k = 0; k < n; k++) {
+        uint8_t h = hits[k];
+        if (!(h & SEQ_RHIT_USED)) return false;
+        uint8_t col = SEQ_RHIT_COL(h);
+        if (col >= SEQ_TICKS_PER_STEP) return false;
+        if (k > 0 && col < SEQ_RHIT_COL(hits[k - 1]) + SEQ_RHIT_MIN_GAP) return false;
+        int8_t pitch = SEQ_RHIT_PITCH(h);
+        if (pitch < -SEQ_RHIT_PITCH_MAX || pitch > SEQ_RHIT_PITCH_MAX) return false;
+    }
+    return true;
+}
+
+/* n hits evenly spaced at pitch 0, column k*SEQ_TICKS_PER_STEP/n floored:
+ * what an empty list plays, and what the setter stores as an empty list. */
+static void ratchet_even_hits(uint8_t n, uint8_t out[SEQ_MAX_RATCHET])
+{
+    for (uint8_t k = 0; k < SEQ_MAX_RATCHET; k++)
+        out[k] = k < n ? SEQ_RHIT_MAKE((unsigned)k * SEQ_TICKS_PER_STEP / n, 0) : 0u;
+}
+
+uint8_t seq_ratchet_hits_resolve(const seq_layer_t *layer, uint8_t track,
+                                 uint8_t step, uint8_t out[SEQ_MAX_RATCHET])
+{
+    const uint8_t *hit = layer->step_ratchet_hit[track][step];
+    if (!(hit[0] & SEQ_RHIT_USED)) {
+        uint8_t n = SEQ_CLAMP_U8(layer->step_ratchet[track][step], 1, SEQ_MAX_RATCHET);
+        ratchet_even_hits(n, out);
+        return n;
+    }
+    uint8_t n = 0;
+    while (n < SEQ_MAX_RATCHET && (hit[n] & SEQ_RHIT_USED)) {
+        out[n] = hit[n];
+        n++;
+    }
+    for (uint8_t k = n; k < SEQ_MAX_RATCHET; k++) out[k] = 0u;
+    return n;
+}
+
+/* Leading hits one fire plays within SEQ_TRIG_FIRE_EVENTS, counting an on and
+ * an off per chord tone per hit even when offs are skipped. 0 tones = the
+ * scheduler fires nothing. */
+static uint8_t trig_hits_playable(uint8_t n, uint8_t ntones)
+{
+    if (ntones == 0) return 0;
+    uint8_t cap = (uint8_t)(SEQ_TRIG_FIRE_EVENTS / (2u * ntones));
+    return n < cap ? n : cap;
+}
+
+/* A tone moved by a hit's pitch offset; pitch 0 leaves it untouched, clamp
+ * included. */
+static inline uint8_t ratchet_hit_note(uint8_t tone, int pitch)
+{
+    return pitch ? (uint8_t)SEQ_CLAMP_INT((int)tone + pitch, 0, 127) : tone;
+}
+
+/* One-shot schedule the step's ratchet hits (seq_ratchet_hits_resolve): hit k
+ * on at the step's base tick + its column, every chord tone moved by its pitch
+ * offset. Hits past the fire's event budget (trig_hits_playable) are dropped.
+ * A single hit shares sequencer_emit_step()'s note-hold (seq_step_hold_ticks),
+ * shortened by its column, so a merely probabilistic or conditional step feels
+ * identical to a plain one when it fires; with two or more hits each ends one
+ * tick before the next hit's column, the last one tick before the slot ends,
+ * measured over all hits so a dropped tail does not stretch the gates.
  *
  * Not static: pump task only (seq_trig_pump.c); never call it from the render
  * task. */
 void trig_schedule_ratchets(uint8_t layer_idx, const seq_layer_t *layer,
                             uint8_t track, uint8_t step, uint32_t grid_tick)
 {
-    uint8_t n = layer->step_ratchet[track][step];
-    n = SEQ_CLAMP_U8(n, 1, SEQ_MAX_RATCHET);
-
-    uint16_t sub_ticks;
-    uint32_t gate;
-    if (n == 1) {
-        sub_ticks = SEQ_TICKS_PER_STEP;
-        gate = seq_step_hold_ticks(layer, track, step);
-    } else {
-        sub_ticks = SEQ_TICKS_PER_STEP / n;
-        if (sub_ticks < 2) sub_ticks = 2;
-        gate = (uint16_t)(sub_ticks - 1);
-    }
+    uint8_t hits[SEQ_MAX_RATCHET];
+    uint8_t n = seq_ratchet_hits_resolve(layer, track, step, hits);
 
     float velocity = sequencer_step_velocity(layer, track, step) * layer->vp[track].amp_trim;
     /* Per-step velocity offset in signed percentage points, applied here as
@@ -323,22 +378,35 @@ void trig_schedule_ratchets(uint8_t layer_idx, const seq_layer_t *layer,
     int8_t taper = layer->step_ratchet_taper[track][step];
     /* One wavetable frame for every sub-hit and chord tone of the step. */
     float duty = seq_track_frame_duty(layer, track, step);
-    for (uint8_t k = 0; k < n; k++) {
+    uint8_t n_play = trig_hits_playable(n, ntones);
+    for (uint8_t k = 0; k < n_play; k++) {
         float scale = 1.0f - (float)taper * 0.01f * (float)k;
         scale = SEQ_CLAMP_F32(scale, 0.0f, 1.0f);
         float v = velocity * scale;
-        uint32_t tick_on  = (uint32_t)base + (uint32_t)k * sub_ticks;
+        uint32_t col = SEQ_RHIT_COL(hits[k]);
+        uint32_t gate;
+        if (n == 1) {
+            uint32_t hold = seq_step_hold_ticks(layer, track, step);
+            gate = hold > col ? hold - col : 1u;
+        } else {
+            uint32_t next = (k + 1u < n) ? SEQ_RHIT_COL(hits[k + 1]) : SEQ_TICKS_PER_STEP;
+            gate = next - col - 1u;
+        }
+        uint32_t tick_on  = (uint32_t)base + col;
         uint32_t tick_off = tick_on + gate;
-        amy_helpers_note_send_duty(synth, (float)tones[0], v,
+        int pk = SEQ_RHIT_PITCH(hits[k]);
+        uint8_t note0 = ratchet_hit_note(tones[0], pk);
+        amy_helpers_note_send_duty(synth, (float)note0, v,
                                    ratchet_on_tag(layer_idx, track), tick_on, 0, duty);
         if (send_offs)
-            amy_helpers_note_send(synth, (float)tones[0], 0.0f,
+            amy_helpers_note_send(synth, (float)note0, 0.0f,
                                 ratchet_off_tag(layer_idx, track), tick_off, 0);
         for (uint8_t i = 1; i < ntones; i++) {
-            amy_helpers_note_send_duty(synth, (float)tones[i], v,
+            uint8_t note = ratchet_hit_note(tones[i], pk);
+            amy_helpers_note_send_duty(synth, (float)note, v,
                                        chord_on_tag(layer_idx, track, i), tick_on, 0, duty);
             if (send_offs)
-                amy_helpers_note_send(synth, (float)tones[i], 0.0f,
+                amy_helpers_note_send(synth, (float)note, 0.0f,
                                     chord_off_tag(layer_idx, track, i), tick_off, 0);
         }
     }
@@ -456,6 +524,7 @@ void sequencer_core_set_step_ratchet(uint8_t layer_idx, uint8_t track, uint8_t s
     seq_layer_t *layer = &s_layers[layer_idx];
     if (track >= layer->num_tracks || step >= layer->num_steps) return;
     layer->step_ratchet[track][step] = SEQ_CLAMP_U8(count, 1, SEQ_MAX_RATCHET);
+    memset(layer->step_ratchet_hit[track][step], 0, sizeof layer->step_ratchet_hit[track][step]);
     sequencer_emit_step(layer_idx, track, step);
 }
 
@@ -465,6 +534,52 @@ uint8_t sequencer_core_get_step_ratchet(uint8_t layer_idx, uint8_t track, uint8_
     const seq_layer_t *layer = &s_layers[layer_idx];
     if (track >= layer->num_tracks || step >= layer->num_steps) return 1;
     return layer->step_ratchet[track][step];
+}
+
+bool sequencer_core_set_step_ratchet_hits(uint8_t layer_idx, uint8_t track, uint8_t step,
+                                          const uint8_t *hits, uint8_t n)
+{
+    if (layer_idx >= s_num_layers) return false;
+    seq_layer_t *layer = &s_layers[layer_idx];
+    if (track >= layer->num_tracks || step >= layer->num_steps) return false;
+    if (!seq_ratchet_hits_valid(hits, n)) return false;
+    uint8_t even[SEQ_MAX_RATCHET];
+    ratchet_even_hits(n, even);
+    uint8_t *dst = layer->step_ratchet_hit[track][step];
+    if (memcmp(hits, even, n) == 0) {
+        memset(dst, 0, SEQ_MAX_RATCHET);
+    } else {
+        memcpy(dst, hits, n);
+        memset(dst + n, 0, SEQ_MAX_RATCHET - n);
+    }
+    layer->step_ratchet[track][step] = n;
+    sequencer_emit_step(layer_idx, track, step);
+    return true;
+}
+
+uint8_t sequencer_core_get_step_ratchet_hits(uint8_t layer_idx, uint8_t track, uint8_t step,
+                                             uint8_t out[SEQ_MAX_RATCHET])
+{
+    if (layer_idx < s_num_layers) {
+        const seq_layer_t *layer = &s_layers[layer_idx];
+        if (track < layer->num_tracks && step < layer->num_steps)
+            return seq_ratchet_hits_resolve(layer, track, step, out);
+    }
+    ratchet_even_hits(1, out);
+    return 1;
+}
+
+uint8_t sequencer_core_get_step_ratchet_playable(uint8_t layer_idx, uint8_t track, uint8_t step)
+{
+    if (layer_idx >= s_num_layers) return 1;
+    const seq_layer_t *layer = &s_layers[layer_idx];
+    if (track >= layer->num_tracks || step >= layer->num_steps) return 1;
+    uint8_t hits[SEQ_MAX_RATCHET];
+    uint8_t tones[SEQ_CHORD_MAX_NOTES];
+    uint8_t n = seq_ratchet_hits_resolve(layer, track, step, hits);
+    uint8_t ntones = seq_track_fire_notes_root(layer, track, layer->step_note[track][step],
+                                               layer->chord_root, tones);
+    return trig_hits_playable(n, ntones);
 }
 
 void sequencer_core_set_step_pitch_ofs(uint8_t layer_idx, uint8_t track, uint8_t step,

@@ -103,12 +103,16 @@ typedef struct {
 
     // per-step decorations (100/1/NONE = "plain" step, zero extra cost)
     uint8_t  step_prob[SEQ_TRACKS][SEQ_MAX_STEPS];      // 0..100 %
-    uint8_t  step_ratchet[SEQ_TRACKS][SEQ_MAX_STEPS];   // 1..SEQ_MAX_RATCHET (4)
+    uint8_t  step_ratchet[SEQ_TRACKS][SEQ_MAX_STEPS];   // 1..SEQ_MAX_RATCHET (6) hits
     uint8_t  step_every[SEQ_TRACKS][SEQ_MAX_STEPS];     // loop divisor, 1 = every pass
     uint8_t  step_prev[SEQ_TRACKS][SEQ_MAX_STEPS];      // 1 = only if prev attempt fired
     // further per-step fields: note transform and its scale-snap bypass,
     // velocity offset, micro-timing nudge, ratchet taper (edited in the Step
     // Trig popup), wavetable frame lock
+    uint8_t  step_ratchet_hit[SEQ_TRACKS][SEQ_MAX_STEPS][SEQ_MAX_RATCHET];
+                                                  // explicit hits: column (tick in
+                                                  // the step) + pitch -3..+3 each;
+                                                  // all zero = even spacing
     ...
 } seq_layer_t;
 ```
@@ -173,6 +177,7 @@ classDiagram
         uint8_t step_ratchet[5][32]
         uint8_t step_every[5][32]
         uint8_t step_prev[5][32]
+        uint8_t step_ratchet_hit[5][32][6]
         uint8_t fm_algo_override
     }
     class voice_params_t {
@@ -204,8 +209,8 @@ is owned by the AMY tick engine driven by `amy_update()` in
 `amy_usb_render_task`.
 
 **Decorated steps take a different path.** A step whose probability is below
-100 %, whose ratchet count exceeds 1, or which carries a conditional trigger
-does not get a periodic tag at all: `sequencer_core_service_tick()`
+100 %, whose ratchet count exceeds 1 or that has a custom ratchet hit list, or
+which carries a conditional trigger does not get a periodic tag at all: `sequencer_core_service_tick()`
 (`seq_core_trig.c`) evaluates it once per loop iteration and schedules one-shot
 events instead, so the probability roll and FILL/PREV conditions are decided
 fresh on every pass. The service skips its tick while a transport change or a
@@ -214,7 +219,7 @@ layer delete is rewriting the state it reads (contract of
 
 ```mermaid
 flowchart TD
-    Step["step enabled in a layer"] --> Q{"decorated?<br/>prob &lt; 100% / ratchets &gt; 1 / cond-trig"}
+    Step["step enabled in a layer"] --> Q{"decorated?<br/>prob &lt; 100% / ratchets &gt; 1 / custom hits / cond-trig"}
     Q -->|no| Tag["repeating AMY sequencer event<br/>SEQUENCE_TICK / SEQUENCE_PERIOD<br/>fires autonomously every loop"]
     Q -->|yes| Svc["sequencer_core_service_tick()<br/>per 48-PPQ tick, on the render task"]
     Svc --> Roll["probability roll + FILL/PREV check,<br/>fresh every loop pass"]

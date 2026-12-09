@@ -423,6 +423,8 @@ static void seq_grow_melodic_row(uint8_t idx, seq_layer_t *layer, uint8_t t,
         layer->step_velocity_adj[t][s]  = layer->step_velocity_adj[src][s];
         layer->step_ratchet_taper[t][s] = layer->step_ratchet_taper[src][s];
         layer->step_frame[t][s]         = layer->step_frame[src][s];
+        memcpy(layer->step_ratchet_hit[t][s], layer->step_ratchet_hit[src][s],
+               sizeof layer->step_ratchet_hit[t][s]);
     }
     s_lfo_phase[idx][t] = s_lfo_phase[idx][src];
     s_lfo_hz[idx][t]    = s_lfo_hz[idx][src];
@@ -461,6 +463,7 @@ static void seq_grow_drum_row(uint8_t idx, seq_layer_t *layer, uint8_t t,
         layer->step_velocity_adj[t][s]  = 0;
         layer->step_ratchet_taper[t][s] = 0;
         layer->step_frame[t][s]         = 0;
+        memset(layer->step_ratchet_hit[t][s], 0, sizeof layer->step_ratchet_hit[t][s]);
     }
     s_lfo_phase[idx][t] = s_lfo_phase[idx][src];
     s_lfo_hz[idx][t]    = s_lfo_hz[idx][src];
