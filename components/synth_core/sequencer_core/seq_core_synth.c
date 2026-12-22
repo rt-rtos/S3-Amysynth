@@ -2,6 +2,10 @@
 #include "custompatches/drum_cache.h"
 #include "custompatches/wavetable_bank.h"
 #include "custompatches/drone_core.h"       /* drone_core_*_voice_changed */
+#include "drop_core.h"                      /* drop_core_fm_voice_changed */
+#if CONFIG_SYNTH_WIRELESS
+#include "live_play.h"                      /* live_play_fm_voice_changed */
+#endif
 #include "voice_config.h"
 #include "seq_clamp.h"
 #include "display_seq.h"   /* DISPLAY_ALGO_BANNER_CUSTOM */
@@ -1138,10 +1142,13 @@ void sequencer_core_fm_voice_changed(uint8_t what)
             fm_voice_push(layer->synth_id[t], &s_fm_voice, what);
         }
     }
-    /* The arp and the drone can play FM_CUSTOM too; each checks its own
-     * patch. */
+    /* The other engines can play FM_CUSTOM too; each checks its own patch. */
     arp_core_fm_voice_changed(what);
     drone_core_fm_voice_changed(what);
+    drop_core_fm_voice_changed(what);
+#if CONFIG_SYNTH_WIRELESS
+    live_play_fm_voice_changed(what);
+#endif
 }
 #endif
 

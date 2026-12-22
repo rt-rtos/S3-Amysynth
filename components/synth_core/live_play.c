@@ -9,6 +9,7 @@
 #include "lfo_bank.h"       /* shared LFO synths (lfo_bank_bind) */
 #include "synth_level.h"    /* synth_level_set_sw_lfo (software-stepper AMP) */
 #include "seq_clamp.h"
+#include "custompatches/fm_voice.h"
 #include "esp_log.h"
 #include <math.h>           /* sinf/powf - software LFO stepper (UI task) */
 #include <string.h>
@@ -417,6 +418,16 @@ void live_play_set_patch(uint16_t patch_number)
     if (s_patch == patch_number) return;
     s_patch = patch_number;
     if (s_ready) live_rebuild();
+}
+
+void live_play_fm_voice_changed(uint8_t what)
+{
+#if CONFIG_SYNTH_CUSTOM_FM
+    if (s_ready && s_patch == SEQ_PATCH_FM_CUSTOM)
+        fm_voice_push(LIVE_SYNTH, &s_fm_voice, what);
+#else
+    (void)what;
+#endif
 }
 
 void live_play_get_unison(voice_unison_t *out)

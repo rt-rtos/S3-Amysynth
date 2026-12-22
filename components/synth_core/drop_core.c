@@ -7,6 +7,7 @@
 #include "lfo_targets.h"
 #include "seq_core_config.h"
 #include "synth_slots.h"
+#include "custompatches/fm_voice.h"
 #include "quantizer.h"
 #include "seq_clamp.h"
 #include "sdkconfig.h"
@@ -1279,6 +1280,18 @@ void drop_set_patch(drop_which_t w, uint16_t patch)
 uint16_t drop_get_patch(drop_which_t w)
 {
     return which_ok(w) ? s_drop.voice[w].patch : 0u;
+}
+
+void drop_core_fm_voice_changed(uint8_t what)
+{
+#if CONFIG_SYNTH_CUSTOM_FM
+    if (s_drop.voice[DROP_VOICE_MAIN].patch == SEQ_PATCH_FM_CUSTOM)
+        fm_voice_push(DROP_SYNTH, &s_fm_voice, what);
+    if (s_drop.voice[DROP_VOICE_SUB].patch == SEQ_PATCH_FM_CUSTOM)
+        fm_voice_push(DROP_SUB_SYNTH, &s_fm_voice, what);
+#else
+    (void)what;
+#endif
 }
 
 void drop_set_voices(uint8_t n)

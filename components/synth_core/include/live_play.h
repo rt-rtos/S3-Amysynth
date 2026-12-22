@@ -45,6 +45,9 @@ uint8_t  live_play_synth_slot(void);
 /* Patch selection (Wireless menu page; same catalog as melodic/arp). */
 uint16_t live_play_get_patch(void);
 void     live_play_set_patch(uint16_t patch_number);
+/* Live FM voice edits: the arp's contract (arp_core.h,
+ * arp_core_fm_voice_changed()); a no-op until the slot is ready. */
+void     live_play_fm_voice_changed(uint8_t what);
 
 /* Browse-group toggle (Wireless page "Source" row): WAVE cycles the raw
  * wave / bass / wavetable block (257..271), PATCH everything else. Switching

@@ -203,6 +203,9 @@ void    drop_jackpot_set_map(const uint8_t map[DROP_JACKPOT_BYTES]);
 /* ── Per-synth voice (DROP_VOICE_MAIN / DROP_VOICE_SUB) ── */
 void     drop_set_patch(drop_which_t w, uint16_t patch);   /* rebuilds the slot */
 uint16_t drop_get_patch(drop_which_t w);
+/* Live FM voice edits: the arp's contract (arp_core.h,
+ * arp_core_fm_voice_changed()), for each voice on SEQ_PATCH_FM_CUSTOM. */
+void     drop_core_fm_voice_changed(uint8_t what);
 /* Impact voice count of the DROP slot, 1..DROP_VOICES_MAX (clamped); the SUB
  * slot always has SEQ_DROP_SUB_VOICES. Default SEQ_DROP_VOICES; saved in the
  * project's DROP section. A change rebuilds the DROP slot as drop_set_patch()

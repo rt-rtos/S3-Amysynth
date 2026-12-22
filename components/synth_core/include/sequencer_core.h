@@ -365,8 +365,9 @@ void     sequencer_core_set_patch_scope(uint8_t layer_idx, uint8_t scope);
 uint8_t  sequencer_core_get_patch_scope(uint8_t layer_idx);
 
 /* Re-push the live custom FM voice (s_fm_voice) to every melodic row on
- * SEQ_PATCH_FM_CUSTOM (and the arp and the drone). `what` is an FM_PUSH_* scope or an
- * operator index (fm_voice.h). Called by the FM UI screen / operator ADSR
+ * SEQ_PATCH_FM_CUSTOM, and to the arp, the drone, the ball drop voices and the
+ * live voice when they play it. `what` is an FM_PUSH_* scope or an operator
+ * index (fm_voice.h). Called by the FM UI screen / operator ADSR
  * editor after any edit, from the Core-0 input tasks (encoder_task,
  * button_task), and by the synth_ui task on project load. */
 void sequencer_core_fm_voice_changed(uint8_t what);
