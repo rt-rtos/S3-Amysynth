@@ -449,8 +449,8 @@ void bus_dyn_bus_hook(uint16_t bus, SAMPLE *buf, uint16_t len)
     /* AMY walks the buses from 0 upward, so bus 0 opens every block. */
     if (bus == 0) s_dispatched = false;
     if (s_dispatched || bus >= FX_BUS_COUNT || len != BUS_DYN_BS) {
-        /* A bus beyond the one dispatched (highest_bus grew on another task
-         * during this block's walk) or outside the tables: capture only. */
+        /* A bus beyond the one dispatched (a hook that loads a patch can raise
+         * highest_bus during a walk) or outside the tables: capture only. */
         clip_bounce_bus_hook(bus, buf, len);
         return;
     }

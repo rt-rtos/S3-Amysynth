@@ -60,6 +60,8 @@ mindmap
       Periodic-entry start
       Synth-scoped note cut
       reset_osc keeps the bus
+      highest_bus at play time
+      User patch bus settings
       Zero-level FM operator is off
     c7{{"`**Build and diagnostics**`"}}
       Kconfig flags
@@ -185,6 +187,26 @@ for bus 0) and a drum row on every PCM preset or mode change. A `BUS` delta
 allocates its osc at play time, so a reset aimed at a never-allocated osc of
 a bus > 0 synth now allocates it. Not posted upstream; upstream
 `patches_event_has_voices()` (v1.2.222) still leaves the reset osc on bus 0.
+
+### `amy.c` + `amy.h` + `patches.c` - `highest_bus` raised when a delta plays; user patches keep bus numbers (upstream PR candidate)
+
+**What:** `play_delta()` raises `amy_global.highest_bus`, at `BUS` and at the
+bus-directed params (`PARAM_IS_BUS_DIRECTED()` in `amy.h`), instead of
+`amy_event_to_deltas_queue()` on the thread adding the event.
+`add_deltas_to_queue_with_baseosc()` no longer adds the voice's base osc to a
+bus-directed delta, and `update_num_oscs_for_patch_number()` no longer counts
+its bus number as an osc.
+
+**Why:** the render reads `highest_bus` in several loops of a block, so an
+event from Core 0 could give one block two bus counts, and an osc could be
+moved to a bus that was not cleared or mixed yet. A user patch (1024 and up)
+with a bus setting put it on bus + base osc as well; this app creates none.
+
+**Upstream:** `rt-rtos/amy` branch `fix/bus-count-per-block` (`4533865d`,
+`8f0b2041`), same code apart from the markers.
+
+**Rollback:** drop the two raises in `play_delta()` and restore the two in
+`amy_event_to_deltas_queue()`; drop the `PARAM_IS_BUS_DIRECTED()` terms.
 
 ### `pcm.c` + `amy.h` - `pcm_wavetable_ladder_rebuild_rung()` (local)
 
