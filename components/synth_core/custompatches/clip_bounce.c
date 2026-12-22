@@ -15,6 +15,7 @@
 #include "custompatches/drone_core.h"
 #include "arp_core.h"
 #include "drop_core.h"
+#include "project/project_snapshot.h"
 
 static const char *TAG = "clip_bounce";
 
@@ -53,35 +54,55 @@ static _Atomic uint32_t s_alloc_frames;
 static _Atomic uint32_t s_tail_frames;
 static int16_t *s_buf;
 
-/* One-level undo of the last commit: what the freeze replaced. layers is
- * the pre-Clear copy of every layer (PSRAM, a few KB each), NULL after a
- * Mute commit. */
+/* The session each slot's clip was recorded from, as the project codec writes
+ * it (PSRAM, exact size); data NULL when there is none. Kept past a clear of
+ * the clip, so the last commit can still be undone. */
+typedef struct {
+    uint8_t *data;
+    size_t   len;
+} capsule_t;
+static capsule_t s_capsule[CLIP_SLOT_COUNT];
+
+/* One-level undo of the last commit. A Clear is undone from the slot's
+ * capsule; the flags are what a Mute replaced, mutes[] indexed by the current
+ * layer order (clip_bounce_on_layer_deleted). */
 static struct {
     bool    valid;
+    bool    cleared;
     uint8_t slot;
+    uint8_t layers;            /* entries of mutes[] */
     uint8_t mutes[MAX_LAYERS];
     bool    arp;
     bool    drone;
     bool    drop;
-    seq_layer_t *layers;
-    uint8_t      layer_count;
 } s_undo;
 
-static void undo_drop_layers(void)
+static void capsule_free(uint8_t slot)
 {
-    heap_caps_free(s_undo.layers);
-    s_undo.layers      = NULL;
-    s_undo.layer_count = 0;
+    heap_caps_free(s_capsule[slot].data);
+    s_capsule[slot] = (capsule_t){ 0 };
 }
 
-static bool undo_save_layers(void)
+static void capsules_free_unloaded(void)
 {
-    uint8_t n = sequencer_core_get_num_layers();
-    seq_layer_t *buf = heap_caps_malloc((size_t)n * sizeof(seq_layer_t), MALLOC_CAP_SPIRAM);
-    if (buf == NULL) return false;
-    for (uint8_t i = 0; i < n; i++) sequencer_core_export_layer_authored(i, &buf[i]);
-    s_undo.layers      = buf;
-    s_undo.layer_count = n;
+    for (uint8_t i = 0; i < CLIP_SLOT_COUNT; i++) {
+        if (clip_player_slot_state(i) != CLIP_SLOT_LOADED) capsule_free(i);
+    }
+}
+
+/* Encode the live session into the slot's capsule, replacing the old one.
+ * false (and no capsule) when PSRAM is short. */
+static bool capsule_capture(uint8_t slot)
+{
+    capsule_free(slot);
+    uint8_t *buf = heap_caps_malloc(PROJECT_SNAPSHOT_MAX_LEN, MALLOC_CAP_SPIRAM);
+    size_t   len = project_snapshot_encode(buf, PROJECT_SNAPSHOT_MAX_LEN);
+    if (len == 0) {
+        heap_caps_free(buf);
+        return false;
+    }
+    uint8_t *fit = heap_caps_realloc(buf, len, MALLOC_CAP_SPIRAM);
+    s_capsule[slot] = (capsule_t){ .data = fit ? fit : buf, .len = len };
     return true;
 }
 
@@ -299,7 +320,14 @@ void clip_bounce_drop_undo(void)
 {
     atomic_store_explicit(&s_undo_req, false, memory_order_relaxed);
     s_undo.valid = false;
-    undo_drop_layers();
+    capsules_free_unloaded();
+}
+
+void clip_bounce_on_layer_deleted(uint8_t idx)
+{
+    if (idx >= s_undo.layers) return;
+    s_undo.layers--;
+    for (uint8_t i = idx; i < s_undo.layers; i++) s_undo.mutes[i] = s_undo.mutes[i + 1];
 }
 
 /* One bit per current layer: what a commit or an undo replaced. */
@@ -308,29 +336,36 @@ static uint8_t all_layers_mask(void)
     return (uint8_t)((1u << sequencer_core_get_num_layers()) - 1u);
 }
 
-/* Service only: the layer import is the applier task's. Returns the layers
- * it replaced. */
+/* Service only: the restore is the applier task's. Returns the layers it
+ * replaced. */
 static uint8_t undo_apply(void)
 {
-    if (!s_undo.valid) return 0;
-    s_undo.valid = false;
-    if (s_undo.layers != NULL) {
-        uint8_t n = sequencer_core_get_num_layers();
-        for (uint8_t i = 0; i < n && i < s_undo.layer_count; i++) {
-            sequencer_core_import_layer(i, &s_undo.layers[i]);
+    if (!s_undo.valid || clip_bounce_get_state() != CLIP_BOUNCE_IDLE) return 0;
+    uint8_t slot = s_undo.slot;
+    if (s_undo.cleared) {
+        /* Detached for the call: the restore drops the undo state, and with it
+         * the capsule of a slot whose clip is already gone. */
+        capsule_t c = s_capsule[slot];
+        s_capsule[slot] = (capsule_t){ 0 };
+        if (!project_snapshot_restore_sources(c.data, c.len)) {
+            s_capsule[slot] = c;
+            ESP_LOGW(TAG, "undo failed; the clip stays");
+            return 0;
         }
-        undo_drop_layers();
-    }
-    sequencer_core_set_mute_masks(s_undo.mutes);
-    arp_set_enabled(s_undo.arp);
-    drone_set_enabled(s_undo.drone);
-    drop_set_enabled(s_undo.drop);
-    if (clip_bounce_get_state() != CLIP_BOUNCE_IDLE && s_slot == s_undo.slot) {
-        clip_bounce_cancel();
+        heap_caps_free(c.data);
     } else {
-        clip_player_clear(s_undo.slot);
+        uint8_t m[MAX_LAYERS];
+        sequencer_core_get_mute_masks(m);     /* a layer added since keeps its own */
+        for (uint8_t i = 0; i < s_undo.layers; i++) m[i] = s_undo.mutes[i];
+        sequencer_core_set_mute_masks(m);
+        arp_set_enabled(s_undo.arp);
+        drone_set_enabled(s_undo.drone);
+        drop_set_enabled(s_undo.drop);
+        capsule_free(slot);
     }
-    ESP_LOGI(TAG, "undo: slot %u", (unsigned)s_undo.slot);
+    s_undo.valid = false;
+    clip_player_clear(slot);
+    ESP_LOGI(TAG, "undo: slot %u", (unsigned)slot);
     return all_layers_mask();
 }
 
@@ -361,21 +396,23 @@ uint8_t clip_bounce_service(void)
     if (clip_bounce_get_state() != CLIP_BOUNCE_READY) return replaced;
     /* The sources are silent since the release at end_tick; make the freeze
      * theirs to undo: real mute flags (or, under Clear, empty patterns) and
-     * enable flags, then lift the horizon so the tracks resume. What they
-     * were is kept for Undo. A Clear that cannot afford its undo copy mutes
+     * enable flags, then lift the horizon so the tracks resume. The session
+     * is saved with the clip first; a Clear that cannot afford that mutes
      * instead: nothing is thrown away without a way back. */
-    undo_drop_layers();
+    capsules_free_unloaded();   /* a cleared clip's was for the undo replaced here */
+    clip_after_t after = s_after;
+    if (!capsule_capture(s_slot)) {
+        ESP_LOGW(TAG, "no RAM for the clip's session; the tracks are muted");
+        after = CLIP_AFTER_MUTE;
+    }
+    s_undo.layers    = sequencer_core_get_num_layers();
     sequencer_core_get_mute_masks(s_undo.mutes);
     s_undo.arp       = arp_get_enabled();
     s_undo.drone     = drone_get_enabled();
     s_undo.drop      = drop_get_enabled();
     s_undo.slot      = s_slot;
+    s_undo.cleared   = after == CLIP_AFTER_CLEAR;
     s_undo.valid     = true;
-    clip_after_t after = s_after;
-    if (after == CLIP_AFTER_CLEAR && !undo_save_layers()) {
-        ESP_LOGW(TAG, "no RAM for the pattern undo; muting instead");
-        after = CLIP_AFTER_MUTE;
-    }
     if (after == CLIP_AFTER_CLEAR) {
         uint8_t n = sequencer_core_get_num_layers();
         for (uint8_t i = 0; i < n; i++) {

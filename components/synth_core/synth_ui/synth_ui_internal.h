@@ -52,11 +52,13 @@ void     ui_note_name(uint8_t midi_note, char buf[4]);
 void     sync_layer_to_core(uint8_t li);
 
 /* Re-sync the UI mirror (seq_state) from the core after a bulk out-of-band
- * change to layer topology/content (project load): copies every core layer's
- * persistable state into seq_state.layers[], resets transport and cursor to a
- * safe idle default and forces one redraw. Never touches the core.
+ * change to layer topology/content (project load, restore of the sources):
+ * copies every core layer's persistable state into seq_state.layers[], takes
+ * the transport state from the core and forces one redraw. The cursor goes to
+ * layer 0, row 0, step 0, or with keep_cursor stays where it is as long as
+ * that layer and row exist. Never touches the core.
  * Applier-task only (synth_ui_task). */
-void     synth_ui_reload_mirror_from_core(void);
+void     synth_ui_reload_mirror_from_core(bool keep_cursor);
 
 /* Re-export one layer into the UI mirror after the core changed its row count,
  * clamping the sequencer cursor onto a row that exists. Applier-task only

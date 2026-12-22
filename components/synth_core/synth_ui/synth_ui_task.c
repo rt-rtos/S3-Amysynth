@@ -143,6 +143,7 @@ static void ui_services(void)
         uint8_t del_idx = s_layer_delete_idx;
         if (sequencer_core_delete_layer(del_idx)) {
             mixer_on_layer_deleted(del_idx);
+            clip_bounce_on_layer_deleted(del_idx);
             /* Mirror compaction in the UI-side seq_state. */
             uint8_t tail = (uint8_t)(seq_state.num_layers - del_idx - 1);
             if (tail > 0) {

@@ -63,15 +63,20 @@ void sync_layer_to_core(uint8_t li)
  * sources has rewritten layer topology/content out from under the UI. Also
  * folds in the transport mirror update: project_snapshot_load() stopped the
  * core transport just before this runs, a restore left it as it was. */
-void synth_ui_reload_mirror_from_core(void)
+void synth_ui_reload_mirror_from_core(bool keep_cursor)
 {
     seq_state.num_layers = sequencer_core_get_num_layers();
     for (uint8_t i = 0; i < seq_state.num_layers; i++) {
         sequencer_core_export_layer(i, &seq_state.layers[i]);
     }
-    seq_state.active_layer_idx = 0;
-    seq_state.selected_track   = 0;
-    seq_state.selected_step    = 0;
+    if (!keep_cursor || seq_state.active_layer_idx >= seq_state.num_layers) {
+        seq_state.active_layer_idx = 0;
+        seq_state.selected_track   = 0;
+        seq_state.selected_step    = 0;
+    }
+    uint8_t rows = seq_state.layers[seq_state.active_layer_idx].num_tracks;
+    if (seq_state.selected_track >= rows) seq_state.selected_track = (uint8_t)(rows - 1);
+    if (s_ve_layer >= seq_state.num_layers) s_ve_layer = (uint8_t)(seq_state.num_layers - 1);
     seq_state.playing          = sequencer_core_get_playing();
     s_force_redraw = true;
     ESP_LOGI(TAG, "UI mirror reloaded from core: %u layer(s)", seq_state.num_layers);

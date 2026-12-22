@@ -2340,7 +2340,7 @@ static void apply_session(const staged_session_t *s, apply_scope_t scope)
      * drone applies, or their duck would be undone by the enable that follows. */
     sequencer_core_notify_solo_changed();
 
-    synth_ui_reload_mirror_from_core();
+    synth_ui_reload_mirror_from_core(!all);
 }
 
 bool project_snapshot_load_buffer(const uint8_t *payload, size_t len, const char *name)

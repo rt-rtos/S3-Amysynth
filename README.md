@@ -898,15 +898,19 @@ click stops it at the next pattern-period boundary (`End`), so a clip is
 always a whole number of periods. Then `Tail` while the ring-out is folded
 in, and `Done`. The commit turns the arp, the drone and the ball drop off
 and mutes or clears the tracks per After. **Cancel** aborts a bounce in
-progress, and **Undo bounce** brings back what the last commit replaced and
-drops its clip (one level, gone after a project load).
+progress, and **Undo bounce** takes back the last commit and drops its clip
+(one level, gone after a project load, no effect while a bounce runs). After
+a Mute it unmutes the tracks and turns the arp, the drone and the ball drop
+back on; edits made since stay. After a Clear it brings back the whole part as
+it was bounced - layers, arp, drone, ball drop, progression, their FX and
+faders - and replaces what was written since.
 
 Each clip slot has four rows: **Clip n** (Play / Mute), **Clip n Lvl**
 (0-100 %, the slot's, kept across a clear), **Clip n Tempo** (Stretch keeps
 the pitch at another tempo, Vari lets it follow the rate) and **Clip n Clr**.
 A loaded clip also gets a row on the Mixer. The shape and the slot settings
-are saved with the project; the clip audio is not, so a power cycle or a
-project load leaves the slots empty.
+are saved with the project; the clip audio is not, so a power cycle leaves
+the slots empty. A project load keeps the loaded clips.
 
 ---
 

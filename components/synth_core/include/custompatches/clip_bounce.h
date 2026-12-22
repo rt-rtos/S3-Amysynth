@@ -48,9 +48,13 @@ extern "C" {
  * carries it from pass 2. The commit then disables the arp, the drones and
  * the ball drop and, per the shape's After, either mutes every track (the
  * ordinary, visible flags) or empties every track's pattern so the layers are
- * ready for the next part, then lifts the horizon. What the commit replaced -
- * the mute flags, the three enables, and under Clear the layers themselves -
- * is kept for one Undo, until the next commit or a project load. */
+ * ready for the next part, then lifts the horizon.
+ *
+ * Saved session: before it changes anything, the commit encodes the whole
+ * session (project_snapshot_encode) and keeps it with the slot as long as the
+ * clip is loaded. After a clear of the clip it stays for the undo, until the
+ * next commit or a project load. RAM only:
+ * the clip audio is not saved with a project, and neither is this. */
 typedef enum {
     CLIP_BOUNCE_IDLE = 0,
     CLIP_BOUNCE_ARMED,
@@ -132,16 +136,26 @@ bool     clip_bounce_stop(void);
 void     clip_bounce_cancel(void);
 
 /* Request an undo of the last committed bounce; the next
- * clip_bounce_service() applies it: restores the mute flags and the arp,
- * drone and ball drop enables the commit replaced and, after a Clear, the
- * layers as they were (import per layer; one whose type changed since is
- * skipped), then clears its slot. One level; the undo state is replaced by
- * the next commit. No effect without undo state. Any Core 0 task; only sets a
- * flag. */
+ * clip_bounce_service() applies it, then clears its slot.
+ *   After a Mute: the mute flags and the arp, drone and ball drop enables come
+ *   back; every edit since stays, and so do layers added since.
+ *   After a Clear: the sources come back as they were at the commit
+ *   (project_snapshot_restore_sources() says which state that is); edits to
+ *   them since are replaced. If that fails nothing changes and the undo stays
+ *   available.
+ * One level; replaced by the next commit. Dropped without effect when there is
+ * no undo state or while a bounce is in progress (it would replace the sources
+ * being recorded). Any Core 0 task; only sets a flag. */
 void     clip_bounce_request_undo(void);
 
-/* Forget the last commit: frees the layer copies, invalidates the undo state
- * and drops a pending request. The clip and the live session are left as they
+/* The layer at idx is gone from the core and later ones moved down by one:
+ * keeps the undo's mute flags with their layers. Layers applier task, right
+ * after sequencer_core_delete_layer() (as mixer_on_layer_deleted()). */
+void     clip_bounce_on_layer_deleted(uint8_t idx);
+
+/* Forget the last commit: invalidates the undo state, drops a pending request
+ * and frees the saved session of every slot without a loaded clip. The clips
+ * and the live session are left as they
  * are. For a caller about to replace the session (project load). Layers
  * applier task (sequencer_core_set_layers_applier). */
 void     clip_bounce_drop_undo(void);
@@ -156,7 +170,7 @@ bool     clip_bounce_stop_set(void);    /* a stop press has fixed the end */
  * mid-capture), applies a pending undo request, then commits a READY bounce
  * (mute every track or empty every pattern per the shape's After, disable
  * arp, drones and ball drop, lift the freeze, state -> IDLE). A Clear whose
- * undo copy does not fit in PSRAM mutes instead. Returns one bit per layer
+ * saved session does not fit in PSRAM mutes instead. Returns one bit per layer
  * index whose core state a commit or an undo replaced in this call (every
  * current layer), else 0; a caller holding a copy of the layers re-exports
  * those. */
