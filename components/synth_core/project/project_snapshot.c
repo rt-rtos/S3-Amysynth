@@ -30,9 +30,10 @@
  * - An absent or skipped section applies its fallback defaults whole, through
  *   the same apply_* as a parsed one.
  *
- * Two-phase load: parse_* stages into heap scratch, never touching live state;
- * apply runs only after every section parses clean. Any failure frees scratch
- * and returns false with zero live-state changes.
+ * Two-phase load: parse_session stages into heap scratch, never touching live
+ * state; apply_session runs only after every section parses clean. Any failure
+ * frees scratch and returns false with zero live-state changes. A restore of
+ * the sources is the same parse with a narrower apply (apply_scope_t).
  */
 
 #include "project/project_snapshot.h"
@@ -91,7 +92,9 @@ static const char *TAG = "project_snapshot";
 #define TAG_DYNA 0x414E5944u
 #define TAG_LIVE 0x4556494Cu
 
-#define PROJECT_SER_BUF_CAP (64 * 1024)
+/* How much of a staged session apply_session puts back: all of it, or what
+ * makes sound (project_snapshot_restore_sources, project_snapshot.h). */
+typedef enum { APPLY_ALL, APPLY_SOURCES } apply_scope_t;
 
 /* ── Shared env/filter/lfo record codecs ─────────────────────────────────
  * Used by voice_params_t (LAYR per track, DROP, DRON, LIVE) and directly by
@@ -541,29 +544,47 @@ static bool parse_glob(tlv_reader_t *b, staged_glob_t *g)
     return true;
 }
 
-static void apply_glob(const staged_glob_t *g)
+/* The clips' split flag is not a source's: APPLY_SOURCES leaves it live. */
+static void apply_split_flags(uint8_t flags, apply_scope_t scope)
 {
-    sequencer_core_set_bpm(g->bpm);
+    for (fx_group_t grp = FX_GROUP_DRUMS; grp < FX_GROUP_COUNT; grp++) {
+        if (scope == APPLY_SOURCES && grp == FX_GROUP_CLIPS) continue;
+        fx_bus_set_split(grp, (flags & (1u << grp)) != 0);
+    }
+}
+
+/* APPLY_SOURCES never calls sequencer_core_set_bpm(), not even with the
+ * running tempo: it restarts every stretched clip at the next bar. */
+static void apply_glob(const staged_glob_t *g, apply_scope_t scope)
+{
+    const bool all = scope == APPLY_ALL;
+    if (all) sequencer_core_set_bpm(g->bpm);
     sequencer_core_set_quantizer_enabled(g->quant_enabled);
     sequencer_core_set_quantizer_root_note(g->quant_root);
     sequencer_core_set_quantizer_scale(g->quant_scale);
     sequencer_core_set_drum_engine(g->drum_engine);
     sequencer_core_restore_drum_bank(g->drum_bank);
-    s_fx_presets_alter_global = g->presets_alter_global;
-    transport_stop_set_mode(g->stop_mode);
-    transport_stop_set_fade_idx(g->stop_fade_idx);
-    sequencer_core_set_silent_start(g->silent_start);
-    ui_clock_set_phrase_idx(g->phrase_idx);
-    for (fx_group_t grp = FX_GROUP_DRUMS; grp < FX_GROUP_COUNT; grp++) {
-        fx_bus_set_split(grp, (g->split_flags & (1u << grp)) != 0);
+    if (all) {
+        s_fx_presets_alter_global = g->presets_alter_global;
+        transport_stop_set_mode(g->stop_mode);
+        transport_stop_set_fade_idx(g->stop_fade_idx);
+        sequencer_core_set_silent_start(g->silent_start);
+        ui_clock_set_phrase_idx(g->phrase_idx);
     }
-    memcpy(s_fx, g->fx, sizeof s_fx);
-    /* Volume last of the caches: the per-bus levels it multiplies are already
-     * in place, so one call lands the right product on every bus. */
-    amy_fx_set_master_volume(g->master_volume);
+    apply_split_flags(g->split_flags, scope);
+    for (uint8_t bus = 0; bus < FX_BUS_COUNT; bus++) {
+        if (all || bus != fx_group_own_bus(FX_GROUP_CLIPS)) s_fx[bus] = g->fx[bus];
+    }
     /* Re-tags the movable groups onto the buses the flags just named and
      * pushes every bus's FX - the muting rule keeps unsplit buses silent. */
-    amy_fx_apply_routing();
+    if (all) {
+        /* Volume last of the caches: the per-bus levels it multiplies are
+         * already in place, so one call lands the right product on every bus. */
+        amy_fx_set_master_volume(g->master_volume);
+        amy_fx_apply_routing();
+    } else {
+        amy_fx_apply_source_routing();
+    }
 }
 
 /* ── LAYR section ─────────────────────────────────────────────────────────
@@ -1490,9 +1511,10 @@ static bool parse_mixr(tlv_reader_t *r, staged_mixr_t *m)
 }
 
 /* After the layer imports: the importer resets layers past the live count. */
-static void apply_mixr(const staged_mixr_t *m)
+static void apply_mixr(const staged_mixr_t *m, apply_scope_t scope)
 {
-    mixer_import(m);
+    if (scope == APPLY_ALL) mixer_import(m);
+    else                    mixer_import_sources(m);
 }
 
 /* ── DYNA section ─────────────────────────────────────────────────────────── */
@@ -1600,10 +1622,30 @@ static bool parse_dyna(tlv_reader_t *r, staged_dyna_t *d)
     return true;
 }
 
-/* Also re-sends the duck source's note output (bus_dyn_apply_params). */
-static void apply_dyna(const staged_dyna_t *d)
+/* Also re-sends the duck source's note output (bus_dyn_apply_params).
+ * APPLY_SOURCES takes the duck and every compressor but the clips' own; the
+ * limiter and what the duck does to the clips' bus stay live. */
+static void apply_dyna(const staged_dyna_t *d, apply_scope_t scope)
 {
-    bus_dyn_apply_params(d);
+    if (scope == APPLY_ALL) {
+        bus_dyn_apply_params(d);
+        return;
+    }
+    const uint8_t clip_bus = fx_group_own_bus(FX_GROUP_CLIPS);
+    const uint8_t clip_bit = (uint8_t)(1u << clip_bus);
+    bus_dyn_params_t p;
+    bus_dyn_get_params(&p);
+    p.duck_on       = d->duck_on;
+    p.duck_src      = d->duck_src;
+    p.duck_depth_db = d->duck_depth_db;
+    p.duck_env      = d->duck_env;
+    p.duck_bus_mask = (uint8_t)((d->duck_bus_mask & ~clip_bit) | (p.duck_bus_mask & clip_bit));
+    p.duck_vel      = d->duck_vel;
+    p.duck_mode     = d->duck_mode;
+    for (uint8_t b = 0; b < FX_BUS_COUNT; b++) {
+        if (b != clip_bus) p.comp[b] = d->comp[b];
+    }
+    bus_dyn_apply_params(&p);
 }
 
 /* ── PROG section ─────────────────────────────────────────────────────────── */
@@ -2028,21 +2070,17 @@ const char *project_snapshot_sect_name(project_sect_t s)
 
 /* ── Public API ───────────────────────────────────────────────────────────── */
 
-bool project_snapshot_save(uint8_t slot, const char *name)
+size_t project_snapshot_encode(uint8_t *buf, size_t cap)
 {
-    if (!project_fs_ok()) return false;
-
-    uint8_t *buf = heap_caps_malloc(PROJECT_SER_BUF_CAP, MALLOC_CAP_SPIRAM);
+    if (!buf) return 0;
     seq_layer_t *scratch = heap_caps_malloc(sizeof(seq_layer_t), MALLOC_CAP_SPIRAM);
-    if (!buf || !scratch) {
-        free(buf);
-        free(scratch);
-        ESP_LOGE(TAG, "save slot %u: SPIRAM allocation failed", slot);
-        return false;
+    if (!scratch) {
+        ESP_LOGE(TAG, "encode: SPIRAM allocation failed");
+        return 0;
     }
 
     tlv_writer_t w;
-    tlv_writer_init(&w, buf, PROJECT_SER_BUF_CAP);
+    tlv_writer_init(&w, buf, cap);
     ser_glob(&w);
     uint8_t n = sequencer_core_get_num_layers();
     for (uint8_t i = 0; i < n; i++) {
@@ -2067,142 +2105,156 @@ bool project_snapshot_save(uint8_t slot, const char *name)
     ser_live(&w);
 #endif
 
-    bool ok = !w.err && project_store_write(slot, name, buf, w.len);
-
     free(scratch);
-    free(buf);
-    ESP_LOGI(TAG, "save slot %u: %s (%u layer(s), %u bytes)",
-             slot, ok ? "OK" : "FAILED", n, (unsigned)w.len);
-    return ok;
+    return w.err ? 0 : w.len;
 }
 
-bool project_snapshot_load_buffer(const uint8_t *payload, size_t len, const char *name)
+bool project_snapshot_save(uint8_t slot, const char *name)
 {
-    s_skipped = 0;
-    if (!payload) return false;
-    if (!name) name = "";
+    if (!project_fs_ok()) return false;
 
-    /* Heap, not stack: the arp, drone, drop and live voice blocks (and the
-     * dynamics record) would put this frame past the 1 KB -Wstack-usage limit. */
-    typedef struct {
-        staged_arp_t       arp;
-        staged_drone_t     drone;
-        staged_drop_t      drop;
-        staged_dyna_t      dyna;
-#if CONFIG_SYNTH_WIRELESS
-        staged_live_t      live;
-#endif
-    } staged_drones_t;
-    seq_layer_t *staged_layers =
-        heap_caps_malloc(sizeof(seq_layer_t) * MAX_LAYERS, MALLOC_CAP_SPIRAM);
-    staged_drones_t *sd = heap_caps_calloc(1, sizeof(*sd), MALLOC_CAP_SPIRAM);
-    if (!staged_layers || !sd) {
-        free(staged_layers);
-        free(sd);
-        ESP_LOGE(TAG, "load '%s': SPIRAM allocation failed", name);
+    uint8_t *buf = heap_caps_malloc(PROJECT_SNAPSHOT_MAX_LEN, MALLOC_CAP_SPIRAM);
+    if (!buf) {
+        ESP_LOGE(TAG, "save slot %u: SPIRAM allocation failed", slot);
         return false;
     }
 
+    size_t len = project_snapshot_encode(buf, PROJECT_SNAPSHOT_MAX_LEN);
+    bool ok = len > 0 && project_store_write(slot, name, buf, len);
+
+    free(buf);
+    ESP_LOGI(TAG, "save slot %u: %s (%u layer(s), %u bytes)",
+             slot, ok ? "OK" : "FAILED", sequencer_core_get_num_layers(), (unsigned)len);
+    return ok;
+}
+
+/* ── Load: parse, then apply ──────────────────────────────────────────────── */
+
+/* One whole session as parsed. PSRAM, never the stack. */
+typedef struct {
+    staged_glob_t  glob;
+    staged_arp_t   arp;
+    staged_prog_t  prog;
+    staged_clip_t  clip;
+    staged_mixr_t  mixr;
+    staged_pgen_t  pgen;
+    seq_chord_t    chords[SEQ_CHORD_SLOTS];
+    staged_drop_t  drop;
+    staged_dyna_t  dyna;
+    staged_drone_t drone;
+#if CONFIG_SYNTH_CUSTOM_WT
+    wt_params_t    wtcu;
+#endif
+#if CONFIG_SYNTH_CUSTOM_FM
+    fm_voice_t     fmcu;
+#endif
+#if CONFIG_SYNTH_WIRELESS
+    staged_live_t  live;
+#endif
+    sect_track_t   sect;
+    uint8_t        layer_count;
+    seq_layer_t    layers[MAX_LAYERS];
+} staged_session_t;
+
+/* Fills *s whatever it held. False on any validation failure, *s then being
+ * partly filled. Touches no live state. */
+static bool parse_session(const uint8_t *payload, size_t len, staged_session_t *s)
+{
+    memset(s, 0, sizeof *s);
     /* Every optional section starts at its fallback default: an absent or
      * skipped one is applied as it stands (file header rules); a parsed one
      * re-seeds it and overwrites what the file carries. */
-    staged_glob_t  staged_glob;  glob_defaults(&staged_glob);
-    staged_prog_t  staged_prog;  seq_prog_params_defaults(&staged_prog);
-    staged_clip_t  staged_clip;  clip_section_defaults(&staged_clip);
-    staged_mixr_t  staged_mixr;  mixer_params_defaults(&staged_mixr);
-    staged_pgen_t  staged_pgen;  prog_gen_params_defaults(&staged_pgen.params);
-    seq_chord_t    staged_chords[SEQ_CHORD_SLOTS];
-    seq_chords_params_defaults(staged_chords);
-    arp_section_defaults(&sd->arp);
-    drop_section_defaults(&sd->drop);
-    bus_dyn_defaults(&sd->dyna);
-    drone_params_defaults(&sd->drone);
-    uint8_t staged_layer_count = 0;
-    bool got_glob = false;
+    glob_defaults(&s->glob);
+    seq_prog_params_defaults(&s->prog);
+    clip_section_defaults(&s->clip);
+    mixer_params_defaults(&s->mixr);
+    prog_gen_params_defaults(&s->pgen.params);
+    seq_chords_params_defaults(s->chords);
+    arp_section_defaults(&s->arp);
+    drop_section_defaults(&s->drop);
+    bus_dyn_defaults(&s->dyna);
+    drone_params_defaults(&s->drone);
 #if CONFIG_SYNTH_CUSTOM_WT
-    wt_params_t staged_wtcu;
-    wt_params_default(&staged_wtcu);
+    wt_params_default(&s->wtcu);
 #endif
 #if CONFIG_SYNTH_CUSTOM_FM
-    fm_voice_t staged_fmcu;
-    fm_voice_default(&staged_fmcu);
+    fm_voice_default(&s->fmcu);
 #endif
 #if CONFIG_SYNTH_WIRELESS
-    live_play_params_defaults(&sd->live);
+    live_play_params_defaults(&s->live);
 #endif
 
     tlv_reader_t r;
     tlv_reader_init(&r, payload, len);
     bool ok = true;
-    sect_track_t st;
-    memset(&st, 0, sizeof st);
+    bool got_glob = false;
     uint32_t tag; uint8_t ver; tlv_reader_t body;
     while (ok && tlv_next_section(&r, &tag, &ver, &body)) {
         sect_action_t act = SECT_PARSE;
         switch (tag) {
         case TAG_GLOB:
-            act = sect_check(&st, PROJECT_SECT_GLOB, ver);
-            if (act == SECT_PARSE) { ok = parse_glob(&body, &staged_glob); got_glob = ok; }
+            act = sect_check(&s->sect, PROJECT_SECT_GLOB, ver);
+            if (act == SECT_PARSE) { ok = parse_glob(&body, &s->glob); got_glob = ok; }
             break;
         case TAG_LAYR:
             /* Repeats once per layer; the ceiling must track the writer or
              * the firmware refuses its own files. */
-            if (ver != LAYR_VERSION || staged_layer_count >= MAX_LAYERS) { ok = false; break; }
-            ok = parse_layer(&body, &staged_layers[staged_layer_count]);
-            if (ok) staged_layer_count++;
+            if (ver != LAYR_VERSION || s->layer_count >= MAX_LAYERS) { ok = false; break; }
+            ok = parse_layer(&body, &s->layers[s->layer_count]);
+            if (ok) s->layer_count++;
             break;
         case TAG_ARP:
-            act = sect_check(&st, PROJECT_SECT_ARP, ver);
-            if (act == SECT_PARSE) ok = parse_arp(&body, &sd->arp);
+            act = sect_check(&s->sect, PROJECT_SECT_ARP, ver);
+            if (act == SECT_PARSE) ok = parse_arp(&body, &s->arp);
             break;
         case TAG_DROP:
-            act = sect_check(&st, PROJECT_SECT_DROP, ver);
-            if (act == SECT_PARSE) ok = parse_drop(&body, &sd->drop);
+            act = sect_check(&s->sect, PROJECT_SECT_DROP, ver);
+            if (act == SECT_PARSE) ok = parse_drop(&body, &s->drop);
             break;
         case TAG_DRON:
-            act = sect_check(&st, PROJECT_SECT_DRON, ver);
-            if (act == SECT_PARSE) ok = parse_drone(&body, &sd->drone);
+            act = sect_check(&s->sect, PROJECT_SECT_DRON, ver);
+            if (act == SECT_PARSE) ok = parse_drone(&body, &s->drone);
             break;
         case TAG_PROG:
-            act = sect_check(&st, PROJECT_SECT_PROG, ver);
-            if (act == SECT_PARSE) ok = parse_prog(&body, &staged_prog);
+            act = sect_check(&s->sect, PROJECT_SECT_PROG, ver);
+            if (act == SECT_PARSE) ok = parse_prog(&body, &s->prog);
             break;
         case TAG_CHRD:
-            act = sect_check(&st, PROJECT_SECT_CHRD, ver);
-            if (act == SECT_PARSE) ok = parse_chrd(&body, staged_chords);
+            act = sect_check(&s->sect, PROJECT_SECT_CHRD, ver);
+            if (act == SECT_PARSE) ok = parse_chrd(&body, s->chords);
             break;
         case TAG_CLIP:
-            act = sect_check(&st, PROJECT_SECT_CLIP, ver);
-            if (act == SECT_PARSE) ok = parse_clip(&body, &staged_clip);
+            act = sect_check(&s->sect, PROJECT_SECT_CLIP, ver);
+            if (act == SECT_PARSE) ok = parse_clip(&body, &s->clip);
             break;
         case TAG_MIXR:
-            act = sect_check(&st, PROJECT_SECT_MIXR, ver);
-            if (act == SECT_PARSE) ok = parse_mixr(&body, &staged_mixr);
+            act = sect_check(&s->sect, PROJECT_SECT_MIXR, ver);
+            if (act == SECT_PARSE) ok = parse_mixr(&body, &s->mixr);
             break;
         case TAG_DYNA:
-            act = sect_check(&st, PROJECT_SECT_DYNA, ver);
-            if (act == SECT_PARSE) ok = parse_dyna(&body, &sd->dyna);
+            act = sect_check(&s->sect, PROJECT_SECT_DYNA, ver);
+            if (act == SECT_PARSE) ok = parse_dyna(&body, &s->dyna);
             break;
         case TAG_PGEN:
-            act = sect_check(&st, PROJECT_SECT_PGEN, ver);
-            if (act == SECT_PARSE) ok = parse_pgen(&body, &staged_pgen);
+            act = sect_check(&s->sect, PROJECT_SECT_PGEN, ver);
+            if (act == SECT_PARSE) ok = parse_pgen(&body, &s->pgen);
             break;
 #if CONFIG_SYNTH_CUSTOM_WT
         case TAG_WTCU:
-            act = sect_check(&st, PROJECT_SECT_WTCU, ver);
-            if (act == SECT_PARSE) ok = parse_wtcu(&body, &staged_wtcu);
+            act = sect_check(&s->sect, PROJECT_SECT_WTCU, ver);
+            if (act == SECT_PARSE) ok = parse_wtcu(&body, &s->wtcu);
             break;
 #endif
 #if CONFIG_SYNTH_CUSTOM_FM
         case TAG_FMCU:
-            act = sect_check(&st, PROJECT_SECT_FMCU, ver);
-            if (act == SECT_PARSE) ok = parse_fmcu(&body, &staged_fmcu);
+            act = sect_check(&s->sect, PROJECT_SECT_FMCU, ver);
+            if (act == SECT_PARSE) ok = parse_fmcu(&body, &s->fmcu);
             break;
 #endif
 #if CONFIG_SYNTH_WIRELESS
         case TAG_LIVE:
-            act = sect_check(&st, PROJECT_SECT_LIVE, ver);
-            if (act == SECT_PARSE) ok = parse_live(&body, &sd->live);
+            act = sect_check(&s->sect, PROJECT_SECT_LIVE, ver);
+            if (act == SECT_PARSE) ok = parse_live(&body, &s->live);
             break;
 #endif
         default:
@@ -2210,29 +2262,28 @@ bool project_snapshot_load_buffer(const uint8_t *payload, size_t len, const char
         }
         if (act == SECT_REFUSE) ok = false;
     }
-    if (r.err) ok = false;   /* truncated/corrupt outer stream */
+    if (r.err) return false;   /* truncated/corrupt outer stream */
 
-    if (ok && (!got_glob || staged_layer_count < 1 ||
-               staged_layers[0].type != SEQ_LAYER_DRUM)) {
-        ok = false;
+    if (!ok || !got_glob || s->layer_count < 1 || s->layers[0].type != SEQ_LAYER_DRUM) {
+        return false;
     }
     /* Exactly one drum layer, and only at index 0: add_layer(DRUM) always
      * binds the fixed SEQ_DRUM_SYNTH_BASE slots, so a second drum layer
      * would alias the first one's AMY synths. */
-    for (uint8_t i = 1; ok && i < staged_layer_count; i++) {
-        if (staged_layers[i].type == SEQ_LAYER_DRUM) ok = false;
+    for (uint8_t i = 1; i < s->layer_count; i++) {
+        if (s->layers[i].type == SEQ_LAYER_DRUM) return false;
     }
+    return true;
+}
 
-    if (!ok) {
-        free(staged_layers);
-        free(sd);
-        ESP_LOGW(TAG, "load '%s': validation failed, no changes made", name);
-        return false;
+/* Replace the live session, or its sources, with *s. Cannot fail. */
+static void apply_session(const staged_session_t *s, apply_scope_t scope)
+{
+    const bool all = scope == APPLY_ALL;
+    if (all) {
+        transport_stop_reset();
+        sequencer_core_set_playing(false);
     }
-
-    /* ── Phase 2: apply. Nothing above this point touched live state. ── */
-    transport_stop_reset();
-    sequencer_core_set_playing(false);
     clip_bounce_drop_undo();   /* it describes the session being replaced */
     arp_core_clear_all();
     drop_core_clear_all();
@@ -2240,50 +2291,48 @@ bool project_snapshot_load_buffer(const uint8_t *payload, size_t len, const char
     /* Chord table BEFORE the layer imports: import sizes each row's voice
      * count from the chord a loaded sentinel references (seq_track_num_voices),
      * so the table must already hold the file's voicings. */
-    seq_chords_import(staged_chords);
+    seq_chords_import(s->chords);
 
     /* Split flags BEFORE the layer imports: a synth the import creates takes
      * its bus from the flags at send time (the amy_helpers ingress hook), and
      * apply_glob's re-tag cannot reach it - it skips slots AMY has not built
      * yet, and the import's events are still queued when it runs. */
-    for (fx_group_t grp = FX_GROUP_DRUMS; grp < FX_GROUP_COUNT; grp++) {
-        fx_bus_set_split(grp, (staged_glob.split_flags & (1u << grp)) != 0);
-    }
+    apply_split_flags(s->glob.split_flags, scope);
 
     while (sequencer_core_get_num_layers() > 1) {
         sequencer_core_delete_layer((uint8_t)(sequencer_core_get_num_layers() - 1));
     }
-    for (uint8_t i = 1; i < staged_layer_count; i++) {
-        sequencer_core_add_layer(staged_layers[i].type, staged_layers[i].num_steps);
+    for (uint8_t i = 1; i < s->layer_count; i++) {
+        sequencer_core_add_layer(s->layers[i].type, s->layers[i].num_steps);
     }
-    for (uint8_t i = 0; i < staged_layer_count; i++) {
-        sequencer_core_import_layer(i, &staged_layers[i]);
+    for (uint8_t i = 0; i < s->layer_count; i++) {
+        sequencer_core_import_layer(i, &s->layers[i]);
     }
 
     /* The project is the whole persisted state: every section applies, an
      * absent or skipped one at its fallback default. */
-    apply_glob(&staged_glob);
-    apply_arp(&sd->arp);
-    apply_drop(&sd->drop);
-    apply_drone(&sd->drone);
-    apply_prog(&staged_prog);
-    apply_pgen(&staged_pgen);
-    apply_clip(&staged_clip);
-    apply_mixr(&staged_mixr);
-    apply_dyna(&sd->dyna);
+    apply_glob(&s->glob, scope);
+    apply_arp(&s->arp);
+    apply_drop(&s->drop);
+    apply_drone(&s->drone);
+    apply_prog(&s->prog);
+    apply_pgen(&s->pgen);
+    if (all) apply_clip(&s->clip);
+    apply_mixr(&s->mixr, scope);
+    apply_dyna(&s->dyna, scope);
 #if CONFIG_SYNTH_CUSTOM_WT
-    wt_builder_set_params(&staged_wtcu);
+    wt_builder_set_params(&s->wtcu);
 #endif
 #if CONFIG_SYNTH_CUSTOM_FM
     /* The layers imported above configured their FM rows from the session's
-     * voice; the push re-sends the loaded one to them, the arp and the
-     * drone. */
-    s_fm_voice = staged_fmcu;
+     * voice, and so did the arp, drop and drone applies; the push re-sends
+     * the loaded one to all of them. */
+    s_fm_voice = s->fmcu;
     sequencer_core_fm_voice_changed(FM_PUSH_ALL);
 #endif
 #if CONFIG_SYNTH_WIRELESS
     /* After the wavetable and the FM voice: a rebuilt slot loads both. */
-    live_play_import(&sd->live);
+    if (all) live_play_import(&s->live);
 #endif
 
     /* The layer import writes solo[] wholesale rather than through the setter,
@@ -2292,13 +2341,48 @@ bool project_snapshot_load_buffer(const uint8_t *payload, size_t len, const char
     sequencer_core_notify_solo_changed();
 
     synth_ui_reload_mirror_from_core();
+}
 
-    free(staged_layers);
-    free(sd);
-    s_skipped = st.skipped;
-    memcpy(s_skipped_ver, st.file_ver, sizeof s_skipped_ver);
-    ESP_LOGI(TAG, "load '%s' OK: %u layer(s)", name, staged_layer_count);
+bool project_snapshot_load_buffer(const uint8_t *payload, size_t len, const char *name)
+{
+    s_skipped = 0;
+    if (!payload) return false;
+    if (!name) name = "";
+
+    staged_session_t *s = heap_caps_malloc(sizeof(*s), MALLOC_CAP_SPIRAM);
+    if (!s) {
+        ESP_LOGE(TAG, "load '%s': SPIRAM allocation failed", name);
+        return false;
+    }
+    if (!parse_session(payload, len, s)) {
+        free(s);
+        ESP_LOGW(TAG, "load '%s': validation failed, no changes made", name);
+        return false;
+    }
+
+    apply_session(s, APPLY_ALL);
+
+    s_skipped = s->sect.skipped;
+    memcpy(s_skipped_ver, s->sect.file_ver, sizeof s_skipped_ver);
+    ESP_LOGI(TAG, "load '%s' OK: %u layer(s)", name, s->layer_count);
+    free(s);
     return true;
+}
+
+bool project_snapshot_restore_sources(const uint8_t *payload, size_t len)
+{
+    if (!payload || clip_bounce_get_state() != CLIP_BOUNCE_IDLE) return false;
+
+    staged_session_t *s = heap_caps_malloc(sizeof(*s), MALLOC_CAP_SPIRAM);
+    if (!s) {
+        ESP_LOGE(TAG, "restore: SPIRAM allocation failed");
+        return false;
+    }
+    bool ok = parse_session(payload, len, s);
+    if (ok) apply_session(s, APPLY_SOURCES);
+    else    ESP_LOGW(TAG, "restore: validation failed, no changes made");
+    free(s);
+    return ok;
 }
 
 bool project_snapshot_load(uint8_t slot)

@@ -328,15 +328,29 @@ void amy_fx_set_bus_split(fx_group_t g, bool on)
     fx_bus_sync(fx_group_own_bus(g));
 }
 
-void amy_fx_apply_routing(void)
+/* Re-tag the movable groups and sync the buses, the clips' own included or
+ * left alone. */
+static void apply_routing(bool clips)
 {
     static const fx_group_t movable[] = {
         FX_GROUP_DRUMS, FX_GROUP_DRONES, FX_GROUP_CLIPS
     };
     for (unsigned i = 0; i < sizeof movable / sizeof movable[0]; i++) {
-        fx_retag_group(movable[i]);
+        if (clips || movable[i] != FX_GROUP_CLIPS) fx_retag_group(movable[i]);
     }
-    for (uint8_t b = 0; b < FX_BUS_COUNT; b++) fx_bus_sync(b);
+    for (uint8_t b = 0; b < FX_BUS_COUNT; b++) {
+        if (clips || b != fx_group_own_bus(FX_GROUP_CLIPS)) fx_bus_sync(b);
+    }
+}
+
+void amy_fx_apply_routing(void)
+{
+    apply_routing(true);
+}
+
+void amy_fx_apply_source_routing(void)
+{
+    apply_routing(false);
 }
 
 /* Why and when: see synth_ui_fx_reassert() in amy_fx.h. These events are

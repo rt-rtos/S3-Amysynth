@@ -59,10 +59,10 @@ void sync_layer_to_core(uint8_t li)
     }
 }
 
-/* Re-sync the UI mirror from the core after a project load has rewritten layer
- * topology/content out from under the UI. Also folds in the transport-stop
- * mirror update, since project_snapshot_load() already stopped the core
- * transport just before this runs. */
+/* Re-sync the UI mirror from the core after a project load or a restore of the
+ * sources has rewritten layer topology/content out from under the UI. Also
+ * folds in the transport mirror update: project_snapshot_load() stopped the
+ * core transport just before this runs, a restore left it as it was. */
 void synth_ui_reload_mirror_from_core(void)
 {
     seq_state.num_layers = sequencer_core_get_num_layers();
@@ -72,7 +72,7 @@ void synth_ui_reload_mirror_from_core(void)
     seq_state.active_layer_idx = 0;
     seq_state.selected_track   = 0;
     seq_state.selected_step    = 0;
-    seq_state.playing          = false;
+    seq_state.playing          = sequencer_core_get_playing();
     s_force_redraw = true;
     ESP_LOGI(TAG, "UI mirror reloaded from core: %u layer(s)", seq_state.num_layers);
 }

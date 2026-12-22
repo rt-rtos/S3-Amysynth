@@ -635,47 +635,63 @@ static uint8_t clamp_link(uint8_t g)
     return (g > MIXER_LINK_COUNT) ? (uint8_t)MIXER_LINK_COUNT : g;
 }
 
+/* Layer L and its tracks from the snapshot, their fades cancelled; a layer at
+ * or past the live count n goes back to defaults. */
+static void import_layer(const mixer_snapshot_t *in, uint8_t L, uint8_t n)
+{
+    fade_clear_layer(L);
+    if (L >= n) {
+        layer_defaults(L);
+        link_clear_layer(L);
+        return;
+    }
+    uint8_t b = (uint8_t)(1u << L);
+    s_mix.layer_pos[L] = clamp_pos(in->layer_pos[L]);
+    s_mix.layer_mute = (in->layer_mute & b) ? (uint8_t)(s_mix.layer_mute | b)
+                                            : (uint8_t)(s_mix.layer_mute & ~b);
+    s_mix.track_mute[L] = (uint8_t)(in->track_mute[L] & TRACK_MASK);
+    s_link[FADE_LAYER0 + L]        = clamp_link(in->layer_link[L]);
+    s_restore_pos[FADE_LAYER0 + L] = clamp_pos(in->layer_back[L]);
+    for (uint8_t t = 0; t < SEQ_TRACKS; t++) {
+        int i = FADE_TRACK0 + L * SEQ_TRACKS + t;
+        s_mix.track_pos[L][t] = clamp_pos(in->track_pos[L][t]);
+        s_link[i]             = clamp_link(in->track_link[L][t]);
+        s_restore_pos[i]      = clamp_pos(in->track_back[L][t]);
+    }
+}
+
+/* Misc source k from the snapshot, its fade cancelled. */
+static void import_misc(const mixer_snapshot_t *in, uint8_t k)
+{
+    uint8_t b = (uint8_t)(1u << k);
+    fade_clear(FADE_MISC0 + k);
+    s_mix.misc_pos[k] = clamp_pos(in->misc_pos[k]);
+    s_mix.misc_mute = (in->misc_mute & b) ? (uint8_t)(s_mix.misc_mute | b)
+                                          : (uint8_t)(s_mix.misc_mute & ~b);
+    s_link[FADE_MISC0 + k]        = clamp_link(in->misc_link[k]);
+    s_restore_pos[FADE_MISC0 + k] = clamp_pos(in->misc_back[k]);
+}
+
 void mixer_import(const mixer_snapshot_t *in)
 {
     if (!in) return;
     uint8_t n = sequencer_core_get_num_layers();
-    for (uint8_t L = 0; L < MAX_LAYERS; L++) {
-        if (L >= n) {
-            layer_defaults(L);
-            link_clear_layer(L);
-            continue;
-        }
-        s_mix.layer_pos[L] = clamp_pos(in->layer_pos[L]);
-        for (uint8_t t = 0; t < SEQ_TRACKS; t++) {
-            s_mix.track_pos[L][t] = clamp_pos(in->track_pos[L][t]);
-        }
-        s_link[FADE_LAYER0 + L] = clamp_link(in->layer_link[L]);
-        for (uint8_t t = 0; t < SEQ_TRACKS; t++) {
-            s_link[FADE_TRACK0 + L * SEQ_TRACKS + t] = clamp_link(in->track_link[L][t]);
-        }
-        s_mix.track_mute[L] = (uint8_t)(in->track_mute[L] & TRACK_MASK);
-        uint8_t b = (uint8_t)(1u << L);
-        s_mix.layer_mute = (in->layer_mute & b) ? (uint8_t)(s_mix.layer_mute | b)
-                                                : (uint8_t)(s_mix.layer_mute & ~b);
-    }
-    for (uint8_t k = 0; k < MIX_MISC_COUNT; k++) {
-        s_mix.misc_pos[k] = clamp_pos(in->misc_pos[k]);
-        s_link[FADE_MISC0 + k] = clamp_link(in->misc_link[k]);
-    }
-    s_link[0] = clamp_link(in->master_link);
-    s_mix.misc_mute = (uint8_t)(in->misc_mute & MISC_MASK);
-    mixer_set_fade_bars_idx(in->fade_bars_idx);
-    fade_clear_all();
-    /* The clear zeroed every return position; layers at or past n keep 0. */
+    for (uint8_t L = 0; L < MAX_LAYERS; L++) import_layer(in, L, n);
+    for (uint8_t k = 0; k < MIX_MISC_COUNT; k++) import_misc(in, k);
+    fade_clear(0);
+    s_link[0]        = clamp_link(in->master_link);
     s_restore_pos[0] = clamp_pos(in->master_back);
-    for (uint8_t L = 0; L < n && L < MAX_LAYERS; L++) {
-        s_restore_pos[FADE_LAYER0 + L] = clamp_pos(in->layer_back[L]);
-        for (uint8_t t = 0; t < SEQ_TRACKS; t++) {
-            s_restore_pos[FADE_TRACK0 + L * SEQ_TRACKS + t] = clamp_pos(in->track_back[L][t]);
-        }
-    }
-    for (uint8_t k = 0; k < MIX_MISC_COUNT; k++) {
-        s_restore_pos[FADE_MISC0 + k] = clamp_pos(in->misc_back[k]);
-    }
+    mixer_set_fade_bars_idx(in->fade_bars_idx);
     mark_all_dirty();
+}
+
+void mixer_import_sources(const mixer_snapshot_t *in)
+{
+    if (!in) return;
+    uint8_t n = sequencer_core_get_num_layers();
+    for (uint8_t L = 0; L < MAX_LAYERS; L++) import_layer(in, L, n);
+    import_misc(in, MIX_MISC_ARP);
+    import_misc(in, MIX_MISC_DRONE);
+    s_layer_dirty = LAYER_MASK;
+    s_misc_dirty |= (uint8_t)((1u << MIX_MISC_ARP) | (1u << MIX_MISC_DRONE));
 }

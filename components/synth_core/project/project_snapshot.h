@@ -18,6 +18,16 @@
 extern "C" {
 #endif
 
+/* Largest payload an encode or a save produces, in bytes. */
+#define PROJECT_SNAPSHOT_MAX_LEN (64 * 1024)
+
+/* Serialize the full session into buf as a TLV payload, the one a save
+ * stores. Returns its length, or 0 when buf is NULL, when the payload does not
+ * fit in cap (PROJECT_SNAPSHOT_MAX_LEN fits every payload a save can write) or
+ * when the layer scratch cannot be allocated; buf's contents are undefined
+ * after a failure. synth_ui task only. */
+size_t project_snapshot_encode(uint8_t *buf, size_t cap);
+
 /* Serialize the full session and write it to `slot`. name may be NULL
  * (keeps "P<nn>"). Returns false on any failure (nothing partially saved). */
 bool project_snapshot_save(uint8_t slot, const char *name);
@@ -32,6 +42,29 @@ bool project_snapshot_load(uint8_t slot);
  * Same context and guarantees as project_snapshot_load(): the session is left
  * untouched on any failure. Neither frees nor keeps `payload`. */
 bool project_snapshot_load_buffer(const uint8_t *payload, size_t len, const char *name);
+
+/* Put back what makes sound from a payload (project_snapshot_encode(), or a
+ * project image's) without stopping the transport. Parses and validates like a
+ * load, all or nothing.
+ * Restored: every layer (added and deleted ones included), chord presets, arp,
+ * ball drop, drone, progression and generator settings, quantizer, drum engine
+ * and bank, the Drums and Drones split flags, every bus's FX but the clips'
+ * own, the mixer's layers, tracks, arp and drone (fades on them cancelled),
+ * the duck and every bus's compressor but the clips' own, the custom wavetable
+ * and FM voice.
+ * Kept, and not re-sent: the running transport, tempo, master volume and its
+ * fader, stop mode and fade, silent start, phrase, the Preset FX toggle, the
+ * clips with their settings, bus FX, compressor, faders and running fades, the
+ * bounce shape, the mixer's FADE length, the limiter, the live voice and its
+ * fader.
+ * The live voice keeps its settings, but a custom wavetable or FM voice it
+ * uses follows the restored one. The last bounce can no longer be undone.
+ * Returns false with the session untouched on a NULL or invalid payload, on
+ * allocation failure, or while clip_bounce_get_state() != CLIP_BOUNCE_IDLE
+ * (it would replace the sources being recorded). Applies at once: the caller
+ * picks the moment. Does not change project_snapshot_skipped(). Neither frees
+ * nor keeps `payload`. synth_ui task only. */
+bool project_snapshot_restore_sources(const uint8_t *payload, size_t len);
 
 /* Project file sections, for the partial-load report below. */
 typedef enum {

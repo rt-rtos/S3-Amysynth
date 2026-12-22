@@ -156,3 +156,8 @@ void    mixer_on_layer_deleted(uint8_t idx);
  * layer count to defaults and re-sends every present source. */
 void    mixer_export(mixer_snapshot_t *out);
 void    mixer_import(const mixer_snapshot_t *in);
+/* mixer_import() for the layers, their tracks, the arp and the drone only:
+ * those fades are cancelled and those sources re-sent. Master's link, return
+ * position and fade, everything of the live voice and the clips (a running
+ * fade included) and the FADE length stay as they are. */
+void    mixer_import_sources(const mixer_snapshot_t *in);

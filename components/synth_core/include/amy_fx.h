@@ -138,6 +138,9 @@ void amy_fx_set_bus_split(fx_group_t g, bool on);
  * currently names, then sync all buses. The project loader calls this after
  * restoring the split flags and the FX caches. */
 void amy_fx_apply_routing(void);
+/* The same for the Drums and Drones groups and every bus but the clips' own:
+ * a loaded clip and its bus get no event. */
+void amy_fx_apply_source_routing(void);
 
 /* Re-impose a bus's cached FX after a patch load, since every built-in Juno
  * patch ends with EQ/chorus commands that would re-skin the bus the loading
