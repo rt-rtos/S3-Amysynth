@@ -36,7 +36,7 @@
  *   mid-fade keeps the bar count. A toggle mid-fade turns it around from
  *   where it is, starting at once. mixer_set_pos() cancels the source's
  *   fade. A fade in progress is not persisted: the position is saved as it
- *   stands. */
+ *   stands, next to the position the source fades back to. */
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -80,12 +80,17 @@ typedef struct {
     uint8_t layer_link[MAX_LAYERS];
     uint8_t track_link[MAX_LAYERS][SEQ_TRACKS];
     uint8_t misc_link[MIX_MISC_COUNT];
+    /* Position a faded-out source fades back to; 0 = none, then 100. */
+    uint8_t master_back;
+    uint8_t layer_back[MAX_LAYERS];
+    uint8_t track_back[MAX_LAYERS][SEQ_TRACKS];
+    uint8_t misc_back[MIX_MISC_COUNT];
 } mixer_snapshot_t;
 
 /* Fallback values of the project format for the mixer (the project's MIXR
  * section): every position 100, no mute, FADE length index
- * MIXER_FADE_BARS_DEFAULT, no link. Pure; any task; fills every field. Never reads
- * Kconfig; mixer_init() seeds the boot mixer from it (no Kconfig overlay). */
+ * MIXER_FADE_BARS_DEFAULT, no link, no return position. Pure; any task;
+ * fills every field. Never reads Kconfig; mixer_init() seeds the boot mixer from it (no Kconfig overlay). */
 void    mixer_params_defaults(mixer_snapshot_t *out);
 
 /* Defaults (mixer_params_defaults(), no fade); nothing sent.
@@ -147,7 +152,7 @@ void    mixer_service(void);
 void    mixer_on_layer_added(uint8_t idx);
 void    mixer_on_layer_deleted(uint8_t idx);
 /* Codec. import clamps every field (links to MIXER_LINK_COUNT), cancels
- * every fade, resets layers at or past the live layer count to defaults and
- * re-sends every present source. */
+ * every fade, takes the return positions, resets layers at or past the live
+ * layer count to defaults and re-sends every present source. */
 void    mixer_export(mixer_snapshot_t *out);
 void    mixer_import(const mixer_snapshot_t *in);

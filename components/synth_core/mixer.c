@@ -624,6 +624,10 @@ void mixer_export(mixer_snapshot_t *out)
     memcpy(out->layer_link, &s_link[FADE_LAYER0], sizeof(out->layer_link));
     memcpy(out->track_link, &s_link[FADE_TRACK0], sizeof(out->track_link));
     memcpy(out->misc_link, &s_link[FADE_MISC0], sizeof(out->misc_link));
+    out->master_back = s_restore_pos[0];
+    memcpy(out->layer_back, &s_restore_pos[FADE_LAYER0], sizeof(out->layer_back));
+    memcpy(out->track_back, &s_restore_pos[FADE_TRACK0], sizeof(out->track_back));
+    memcpy(out->misc_back, &s_restore_pos[FADE_MISC0], sizeof(out->misc_back));
 }
 
 static uint8_t clamp_link(uint8_t g)
@@ -662,5 +666,16 @@ void mixer_import(const mixer_snapshot_t *in)
     s_mix.misc_mute = (uint8_t)(in->misc_mute & MISC_MASK);
     mixer_set_fade_bars_idx(in->fade_bars_idx);
     fade_clear_all();
+    /* The clear zeroed every return position; layers at or past n keep 0. */
+    s_restore_pos[0] = clamp_pos(in->master_back);
+    for (uint8_t L = 0; L < n && L < MAX_LAYERS; L++) {
+        s_restore_pos[FADE_LAYER0 + L] = clamp_pos(in->layer_back[L]);
+        for (uint8_t t = 0; t < SEQ_TRACKS; t++) {
+            s_restore_pos[FADE_TRACK0 + L * SEQ_TRACKS + t] = clamp_pos(in->track_back[L][t]);
+        }
+    }
+    for (uint8_t k = 0; k < MIX_MISC_COUNT; k++) {
+        s_restore_pos[FADE_MISC0 + k] = clamp_pos(in->misc_back[k]);
+    }
     mark_all_dirty();
 }

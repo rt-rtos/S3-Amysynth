@@ -88,8 +88,8 @@ void live_play_lfo_service(void);
  * flags (ENGINE-SEMANTICS.md, deferred authority), everything re-applied after
  * a patch change.
  *
- * Session-only: nothing here is written to a project, like the live slot's
- * patch number.
+ * Saved in the project's LIVE section with the rest of the voice
+ * (live_play_params_t below).
  *
  * Core 0 / synth_ui task only - these push through amy_helpers, never under
  * amy_queue_lock. */
@@ -121,8 +121,8 @@ void  live_play_set_amp_scale(float v);
 /* Unison (Layer menu LIVE entry, Unison sub-page): the arp's contract
  * (arp_core.h, arp_set_unison) at this slot's patch and voice count. A moved
  * effective count rebuilds the slot once it is up (sounding notes stop); a
- * spec set before then is built by live_play_ensure_ready(). Session-only,
- * like the rest of this block. */
+ * spec set before then is built by live_play_ensure_ready(). Saved in the
+ * project's LIVE section. */
 void    live_play_get_unison(voice_unison_t *out);
 void    live_play_set_unison(const voice_unison_t *u);
 uint8_t live_play_unison_max(void);
@@ -131,6 +131,33 @@ uint8_t live_play_unison_max(void);
 void live_play_preview_envelope(const seq_env_t *env);
 void live_play_preview_envelope2(const seq_env_t *env);
 void live_play_preview_filter(const seq_filter_t *f);
+
+/* -- Whole voice (project store) --
+ * The live voice's persisted state (the project's LIVE section). */
+typedef struct {
+    uint16_t       patch;
+    bool           wave_mode;             /* Source row: WAVE or PATCH */
+    uint16_t       mem_wave, mem_patch;   /* each Source group's last patch */
+    uint16_t       glide_ms;
+    voice_unison_t unison;                /* count 0 = never set */
+    voice_params_t vp;                    /* with its authored flags */
+} live_play_params_t;
+
+/* Fallback values of the project format for the live voice: SINE in the WAVE
+ * group, DX7 E.PIANO 1 remembered for PATCH, no glide, unison never set and
+ * the unauthored held-key voice block. Pure; any task; fills every field.
+ * Never reads Kconfig: the boot voice is this voice block at SEQ_MEL_PATCH. */
+void live_play_params_defaults(live_play_params_t *out);
+
+/* The stored voice; valid before live_play_ensure_ready(). UI task. */
+void live_play_export(live_play_params_t *out);
+
+/* Replace the whole voice. Clamps like the setters; an unknown or compiled
+ * out patch becomes 0, an LFO target both LFOs name stays with LFO1, unison
+ * count 0 stays "never set". Rebuilds the slot once when it is ready, which
+ * stops held notes; before that live_play_ensure_ready() builds it. NULL is
+ * a no-op. UI task. */
+void live_play_import(const live_play_params_t *in);
 
 #ifdef __cplusplus
 }

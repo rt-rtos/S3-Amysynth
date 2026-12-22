@@ -64,11 +64,13 @@ typedef struct {
     voice_unison_t unison;          /* count 0 = never set */
     uint8_t        repeat_rate;     /* 1/2/4/8; one loop is one bar: at N the
                                        arp plays the first bar of every N */
+    bool           env_authored, env2_authored, filter_authored, lfo_authored,
+                   dist_authored;   /* false = the patch keeps its own group */
 } arp_params_t;
 
 /* Fallback values of the project format for the arp: off, UP at 1/16 over
- * one octave, empty slots, the plucky default envelopes and an unauthored
- * filter/LFO seed. Pure; any task; fills every field. Never reads Kconfig -
+ * one octave, empty slots, the plucky default envelopes and a filter/LFO
+ * seed, every group unauthored. Pure; any task; fills every field. Never reads Kconfig -
  * arp_core_init() applies the CONFIG_SEQ_ARP_DEFAULT_* overlay at boot. */
 void arp_params_defaults(arp_params_t *out);
 
@@ -196,6 +198,14 @@ bool arp_lfo_bound(void);
 bool arp_get_lfo2(seq_lfo_t *out);
 void arp_set_lfo2(const seq_lfo_t *lfo, bool open);
 bool arp_lfo2_bound(void);
+
+/* -- Whole voice-params block (project store) --
+ * The block with its authored flags, so a load restores an unauthored
+ * envelope as unauthored. NULL is a no-op. The set clamps like the per-block
+ * setters, LFO1 keeping a target both LFOs name, and rebuilds the synth slot
+ * once, which ends sounding notes. UI task only. */
+void arp_get_voice_params(voice_params_t *out);
+void arp_set_voice_params(const voice_params_t *vp);
 
 /* Recompute and push the LFO carrier frequency at the current BPM.
  * Called by sequencer_core_set_bpm() after s_bpm is updated.

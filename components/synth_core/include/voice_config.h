@@ -292,6 +292,12 @@ void voice_push_unison_live(uint8_t synth, uint16_t patch, const voice_unison_t 
  * values from the wire, a snapshot, or the UI run this before storing. */
 void voice_dist_clamp(seq_dist_t *d);
 
+/* A whole block in range, in place, authored flags untouched: both envelopes'
+ * attack and release (VOICE_ENV_*), amp_trim 0..1, dist, and a target both
+ * LFOs name kept by LFO1 (seq_model.h). For a setter that takes the block
+ * (project load). */
+void voice_params_clamp(voice_params_t *vp);
+
 /* Push `d` to `synth` (base osc of each voice); type OFF actively disables the
  * stage rather than leaving the last setting running. Clamps a copy, so the
  * caller's block is untouched. NULL `d`: no-op. Core-0 / UI-task only. */

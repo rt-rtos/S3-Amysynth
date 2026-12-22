@@ -2,7 +2,7 @@
 
 Mirrors components/synth_core/project/project_snapshot.c field for field:
 GLOB v7, LAYR v27, ARP v18, DROP v5, DRON v8, PROG v2, CHRD v2, CLIP v3, MIXR v4,
-PGEN v2, WTCU v3, FMCU v2, DYNA v2,
+PGEN v2, WTCU v3, FMCU v2, DYNA v2, LIVE v1,
 inside project_store.c's 32-byte header (magic "AMYP", fmt 1, name, len, CRC32).
 Field order IS the format, and the record layout follows the firmware's: every
 struct record is a block, {len u16, payload}, written with W.block() and opened
@@ -35,9 +35,9 @@ FMT_VERSION = 1
 NAME_LEN = 16
 
 TAG = {k: struct.unpack('<I', k.encode())[0] for k in ('GLOB', 'LAYR', 'ARP ', 'DROP', 'DRON', 'PROG', 'CHRD',
-                                                       'CLIP', 'MIXR', 'PGEN', 'WTCU', 'FMCU', 'DYNA')}
+                                                       'CLIP', 'MIXR', 'PGEN', 'WTCU', 'FMCU', 'DYNA', 'LIVE')}
 VER = {'GLOB': 7, 'LAYR': 27, 'ARP ': 18, 'DROP': 5, 'DRON': 8, 'PROG': 2, 'CHRD': 2,
-       'CLIP': 3, 'MIXR': 4, 'PGEN': 2, 'WTCU': 3, 'FMCU': 2, 'DYNA': 2}
+       'CLIP': 3, 'MIXR': 4, 'PGEN': 2, 'WTCU': 3, 'FMCU': 2, 'DYNA': 2, 'LIVE': 1}
 REQUIRED = ('GLOB', 'LAYR')   # another version of these refuses the file
 
 MAX_LAYERS = 4
@@ -49,6 +49,7 @@ ARP_MAX_SLOTS = 8
 DROP_SEG_MAX = 16
 DROP_JACKPOT_BYTES = 15   # one bit per cell of the 15 x 8 field
 DROP_BOUNCE_DEFAULT = 179  # restitution 0.70 in Q8
+DROP_VOICES_DEFAULT = 6    # impact voice count (SEQ_DROP_VOICES)
 SEQ_CHORD_SLOTS = 8
 SEQ_CHORD_MAX_NOTES = 5
 CLIP_SLOT_COUNT = 2
@@ -311,10 +312,10 @@ def w_vp(w, vp):
     w.block(_record(body))
 
 
-def r_vp(r):
-    """Seeds default_vp() whatever the caller holds, as de_vp()."""
+def r_vp(r, vp=None):
+    """Seeds default_vp() unless the owner's default block is given."""
     b = r.block()
-    vp = default_vp()
+    vp = default_vp() if vp is None else vp
     r_env(b, vp['env']); r_env(b, vp['env1']); r_filter(b, vp['filter']); r_lfo(b, vp['lfo'])
     r_lfo(b, vp['lfo2'])
     b.fill(vp, VP_AUTHORED + [('amp_trim', 'f32')])
@@ -350,14 +351,15 @@ GLOB_FX_FIELDS = [('eq_low_db', 'i8'), ('eq_mid_db', 'i8'), ('eq_high_db', 'i8')
                   ('bus_dist_drive', 'u8'), ('bus_dist_bits', 'u8'), ('bus_dist_rate', 'u8'),
                   ('bus_dist_mix', 'u8'), ('level', 'u8'), ('chorus_delay', 'i16')]
 # Appended after the bus records: transport stop mode (tstop_mode_t), fade
-# length index, silent start, clock phrase index (ui_clock).
+# length index, silent start, clock phrase index (ui_clock), Drum Bank selector
+# position (0 = 808).
 GLOB_TAIL_FIELDS = [('stop_mode', 'u8'), ('stop_fade_idx', 'u8'), ('silent_start', 'b1'),
-                    ('phrase_idx', 'u8')]
+                    ('phrase_idx', 'u8'), ('drum_bank', 'u8')]
 
 
 def default_glob_tail():
-    """glob_defaults' tail: Ring out, 1 bar fade, tails on start, Phrase Off."""
-    return dict(stop_mode=0, stop_fade_idx=1, silent_start=False, phrase_idx=0)
+    """glob_defaults' tail: Ring out, 1 bar fade, tails on start, Phrase Off, bank 808."""
+    return dict(stop_mode=0, stop_fade_idx=1, silent_start=False, phrase_idx=0, drum_bank=0)
 
 
 def w_glob(g):
@@ -460,11 +462,15 @@ ARP_HEAD = [('enabled', 'b1'), ('patch', 'u16'), ('dir', 'u8'), ('octaves', 'u8'
             ('amp_scale', 'f32')]
 ARP_MID = [('lfo2_authored', 'b1'), ('quant_mode', 'u8')]
 ARP_TAIL = [('muted', 'b1'), ('solo', 'b1')]
+# Appended after the repeat rate. A record or spec without them is authored
+# (parse_arp's seed), unlike the firmware's default arp.
+ARP_AUTHORED = [(k, 'b1') for k in ('env_authored', 'env2_authored', 'filter_authored',
+                                    'lfo_authored', 'dist_authored')]
 
 
 def w_arp(a):
     """One record: scalars, the slots as a raw array, the env/filter/lfo/dist/unison records
-    nested, then the repeat rate."""
+    nested, then the repeat rate and the authored flags."""
     def body(b):
         b.put(a, ARP_HEAD)
         for i in range(ARP_MAX_SLOTS):
@@ -476,6 +482,8 @@ def w_arp(a):
         b.put(a, ARP_TAIL)
         w_unison(b, a)
         b.u8(a['repeat_rate'])
+        for k, _ in ARP_AUTHORED:
+            b.u8(1 if a.get(k, True) else 0)
     w = W()
     w.block(_record(body))
     return bytes(w.b)
@@ -495,7 +503,7 @@ def r_arp(r):
     b.fill(a, ARP_TAIL)
     a = r_unison(b, a)
     a['repeat_rate'] = b.u8() or 1
-    return a
+    return b.fill(dict(a, **{k: True for k, _ in ARP_AUTHORED}), ARP_AUTHORED)
 
 
 DROP_HEAD = [('enabled', 'b1'), ('rate', 'u8'), ('loop_bars', 'u8'), ('octaves', 'u8'), ('seed', 'u32'),
@@ -507,7 +515,8 @@ DROP_VOICE_TAIL = [('muted', 'b1'), ('solo', 'b1'), ('gate_pct', 'u8')]
 
 def w_drop(d):
     """The ball drop: the loop record (scalars, the segment records nested,
-    the jackpot map raw), then one record per DROP and SUB voice."""
+    the jackpot map raw, bounce, the impact voice count), then one record per
+    DROP and SUB voice ('voices')."""
     def loop(b):
         b.put(d, DROP_HEAD)
         b.u8(len(d['segs']))
@@ -517,6 +526,7 @@ def w_drop(d):
             b.block(bytes(v & 0xFF for v in s))
         b.raw(bytes(d['jackpot']).ljust(DROP_JACKPOT_BYTES, b'\0')[:DROP_JACKPOT_BYTES])
         b.u8(d.get('bounce', DROP_BOUNCE_DEFAULT))
+        b.u8(d.get('voice_count', DROP_VOICES_DEFAULT))
 
     def voice(b, v):
         b.put(v, DROP_VOICE_HEAD)
@@ -544,6 +554,7 @@ def r_drop(r):
     d['jackpot'] = bytes(jp) if jp is not None else bytes(DROP_JACKPOT_BYTES)
     bounce = b.u8()
     d['bounce'] = DROP_BOUNCE_DEFAULT if bounce is None else bounce
+    d = b.fill(dict(d, voice_count=DROP_VOICES_DEFAULT), [('voice_count', 'u8')])
     d['voices'] = []
     for _ in range(2):
         vb = r.block()
@@ -667,8 +678,10 @@ def r_clip(r):
 
 def w_mixr(m):
     """Mixer positions (0..100), soft-mute bit masks (layer arrays MAX_LAYERS wide), FADE
-    length index, link groups (0 = none, 1..3). One record, each layer's track_pos row a
-    record nested in it; the link groups flat at its tail."""
+    length index, link groups (0 = none, 1..3), and the positions faded-out sources fade
+    back to (master_back, layer_back, track_back, misc_back; 0 = none, the value of a
+    missing key). One record, each layer's track_pos row a record nested in it; the link
+    groups, then the return positions, flat at its tail."""
     def body(b):
         for L in range(MAX_LAYERS):
             b.u8(m['layer_pos'][L])
@@ -689,6 +702,11 @@ def w_mixr(m):
                 b.u8(m['track_link'][L][t])
         for k in range(MIX_MISC_COUNT):
             b.u8(m['misc_link'][k])
+        b.u8(m.get('master_back', 0))
+        b.raw(m.get('layer_back', [0] * MAX_LAYERS))
+        for row in m.get('track_back', [[0] * SEQ_TRACKS] * MAX_LAYERS):
+            b.raw(row)
+        b.raw(m.get('misc_back', [0] * MIX_MISC_COUNT))
     w = W()
     w.block(_record(body))
     return bytes(w.b)
@@ -707,6 +725,10 @@ def r_mixr(r):
     m['layer_link'] = b.fill_list([0] * MAX_LAYERS, 'u8')
     m['track_link'] = [b.fill_list([0] * SEQ_TRACKS, 'u8') for _ in range(MAX_LAYERS)]
     m['misc_link'] = b.fill_list([0] * MIX_MISC_COUNT, 'u8')
+    m['master_back'] = b.u8() or 0
+    m['layer_back'] = b.fill_list([0] * MAX_LAYERS, 'u8')
+    m['track_back'] = [b.fill_list([0] * SEQ_TRACKS, 'u8') for _ in range(MAX_LAYERS)]
+    m['misc_back'] = b.fill_list([0] * MIX_MISC_COUNT, 'u8')
     return m
 
 
@@ -799,6 +821,44 @@ def r_dyna(r):
         cb.fill(c, DYNA_COMP_TAIL)
     b.fill(d, DYNA_LIM)
     return b.fill(d, DYNA_TAIL)
+
+
+# The live MIDI voice (live_play_params_t, live_play.h): these fields, then
+# its unison (flat uni_* keys) and voice records nested.
+LIVE_FIELDS = [('patch', 'u16'), ('wave_mode', 'b1'), ('mem_wave', 'u16'), ('mem_patch', 'u16'),
+               ('glide_ms', 'u16')]
+LIVE_DEF_PATCH = 257   # SEQ_PATCH_WAVE_BASE, SINE
+
+
+def default_live():
+    """live_play_params_defaults(): SINE, no glide, unison never set, the
+    unauthored held-key voice block."""
+    vp = default_vp()
+    vp['env'].update(attack_ms=4, decay_ms=250, sustain_pct=75, release_ms=250)
+    vp['env1'].update(attack_ms=15, decay_ms=400, sustain_pct=20, release_ms=300)
+    vp['filter'].update(cutoff_hz=800.0, resonance=1.0)
+    vp['lfo'].update(rate=ECHO_DIV['1/1'], depth=50, targets=1)   # SINE on the filter
+    return dict(patch=LIVE_DEF_PATCH, wave_mode=True, mem_wave=LIVE_DEF_PATCH, mem_patch=138,
+                glide_ms=0, **dict(_zero(UNISON_FIELDS), uni_stereo=1, uni_shift=100), vp=vp)
+
+
+def w_live(v):
+    """One record: the fields, then the unison and voice records nested."""
+    def body(b):
+        b.put(v, LIVE_FIELDS)
+        w_unison(b, v)
+        w_vp(b, v['vp'])
+    w = W()
+    w.block(_record(body))
+    return bytes(w.b)
+
+
+def r_live(r):
+    b = r.block()
+    v = b.fill(default_live(), LIVE_FIELDS)
+    r_unison(b, v)
+    v['vp'] = r_vp(b, v['vp'])
+    return v
 
 
 PGEN_FIELDS = [(k, 'u8') for k in ('style', 'len', 'bars', 'ext', 'var')] + [('seed', 'u16')]
@@ -901,6 +961,8 @@ def encode_payload(p):
         w.section('FMCU', w_fmcu(p['fmcu']))
     if 'dyna' in p:   # optional: a file without it loads every dynamics stage off
         w.section('DYNA', w_dyna(p['dyna']))
+    if 'live' in p:   # optional: a file without it loads the default live voice
+        w.section('LIVE', w_live(p['live']))
     return bytes(w.b)
 
 
@@ -925,7 +987,7 @@ def decode_file(data):
                'DRON': ('drone', r_dron),
                'PROG': ('prog', r_prog), 'CHRD': ('chords', r_chrd), 'CLIP': ('clip', r_clip),
                'MIXR': ('mixr', r_mixr), 'PGEN': ('pgen', r_pgen), 'WTCU': ('wtcu', r_wtcu), 'FMCU': ('fmcu', r_fmcu),
-               'DYNA': ('dyna', r_dyna)}
+               'DYNA': ('dyna', r_dyna), 'LIVE': ('live', r_live)}
     pos = 0
     while pos < len(payload):
         if len(payload) - pos < 9:

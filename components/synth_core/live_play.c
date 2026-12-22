@@ -11,6 +11,7 @@
 #include "seq_clamp.h"
 #include "esp_log.h"
 #include <math.h>           /* sinf/powf - software LFO stepper (UI task) */
+#include <string.h>
 
 static const char *TAG = "live_play";
 
@@ -43,7 +44,7 @@ static uint16_t s_patch_mem_patch = 138;                  /* DX7 E.PIANO 1 */
 static uint16_t s_glide_ms = 0;
 
 /* Unison spec (count 0 = never set: live_play_get_unison's defaults).
- * Session-only, like the rest of the voice's state. */
+ * Saved in the project's LIVE section, like the rest of the voice. */
 static voice_unison_t s_unison;
 
 /* Runtime-editable voice params, the same block every other engine embeds.
@@ -51,34 +52,42 @@ static voice_unison_t s_unison;
 static voice_params_t s_vp;
 static bool           s_vp_inited = false;
 
-/* Out-of-the-box editor values, voiced for held keys rather than a running
- * sequence: high sustain, controlled release. Everything stays unauthored
- * until the user commits, except the EG0 shape that live_apply_authored()
- * force-pushes for wave patches, which carry no envelope of their own (the
- * melodic force_wave rule). */
-static void live_seed_defaults(void)
+void live_play_params_defaults(live_play_params_t *out)
 {
-    voice_params_init_defaults(&s_vp);
-    s_vp.env.attack_ms    = 4;    /* tiny ramp kills the note-on click */
-    s_vp.env.decay_ms     = 250;
-    s_vp.env.sustain_pct  = 75;   /* held keys keep their body */
-    s_vp.env.release_ms   = 250;
-    s_vp.env.eg_type      = 0;    /* ENVELOPE_NORMAL */
+    memset(out, 0, sizeof(*out));
+    out->patch     = SEQ_PATCH_WAVE_BASE;   /* SINE */
+    out->wave_mode = true;
+    out->mem_wave  = SEQ_PATCH_WAVE_BASE;
+    out->mem_patch = 138;                   /* DX7 E.PIANO 1 */
+    out->unison.stereo = 1u;                /* as seq_layer_defaults */
+    out->unison.shift  = 100u;
+    /* Out-of-the-box editor values, voiced for held keys rather than a
+     * running sequence: high sustain, controlled release. Everything stays
+     * unauthored until the user commits, except the EG0 shape that
+     * live_apply_authored() force-pushes for wave patches, which carry no
+     * envelope of their own (the melodic force_wave rule). */
+    voice_params_t *vp = &out->vp;
+    voice_params_init_defaults(vp);
+    vp->env.attack_ms    = 4;    /* tiny ramp kills the note-on click */
+    vp->env.decay_ms     = 250;
+    vp->env.sustain_pct  = 75;   /* held keys keep their body */
+    vp->env.release_ms   = 250;
+    vp->env.eg_type      = 0;    /* ENVELOPE_NORMAL */
     /* EG1 (filter sweep once a filter is authored): the arp's slower-tail pair. */
-    s_vp.env1.attack_ms   = 15;
-    s_vp.env1.decay_ms    = 400;
-    s_vp.env1.sustain_pct = 20;
-    s_vp.env1.release_ms  = 300;
-    s_vp.env1.eg_type     = 0;
+    vp->env1.attack_ms   = 15;
+    vp->env1.decay_ms    = 400;
+    vp->env1.sustain_pct = 20;
+    vp->env1.release_ms  = 300;
+    vp->env1.eg_type     = 0;
     /* Filter/LFO: bypass until committed, but seeded so the editors open on
      * something musical instead of zeros. */
-    s_vp.filter.filter_type = 0;      /* SEQ_FILTER_NONE */
-    s_vp.filter.cutoff_hz   = 800.0f;
-    s_vp.filter.resonance   = 1.0f;
-    s_vp.lfo.wave    = LFO_WAVE_SINE;
-    s_vp.lfo.rate    = NOTE_DIV_1_1;
-    s_vp.lfo.depth   = 50;
-    s_vp.lfo.targets = LFO_TGT_BIT(LFO_TARGET_FILTER);
+    vp->filter.filter_type = 0;      /* SEQ_FILTER_NONE */
+    vp->filter.cutoff_hz   = 800.0f;
+    vp->filter.resonance   = 1.0f;
+    vp->lfo.wave    = LFO_WAVE_SINE;
+    vp->lfo.rate    = NOTE_DIV_1_1;
+    vp->lfo.depth   = 50;
+    vp->lfo.targets = LFO_TGT_BIT(LFO_TARGET_FILTER);
 }
 
 /* The editors can open before ensure_ready() installs the defaults (a zeroed
@@ -89,7 +98,9 @@ static void live_seed_defaults(void)
 static voice_params_t *live_vp(void)
 {
     if (!s_vp_inited) {
-        live_seed_defaults();
+        live_play_params_t d;
+        live_play_params_defaults(&d);
+        s_vp = d.vp;
         s_vp_inited = true;
     }
     return &s_vp;
@@ -335,10 +346,7 @@ bool live_play_is_ready(void)
 void live_play_ensure_ready(void)
 {
     if (s_ready) return;
-    if (!s_vp_inited) {
-        live_seed_defaults();
-        s_vp_inited = true;
-    }
+    (void)live_vp();   /* installs the defaults on first use */
     live_rebuild();
     s_ready = true;
     ESP_LOGI(TAG, "live slot %u ready (patch %u, %u voices)",
@@ -425,13 +433,11 @@ uint8_t live_play_unison_max(void)
     return sequencer_core_unison_max_for(s_patch, LIVE_VOICES, live_unison_stereo());
 }
 
-void live_play_set_unison(const voice_unison_t *u)
+/* The spec in range; count_min 0 keeps a never-set count. */
+static voice_unison_t live_unison_clamp(const voice_unison_t *u, uint8_t count_min)
 {
-    if (!u) return;
-    uint8_t was        = live_unison_copies();
-    bool    was_stereo = live_unison_stereo();
     voice_unison_t v = *u;
-    v.count        = SEQ_CLAMP_U8(v.count, 1u, VOICE_UNISON_MAX_COPIES);
+    v.count        = SEQ_CLAMP_U8(v.count, count_min, VOICE_UNISON_MAX_COPIES);
     v.detune_cents = SEQ_CLAMP_U8(v.detune_cents, 0u, VOICE_UNISON_MAX_DETUNE);
     v.spread_pct   = SEQ_CLAMP_U8(v.spread_pct, 0u, 100u);
     v.blend_pct    = SEQ_CLAMP_U8(v.blend_pct, 0u, 100u);
@@ -441,6 +447,15 @@ void live_play_set_unison(const voice_unison_t *u)
     v.stack        = SEQ_CLAMP_U8(v.stack, 0u, VOICE_UNISON_MAX_STACK);
     v.phase_random = SEQ_CLAMP_U8(v.phase_random, 0u, 1u);
     v.frame_spread_pct = SEQ_CLAMP_U8(v.frame_spread_pct, 0u, VOICE_UNISON_MAX_FRAME_SPREAD);
+    return v;
+}
+
+void live_play_set_unison(const voice_unison_t *u)
+{
+    if (!u) return;
+    uint8_t was        = live_unison_copies();
+    bool    was_stereo = live_unison_stereo();
+    voice_unison_t v = live_unison_clamp(u, 1u);
     s_unison = v;
     if (!s_ready) return;   /* live_play_ensure_ready() builds it */
     uint8_t now = live_unison_copies();
@@ -805,6 +820,42 @@ void live_play_preview_envelope2(const seq_env_t *env)
 void live_play_preview_filter(const seq_filter_t *f)
 {
     if (s_ready) live_apply_filter(f);
+}
+
+/* -- Whole voice (project store) -- */
+
+void live_play_export(live_play_params_t *out)
+{
+    if (!out) return;
+    out->patch     = s_patch;
+    out->wave_mode = s_wave_mode;
+    out->mem_wave  = s_patch_mem_wave;
+    out->mem_patch = s_patch_mem_patch;
+    out->glide_ms  = s_glide_ms;
+    out->unison    = s_unison;
+    out->vp        = *live_vp();
+}
+
+static uint16_t live_clamp_patch(uint16_t patch)
+{
+    if (patch > SEQ_PATCH_FULL_MAX) return 0;
+    if (sequencer_core_patch_compiled_out(patch)) return 0;
+    return patch;
+}
+
+void live_play_import(const live_play_params_t *in)
+{
+    if (!in) return;
+    s_patch           = live_clamp_patch(in->patch);
+    s_wave_mode       = in->wave_mode;
+    s_patch_mem_wave  = live_clamp_patch(in->mem_wave);
+    s_patch_mem_patch = live_clamp_patch(in->mem_patch);
+    s_glide_ms        = SEQ_CLAMP_U16(in->glide_ms, 0, LIVE_PLAY_GLIDE_MAX_MS);
+    s_unison          = live_unison_clamp(&in->unison, 0u);
+    s_vp = in->vp;
+    voice_params_clamp(&s_vp);
+    s_vp_inited = true;
+    if (s_ready) live_rebuild();   /* else live_play_ensure_ready() builds it */
 }
 
 #endif /* CONFIG_SYNTH_WIRELESS */

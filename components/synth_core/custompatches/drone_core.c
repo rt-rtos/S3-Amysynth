@@ -1125,10 +1125,7 @@ void drone_set_voice_params(const voice_params_t *vp)
 {
     if (!vp) return;
     s_d.vp = *vp;
-    s_d.vp.lfo2.targets &= (uint8_t)~s_d.vp.lfo.targets;   /* one LFO per target */
-    drone_env_floor_vp(&s_d.vp);
-    voice_dist_clamp(&s_d.vp.dist);
-    s_d.vp.amp_trim = SEQ_CLAMP_F32(s_d.vp.amp_trim, 0.0f, 1.0f);
+    voice_params_clamp(&s_d.vp);
     /* The rebuild resets every osc, then re-imposes only the authored
      * groups, rebinds the LFO and re-sends the gate level. */
     drone_mark_rebuild();

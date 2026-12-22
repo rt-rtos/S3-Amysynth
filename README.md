@@ -245,7 +245,7 @@ A few design decisions worth calling out:
 ### Project storage
 
 Full session snapshots (patterns and per-row voice params, arp, ball drop,
-the drone, chord progression and its generator settings, chord presets,
+the drone, the live MIDI voice, chord progression and its generator settings, chord presets,
 mixer, per-bus FX, tempo and transport settings, the custom wavetable and FM
 voice, the bounce and clip settings) can be saved to 32 named slots on an 8 MB LittleFS
 `storage` partition occupying the flash above the app and the 4 MB `drums`
@@ -707,8 +707,7 @@ of the source per row kind, edited in PARAM mode; the title shows the
 selected cell's name and the cell its value (outlined while selected,
 filled while editing). Two cells show at a time: in PARAM mode they follow
 the selection, so the ARP row scrolls to its third cell. They edit the same settings as the source's own page,
-so a project saves them where that page's settings go (the live voice's are
-session-only).
+so a project saves them where that page's settings go.
 
 | Row | Q1 | Q2 | Q3 |
 |---|---|---|---|
@@ -731,7 +730,8 @@ around from where it is. The ramp follows the sequencer clock, so a tempo
 change mid-fade keeps the bar count. A tick on the bar marks the target, and
 turning the fader cancels the fade. On MAST it fades everything, clips and
 effect tails included. The FADE length is saved with the project; a fade in
-progress is not (the position is saved as it stands).
+progress is not (the position is saved as it stands, with the level the row
+fades back to).
 
 A fade on a row in a link group fades every member of the group the same
 way from the same bar line, each from its own level; a member already at

@@ -164,8 +164,9 @@ static const seq_drum_bank_t *drum_bank_for_preset(uint16_t preset)
     return NULL;
 }
 
-/* Last bank applied via the selector (display state only; the per-track
- * presets are the persisted truth and cycle freely across banks). */
+/* Last bank applied via the selector (display state only, saved with the
+ * project; the per-track presets decide what sounds and cycle freely across
+ * banks). */
 static uint8_t s_drum_bank = 0;
 
 /* Gamma9001 banks are selectable only while their partition is mounted
@@ -1512,6 +1513,17 @@ uint8_t sequencer_core_get_drum_source(void)
     if (s_drum_engine == SEQ_DRUM_SYNTH) return 0;
 #endif
     return (uint8_t)(DRUM_SOURCE_SYNTH_ENTRIES + s_drum_bank);
+}
+
+uint8_t sequencer_core_get_drum_bank(void)
+{
+    return s_drum_bank;
+}
+
+void sequencer_core_restore_drum_bank(uint8_t bank)
+{
+    if (DRUM_SOURCE_SYNTH_ENTRIES + bank >= sequencer_core_drum_source_count()) bank = 0;
+    s_drum_bank = bank;
 }
 
 void sequencer_core_set_drum_source(uint8_t idx)

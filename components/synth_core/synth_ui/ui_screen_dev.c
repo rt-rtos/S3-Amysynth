@@ -31,7 +31,8 @@
  *  `arg` is passed to every callback so one handler serves N rows.
  *  Adding a submenu = one dev_item_t[] + one dev_page_t + one submenu row.
  *
- * DEV state is VOLATILE by design - no snapshot fields, no persistence.
+ * DEV state is VOLATILE by design - no snapshot fields, no persistence;
+ * the ball drop's voice count is the exception, saved with the drop.
  * (A control whose backing state persists owns that in its real module and
  * belongs on a real screen, e.g. the Layer menu's Unison page.) Everything
  * here runs on the UI task. */
@@ -57,7 +58,7 @@ struct dev_page {
 
 /* Karplus-Strong voices per row (sequencer_core_set_ks_voices, up to
  * CONFIG_SEQ_KS_VOICES_MAX; a change rebuilds the layers holding KS rows).
- * Volatile like everything here. */
+ * Volatile. */
 static void ksv_fmt(char *buf, size_t n, int arg)
 {
     (void)arg;
@@ -74,7 +75,8 @@ static void ksv_adjust(int delta, int arg)
 
 /* Ball drop impact voices (drop_set_voices, 1..DROP_VOICES_MAX; a change
  * rebuilds the slot and ends the sounding notes). A string patch whose osc
- * budget holds the built count lower shows it after "=". Volatile. */
+ * budget holds the built count lower shows it after "=". Saved with the
+ * project. */
 static void dropv_fmt(char *buf, size_t n, int arg)
 {
     (void)arg;

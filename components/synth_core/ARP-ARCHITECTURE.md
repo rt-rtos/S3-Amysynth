@@ -476,7 +476,7 @@ The arp is saved with the project (`TAG_ARP` section, `ser_arp()` /
 `parse_arp()` in `project/project_snapshot.c`): enable, patch, direction,
 octaves, rate, gate, scale, root, portamento, level, the slots, its EG0, EG1,
 filter, LFO and LFO2 blocks, quant mode, the distortion block, mute, solo,
-unison and repeat rate. Storage format and slots:
+unison, repeat rate and the authored flag of each block. Storage format and slots:
 [Project storage](../../README.md#project-storage).
 
 ---

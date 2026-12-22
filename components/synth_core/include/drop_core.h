@@ -114,6 +114,7 @@ typedef struct {
     uint8_t    jackpot[DROP_JACKPOT_BYTES];
     drop_voice_params_t voice[DROP_VOICE_COUNT];
     uint8_t    bounce;      /* DROP_BOUNCE_MIN..MAX, Q8 */
+    uint8_t    voices;      /* impact voice count, 1..DROP_VOICES_MAX */
 } drop_params_t;
 
 /* Fallback values of the project format for the drop: off, 1/4 over two
@@ -203,11 +204,11 @@ void    drop_jackpot_set_map(const uint8_t map[DROP_JACKPOT_BYTES]);
 void     drop_set_patch(drop_which_t w, uint16_t patch);   /* rebuilds the slot */
 uint16_t drop_get_patch(drop_which_t w);
 /* Impact voice count of the DROP slot, 1..DROP_VOICES_MAX (clamped); the SUB
- * slot always has SEQ_DROP_SUB_VOICES. Boots at SEQ_DROP_VOICES. Volatile: not
- * in drop_params_t, not saved, untouched by a project load. A change rebuilds
- * the DROP slot as drop_set_patch() does, which ends sounding notes, and the
- * loop re-emits on the next service frame. The patch's osc budget can hold the
- * built count below this (sequencer_core_clamp_patch_voices()). */
+ * slot always has SEQ_DROP_SUB_VOICES. Default SEQ_DROP_VOICES; saved in the
+ * project's DROP section. A change rebuilds the DROP slot as drop_set_patch()
+ * does, which ends sounding notes, and the loop re-emits on the next service
+ * frame. The patch's osc budget can hold the built count below this
+ * (sequencer_core_clamp_patch_voices()). */
 void     drop_set_voices(uint8_t n);
 uint8_t  drop_get_voices(void);
 void     drop_set_portamento_ms(drop_which_t w, uint16_t ms);

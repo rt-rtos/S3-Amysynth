@@ -509,6 +509,11 @@ void arp_params_defaults(arp_params_t *out)
     out->lfo2          = vp.lfo2;
     out->lfo2_authored = vp.lfo2_authored;
     out->dist          = vp.dist;
+    out->env_authored    = vp.env_authored;
+    out->env2_authored   = vp.env1_authored;
+    out->filter_authored = vp.filter_authored;
+    out->lfo_authored    = vp.lfo_authored;
+    out->dist_authored   = vp.dist_authored;
 }
 
 void arp_core_init(void)
@@ -547,6 +552,11 @@ void arp_core_init(void)
     s_arp.vp.lfo2          = p.lfo2;
     s_arp.vp.lfo2_authored = p.lfo2_authored;
     s_arp.vp.dist          = p.dist;
+    s_arp.vp.env_authored    = p.env_authored;
+    s_arp.vp.env1_authored   = p.env2_authored;
+    s_arp.vp.filter_authored = p.filter_authored;
+    s_arp.vp.lfo_authored    = p.lfo_authored;
+    s_arp.vp.dist_authored   = p.dist_authored;
     s_arp.octaves = SEQ_CLAMP_U8(s_arp.octaves, 1, ARP_OCT_MAX);
     if (s_arp.scale_index >= quantizer_scale_count()) s_arp.scale_index = 0;
 
@@ -968,6 +978,21 @@ void arp_set_lfo2(const seq_lfo_t *lfo, bool open)
     if (collapse) arp_wire_lfo2(NULL);   /* plain unwire: the patch leaves slot 0 free */
     s_arp.vp.lfo2_authored = open;
     arp_apply_lfo2();
+}
+
+void arp_get_voice_params(voice_params_t *out)
+{
+    if (out) *out = s_arp.vp;
+}
+
+void arp_set_voice_params(const voice_params_t *vp)
+{
+    if (!vp) return;
+    s_arp.vp = *vp;
+    voice_params_clamp(&s_arp.vp);
+    /* The rebuild re-imposes only the authored groups, rebinds or unbinds
+     * both LFOs and re-emits, which carries the trim. */
+    arp_rebuild();
 }
 
 void arp_set_slot(uint8_t idx, int16_t chromatic_note)

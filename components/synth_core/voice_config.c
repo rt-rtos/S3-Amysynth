@@ -455,6 +455,22 @@ void voice_dist_clamp(seq_dist_t *d)
     d->mix   = SEQ_CLAMP_U8(d->mix, 0u, 100u);
 }
 
+static void voice_env_clamp(seq_env_t *e)
+{
+    e->attack_ms  = SEQ_CLAMP_U32(e->attack_ms, VOICE_ENV_ATTACK_MIN_MS, VOICE_ENV_TIME_MAX_MS);
+    e->release_ms = SEQ_CLAMP_U32(e->release_ms, VOICE_ENV_RELEASE_MIN_MS, VOICE_ENV_TIME_MAX_MS);
+}
+
+void voice_params_clamp(voice_params_t *vp)
+{
+    if (!vp) return;
+    voice_env_clamp(&vp->env);
+    voice_env_clamp(&vp->env1);
+    vp->amp_trim = SEQ_CLAMP_F32(vp->amp_trim, 0.0f, 1.0f);
+    vp->lfo2.targets &= (uint8_t)~vp->lfo.targets;   /* one LFO per target */
+    voice_dist_clamp(&vp->dist);
+}
+
 void voice_apply_dist(uint8_t synth, const seq_dist_t *d)
 {
     /* Reach note: voice_config.h. Multi-osc patch strings distort their base

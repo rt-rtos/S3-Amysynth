@@ -555,6 +555,12 @@ uint8_t     sequencer_core_drum_source_count(void);
 const char *sequencer_core_drum_source_name(uint8_t idx);
 uint8_t     sequencer_core_get_drum_source(void);
 void        sequencer_core_set_drum_source(uint8_t idx);
+/* The selector's PCM bank (0 = the ROM 808), kept while the Synth engine is
+ * selected; saved in the project's GLOB section. restore moves the selector
+ * only: presets, pitches and the engine stay as they are, and a bank this
+ * unit cannot offer (sequencer_core_drum_source_count()) stores 0. UI task. */
+uint8_t     sequencer_core_get_drum_bank(void);
+void        sequencer_core_restore_drum_bank(uint8_t bank);
 
 /* ── Voice-block source selector (melodic layers) ──
  * Each row reads its env/EG1/filter/LFO/dist from ONE of two stored blocks:

@@ -171,7 +171,7 @@ configurators. The page is one: the Layer page's Unison dive
 |---|---|---|---|---|---|
 | Melodic row | `seq_layer_t.track_unison[]`, one per track | `sequencer_core_get_track_unison()`, `sequencer_core_set_track_unison()`, `sequencer_core_set_layer_unison()` (`seq_core_synth.c`) | `sequencer_configure_synth_rows()` | the layer's entry; LAYER patch scope writes every track, TRACK scope the Layer page's track | LAYR, per row |
 | Arp | `s_arp.unison` (`arp_core.c`) | `arp_get_unison()`, `arp_set_unison()` | `arp_rebuild()` -> `sequencer_core_arp_configure()` | ARP | ARP |
-| Live BLE voice (`CONFIG_SYNTH_WIRELESS`) | `s_unison` (`live_play.c`) | `live_play_get_unison()`, `live_play_set_unison()` | `live_rebuild()` -> `sequencer_core_configure_synth_slot()` | LIVE | not saved; lasts the session |
+| Live BLE voice (`CONFIG_SYNTH_WIRELESS`) | `s_unison` (`live_play.c`) | `live_play_get_unison()`, `live_play_set_unison()` | `live_rebuild()` -> `sequencer_core_configure_synth_slot()` | LIVE | LIVE |
 | Drone, main synth | `s_d.unison` (`custompatches/drone_core.c`) | `drone_get_unison()`, `drone_set_unison()` | `drone_rebuild()` | DRONE | DRON |
 | Ball drop impact and jackpot voices | `s_drop.voice[w].unison` (`drop_core.c`) | `drop_get_unison()`, `drop_set_unison()`, per `drop_which_t` | `drop_rebuild()` -> `sequencer_core_drop_configure()` | DROP or SUB, the focused synth | DROP, per voice |
 
@@ -230,10 +230,10 @@ Every saved owner writes the same record: `ser_unison()` / `de_unison()`
 (`project/project_snapshot.c`), one length-prefixed block of eleven u8 (count,
 detune, spread, blend, stereo, bypass, shift, the retired interval written as
 0, stack, phase_random, frame_spread_pct), mirrored by `UNISON_FIELDS` in `project/templates/amp_codec.py`.
-It nests in the LAYR row records, the ARP section, each DROP voice and the
-DRON section. `de_unison()` clamps every field and keeps count 0
+It nests in the LAYR row records, the ARP section, each DROP voice, the
+DRON section and the LIVE section. `de_unison()` clamps every field and keeps count 0
 (never set) through the round trip. A field the file lacks keeps the seed
 its owner's defaults left in place: `voice_unison_defaults()` for rows
 (`seq_layer_defaults()`) and the drone, and count 0 with stereo 1 and shift 100
-for the arp and the drop voices, whose getters then serve
+for the arp, the drop voices and the live voice, whose getters then serve
 `voice_unison_defaults()`.

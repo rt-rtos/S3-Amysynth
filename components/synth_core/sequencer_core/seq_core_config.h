@@ -131,8 +131,8 @@
 
 /* ── Ball drop synth slots ───────────────────────────────────────────────
  * DROP_SYNTH / DROP_SUB_SYNTH (synth_slots.h) sit in the static pool with
- * the arp. SEQ_DROP_VOICES is the boot value of the impact voice count, which
- * the DEV menu changes at run time (drop_set_voices(), up to
+ * the arp. SEQ_DROP_VOICES is the default of the impact voice count, which
+ * the DEV menu and a project load change at run time (drop_set_voices(), up to
  * DROP_VOICES_MAX); the sub fires only on jackpot crossings, so two voices
  * cover a crossing landing on a tail. */
 #define SEQ_DROP_VOICES       6

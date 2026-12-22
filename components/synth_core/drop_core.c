@@ -91,7 +91,7 @@ typedef struct {
 
 static drop_state_t s_drop;
 static volatile bool s_drop_dirty = false;
-/* Impact voice count (DEV menu, volatile). The sub slot is fixed at
+/* Impact voice count (drop_set_voices). The sub slot is fixed at
  * SEQ_DROP_SUB_VOICES. */
 static uint8_t s_drop_voices = SEQ_DROP_VOICES;
 _Static_assert(SEQ_DROP_VOICES >= 1 && SEQ_DROP_VOICES <= DROP_VOICES_MAX,
@@ -983,6 +983,7 @@ void drop_params_defaults(drop_params_t *out)
     out->sub_root    = 36;   /* an octave below root */
     out->quant_mode  = ARP_QUANT_CHORD;
     out->bounce      = DROP_BOUNCE_DEFAULT;
+    out->voices      = SEQ_DROP_VOICES;
     /* The boot field: a plain floor under the spawner, so every ball lands
      * and bounces out its ritardando on the root, and a jackpot cell on the
      * way down, which the first fall and the first bounce cross. */
@@ -1014,6 +1015,7 @@ void drop_core_init(void)
     s_drop.loop_bars     = p.loop_bars;
     s_drop.octaves       = p.octaves;
     s_drop.bounce        = p.bounce;
+    s_drop_voices        = p.voices;
     s_drop.seed          = p.seed;
     s_drop.seed_frozen   = p.seed_frozen;
     s_drop.scale_index   = p.scale;
@@ -1540,17 +1542,7 @@ void drop_set_voice(drop_which_t w, uint16_t patch, uint16_t portamento_ms,
     v->patch = SEQ_CLAMP_U16(patch, 0, SEQ_PATCH_FULL_MAX);
     v->portamento_ms = SEQ_CLAMP_U16(portamento_ms, 0, DROP_PORTAMENTO_MAX_MS);
     v->vp = *vp;
-    v->vp.env.attack_ms   = SEQ_CLAMP_U32(v->vp.env.attack_ms,
-                                          VOICE_ENV_ATTACK_MIN_MS, VOICE_ENV_TIME_MAX_MS);
-    v->vp.env.release_ms  = SEQ_CLAMP_U32(v->vp.env.release_ms,
-                                          VOICE_ENV_RELEASE_MIN_MS, VOICE_ENV_TIME_MAX_MS);
-    v->vp.env1.attack_ms  = SEQ_CLAMP_U32(v->vp.env1.attack_ms,
-                                          VOICE_ENV_ATTACK_MIN_MS, VOICE_ENV_TIME_MAX_MS);
-    v->vp.env1.release_ms = SEQ_CLAMP_U32(v->vp.env1.release_ms,
-                                          VOICE_ENV_RELEASE_MIN_MS, VOICE_ENV_TIME_MAX_MS);
-    v->vp.amp_trim = SEQ_CLAMP_F32(v->vp.amp_trim, 0.0f, 1.0f);
-    v->vp.lfo2.targets &= (uint8_t)~v->vp.lfo.targets;   /* one LFO per target */
-    voice_dist_clamp(&v->vp.dist);
+    voice_params_clamp(&v->vp);
     v->unison = drop_unison_clamp(uni);
     drop_rebuild(w);
 }

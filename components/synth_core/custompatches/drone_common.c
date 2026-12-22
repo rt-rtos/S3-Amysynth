@@ -168,9 +168,3 @@ bool drone_env_set(voice_params_t *vp, bool eg1, const seq_env_t *env)
     else     vp->env_authored  = true;
     return true;
 }
-
-void drone_env_floor_vp(voice_params_t *vp)
-{
-    drone_env_floor(&vp->env);
-    drone_env_floor(&vp->env1);
-}

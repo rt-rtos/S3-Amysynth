@@ -99,8 +99,6 @@ void drone_release_all(drone_notes_t *n, uint8_t main_synth, uint8_t sub_synth,
  * AMY stays with the drone, which knows its oscs. */
 void drone_env_get(const voice_params_t *vp, bool eg1, seq_env_t *out);
 bool drone_env_set(voice_params_t *vp, bool eg1, const seq_env_t *env);
-/* Both envelopes' floors, for a whole voice-params load. */
-void drone_env_floor_vp(voice_params_t *vp);
 
 #ifdef __cplusplus
 }

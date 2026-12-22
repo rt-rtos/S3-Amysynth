@@ -64,6 +64,9 @@
 #if CONFIG_SYNTH_CUSTOM_FM
 #include "custompatches/fm_voice.h"
 #endif
+#if CONFIG_SYNTH_WIRELESS
+#include "live_play.h"
+#endif
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -86,11 +89,12 @@ static const char *TAG = "project_snapshot";
 #define TAG_FMCU 0x55434D46u
 #define TAG_MIXR 0x5258494Du
 #define TAG_DYNA 0x414E5944u
+#define TAG_LIVE 0x4556494Cu
 
 #define PROJECT_SER_BUF_CAP (64 * 1024)
 
 /* ── Shared env/filter/lfo record codecs ─────────────────────────────────
- * Used by voice_params_t (LAYR per track, DROP, DRON) and directly by
+ * Used by voice_params_t (LAYR per track, DROP, DRON, LIVE) and directly by
  * ARP, so the engines' persisted shapes cannot drift apart. */
 
 static void ser_env(tlv_writer_t *w, const seq_env_t *e)
@@ -273,7 +277,7 @@ static bool de_lfo(tlv_reader_t *r, seq_lfo_t *l)
     return true;
 }
 
-/* ── Shared voice_params_t codec (LAYR per track, DRON) ─────────────────── */
+/* ── Shared voice_params_t codec (LAYR per track, DROP voices, DRON, LIVE) ── */
 
 static void ser_vp(tlv_writer_t *w, const voice_params_t *vp)
 {
@@ -319,7 +323,7 @@ static bool de_vp(tlv_reader_t *r, voice_params_t *vp)
     return true;
 }
 
-/* ── Shared voice_unison_t codec (LAYR per track, ARP, DROP voices, DRON)
+/* ── Shared voice_unison_t codec (LAYR per track, ARP, DROP voices, DRON, LIVE)
  * ─────────────────────────────────────────────────────────────────────── */
 
 static void ser_unison(tlv_writer_t *w, const voice_unison_t *u)
@@ -373,7 +377,7 @@ static bool de_unison(tlv_reader_t *r, voice_unison_t *u)
 
 /* ── GLOB section ─────────────────────────────────────────────────────────
  * The section scalars, one record per FX bus, then the trailing scalars
- * (transport stop, start mode, clock phrase). */
+ * (transport stop, start mode, clock phrase, Drum Bank position). */
 
 #define GLOB_VERSION 7
 
@@ -391,6 +395,7 @@ typedef struct {
     uint8_t  stop_fade_idx;
     bool     silent_start;
     uint8_t  phrase_idx;    /* ui_clock phrase index */
+    uint8_t  drum_bank;     /* Drum Bank selector position, 0 = 808 */
 } staged_glob_t;
 
 /* GLOB's fallback default, composed from the owners' fallback values. */
@@ -412,6 +417,7 @@ static void glob_defaults(staged_glob_t *g)
     g->stop_fade_idx = ts.fade_idx;
     g->silent_start  = false;
     g->phrase_idx    = ui_clock_defaults();
+    g->drum_bank     = 0;
 }
 
 static void ser_glob(tlv_writer_t *w)
@@ -463,6 +469,7 @@ static void ser_glob(tlv_writer_t *w)
     tlv_put_u8(w, transport_stop_get_fade_idx());
     tlv_put_u8(w, sequencer_core_get_silent_start() ? 1 : 0);
     tlv_put_u8(w, ui_clock_get_phrase_idx());
+    tlv_put_u8(w, sequencer_core_get_drum_bank());
     tlv_end_section(w, h);
 }
 
@@ -530,6 +537,7 @@ static bool parse_glob(tlv_reader_t *b, staged_glob_t *g)
     tlv_get_bool(b, &g->silent_start);
     tlv_get_u8(b, &g->phrase_idx);
     if (g->phrase_idx >= UI_CLOCK_PHRASE_COUNT) g->phrase_idx = UI_CLOCK_PHRASE_COUNT - 1;
+    tlv_get_u8(b, &g->drum_bank);   /* range-checked on apply */
     return true;
 }
 
@@ -540,6 +548,7 @@ static void apply_glob(const staged_glob_t *g)
     sequencer_core_set_quantizer_root_note(g->quant_root);
     sequencer_core_set_quantizer_scale(g->quant_scale);
     sequencer_core_set_drum_engine(g->drum_engine);
+    sequencer_core_restore_drum_bank(g->drum_bank);
     s_fx_presets_alter_global = g->presets_alter_global;
     transport_stop_set_mode(g->stop_mode);
     transport_stop_set_fade_idx(g->stop_fade_idx);
@@ -862,8 +871,9 @@ static void arp_section_defaults(staged_arp_t *st)
     st->solo = false;
 }
 
-/* One record: the arp's scalars, its slots as a raw array, and its env/
- * filter/lfo/dist/unison records nested. */
+/* One record: the arp's scalars, its slots as a raw array, its env/filter/
+ * lfo/dist/unison records nested, then the repeat rate and the authored
+ * flags. */
 #define ARP_VERSION 18
 
 static void ser_arp(tlv_writer_t *w)
@@ -893,18 +903,28 @@ static void ser_arp(tlv_writer_t *w)
     tlv_put_u8(w, sequencer_core_get_arp_solo() ? 1 : 0);
     voice_unison_t u; arp_get_unison(&u); ser_unison(w, &u);
     tlv_put_u8(w, arp_get_repeat_rate());
+    voice_params_t vp; arp_get_voice_params(&vp);
+    tlv_put_u8(w, vp.env_authored ? 1 : 0);
+    tlv_put_u8(w, vp.env1_authored ? 1 : 0);
+    tlv_put_u8(w, vp.filter_authored ? 1 : 0);
+    tlv_put_u8(w, vp.lfo_authored ? 1 : 0);
+    tlv_put_u8(w, vp.dist_authored ? 1 : 0);
     tlv_end_block(w, hb);
     tlv_end_section(w, h);
 }
 
 /* Seed: fallback default (arp_section_defaults); a field appended here takes
- * its value from this seed. */
+ * its value from this seed. The exception is the five authored flags, seeded
+ * true: a record without them was always applied as authored, so it keeps
+ * playing that way. An absent section keeps them at the default, false. */
 static bool parse_arp(tlv_reader_t *r, staged_arp_t *st)
 {
     tlv_reader_t b;
     tlv_get_block(r, &b);
     arp_section_defaults(st);
     arp_params_t *a = &st->arp;
+    a->env_authored = a->env2_authored = a->filter_authored = true;
+    a->lfo_authored = a->dist_authored = true;
     uint8_t v;
     tlv_get_bool(&b, &a->enabled);
     tlv_get_u16(&b, &a->patch);
@@ -947,6 +967,11 @@ static bool parse_arp(tlv_reader_t *r, staged_arp_t *st)
     tlv_get_u8(&b, &a->repeat_rate);
     a->repeat_rate = (a->repeat_rate >= 8) ? 8 : (a->repeat_rate >= 4) ? 4
                    : (a->repeat_rate >= 2) ? 2 : 1;
+    tlv_get_bool(&b, &a->env_authored);
+    tlv_get_bool(&b, &a->env2_authored);
+    tlv_get_bool(&b, &a->filter_authored);
+    tlv_get_bool(&b, &a->lfo_authored);
+    tlv_get_bool(&b, &a->dist_authored);
     return true;
 }
 
@@ -966,14 +991,23 @@ static void apply_arp(const staged_arp_t *st)
     arp_set_root_note(a->root);
     arp_set_quant_mode((arp_quant_mode_t)a->quant_mode);
     arp_set_portamento_ms(a->portamento_ms);
-    arp_set_amp_scale(a->amp_scale);
     for (int i = 0; i < ARP_MAX_SLOTS; i++) arp_set_slot((uint8_t)i, a->slots[i]);
-    arp_set_envelope(&a->env);
-    arp_set_envelope2(&a->env2);
-    arp_set_filter(&a->filter);
-    arp_set_lfo(&a->lfo);
-    arp_set_lfo2(&a->lfo2, a->lfo2_authored);
-    arp_set_dist(&a->dist);
+    voice_params_t vp;
+    voice_params_init_defaults(&vp);
+    vp.env             = a->env;
+    vp.env1            = a->env2;
+    vp.filter          = a->filter;
+    vp.lfo             = a->lfo;
+    vp.lfo2            = a->lfo2;
+    vp.dist            = a->dist;
+    vp.amp_trim        = a->amp_scale;
+    vp.env_authored    = a->env_authored;
+    vp.env1_authored   = a->env2_authored;
+    vp.filter_authored = a->filter_authored;
+    vp.lfo_authored    = a->lfo_authored;
+    vp.lfo2_authored   = a->lfo2_authored;
+    vp.dist_authored   = a->dist_authored;
+    arp_set_voice_params(&vp);
     arp_set_enabled(a->enabled);
     arp_set_muted(a->muted);
     sequencer_core_set_arp_solo(st->solo);
@@ -983,8 +1017,8 @@ static void apply_arp(const staged_arp_t *st)
  * Records: the loop record (enabled, rate, loop_bars, octaves, seed,
  * seed_frozen, scale_index, root_note, sub_root_note, quant_mode, seg_count,
  * DROP_SEG_MAX segment records of 7 bytes nested, the jackpot cell map as a
- * raw DROP_JACKPOT_BYTES array, bounce), then one record per DROP and SUB
- * voice:
+ * raw DROP_JACKPOT_BYTES array, bounce, impact voice count), then one record
+ * per DROP and SUB voice:
  * patch, glide, the voice_params_t block (ser_vp, authored flags included),
  * the unison block, muted, solo and gate_pct. */
 
@@ -1036,6 +1070,7 @@ static void ser_drop(tlv_writer_t *w)
     drop_jackpot_get_map(jp);
     for (uint8_t i = 0; i < DROP_JACKPOT_BYTES; i++) tlv_put_u8(w, jp[i]);
     tlv_put_u8(w, drop_get_bounce());
+    tlv_put_u8(w, drop_get_voices());
     tlv_end_block(w, hb);
     for (uint8_t v = 0; v < DROP_VOICE_COUNT; v++) {
         drop_which_t which = (drop_which_t)v;
@@ -1131,17 +1166,21 @@ static bool parse_drop(tlv_reader_t *r, staged_drop_t *st)
     tlv_get_bytes(&b, d->jackpot, sizeof d->jackpot);
     tlv_get_u8(&b, &d->bounce);
     d->bounce = SEQ_CLAMP_U8(d->bounce, DROP_BOUNCE_MIN, DROP_BOUNCE_MAX);
+    tlv_get_u8(&b, &d->voices);
+    d->voices = SEQ_CLAMP_U8(d->voices, 1, DROP_VOICES_MAX);
     for (uint8_t i = 0; i < DROP_VOICE_COUNT; i++) {
         if (!parse_drop_voice(r, &d->voice[i], &st->solo[i])) return false;
     }
     return true;
 }
 
-/* Voices first (each rebuilds its slot), then the loop parameters and the
- * field (each marks dirty), enabled, then mute and solo last, as apply_arp. */
+/* Voice count first, then the voices (each rebuilds its slot), then the loop
+ * parameters and the field (each marks dirty), enabled, then mute and solo
+ * last, as apply_arp. */
 static void apply_drop(const staged_drop_t *st)
 {
     const drop_params_t *d = &st->drop;
+    drop_set_voices(d->voices);
     for (uint8_t i = 0; i < DROP_VOICE_COUNT; i++) {
         const drop_voice_params_t *dv = &d->voice[i];
         drop_set_voice((drop_which_t)i, dv->patch, dv->portamento_ms, &dv->vp, &dv->unison);
@@ -1355,11 +1394,13 @@ static void apply_clip(const staged_clip_t *c)
 
 /* ── MIXR section ─────────────────────────────────────────────────────────── */
 
-/* Mixer positions, soft mutes, the FADE length and link groups (mixer.h).
+/* Mixer positions, soft mutes, the FADE length, link groups and fade return
+ * positions (mixer.h).
  * Layer arrays are index-aligned with the LAYR sections; master is GLOB's
  * master volume, not stored here (its link group is). A fade in progress is
  * not stored. One record, the track_pos row of each layer a record nested
- * in it; the link groups are flat u8s at its tail. */
+ * in it; the link groups, then the return positions, are flat u8s at its
+ * tail. */
 #define MIXR_VERSION 4
 
 typedef mixer_snapshot_t staged_mixr_t;
@@ -1387,6 +1428,12 @@ static void ser_mixr(tlv_writer_t *w)
         for (uint8_t t = 0; t < SEQ_TRACKS; t++) tlv_put_u8(w, m.track_link[L][t]);
     }
     for (uint8_t k = 0; k < MIX_MISC_COUNT; k++) tlv_put_u8(w, m.misc_link[k]);
+    tlv_put_u8(w, m.master_back);
+    for (uint8_t L = 0; L < MAX_LAYERS; L++) tlv_put_u8(w, m.layer_back[L]);
+    for (uint8_t L = 0; L < MAX_LAYERS; L++) {
+        for (uint8_t t = 0; t < SEQ_TRACKS; t++) tlv_put_u8(w, m.track_back[L][t]);
+    }
+    for (uint8_t k = 0; k < MIX_MISC_COUNT; k++) tlv_put_u8(w, m.misc_back[k]);
     tlv_end_block(w, hb);
     tlv_end_section(w, h);
 }
@@ -1433,6 +1480,12 @@ static bool parse_mixr(tlv_reader_t *r, staged_mixr_t *m)
         for (uint8_t t = 0; t < SEQ_TRACKS; t++) parse_mixr_link(&b, &m->track_link[L][t]);
     }
     for (uint8_t k = 0; k < MIX_MISC_COUNT; k++) parse_mixr_link(&b, &m->misc_link[k]);
+    parse_mixr_pos(&b, &m->master_back);
+    for (uint8_t L = 0; L < MAX_LAYERS; L++) parse_mixr_pos(&b, &m->layer_back[L]);
+    for (uint8_t L = 0; L < MAX_LAYERS; L++) {
+        for (uint8_t t = 0; t < SEQ_TRACKS; t++) parse_mixr_pos(&b, &m->track_back[L][t]);
+    }
+    for (uint8_t k = 0; k < MIX_MISC_COUNT; k++) parse_mixr_pos(&b, &m->misc_back[k]);
     return true;
 }
 
@@ -1793,6 +1846,54 @@ static bool parse_fmcu(tlv_reader_t *r, fm_voice_t *v)
 }
 #endif
 
+/* -- LIVE section (live MIDI voice, CONFIG_SYNTH_WIRELESS) --
+ * One record: the live_play_params_t of live_play.h (patch, Source group and
+ * each group's last patch, glide, the unison block, then the voice_params_t
+ * block, authored flags included). Written only when the live voice is
+ * compiled in; a build without it skips the section as unknown. */
+#if CONFIG_SYNTH_WIRELESS
+#define LIVE_VERSION 1
+
+typedef live_play_params_t staged_live_t;
+
+static void ser_live(tlv_writer_t *w)
+{
+    live_play_params_t p;
+    live_play_export(&p);
+    size_t h = tlv_begin_section(w, TAG_LIVE, LIVE_VERSION);
+    size_t hb = tlv_begin_block(w);
+    tlv_put_u16(w, p.patch);
+    tlv_put_u8(w, p.wave_mode ? 1 : 0);
+    tlv_put_u16(w, p.mem_wave);
+    tlv_put_u16(w, p.mem_patch);
+    tlv_put_u16(w, p.glide_ms);
+    ser_unison(w, &p.unison);
+    ser_vp(w, &p.vp);
+    tlv_end_block(w, hb);
+    tlv_end_section(w, h);
+}
+
+/* Seed: fallback default (live_play_params_defaults); a field appended here
+ * takes its value from this seed. */
+static bool parse_live(tlv_reader_t *r, staged_live_t *p)
+{
+    tlv_reader_t b;
+    tlv_get_block(r, &b);
+    live_play_params_defaults(p);
+    tlv_get_u16(&b, &p->patch);
+    p->patch = clamp_patch(p->patch);
+    tlv_get_bool(&b, &p->wave_mode);
+    tlv_get_u16(&b, &p->mem_wave);
+    p->mem_wave = clamp_patch(p->mem_wave);
+    tlv_get_u16(&b, &p->mem_patch);
+    p->mem_patch = clamp_patch(p->mem_patch);
+    tlv_get_u16(&b, &p->glide_ms);
+    if (p->glide_ms > LIVE_PLAY_GLIDE_MAX_MS) p->glide_ms = LIVE_PLAY_GLIDE_MAX_MS;
+    if (!de_unison(&b, &p->unison)) return false;
+    return de_vp(&b, &p->vp);
+}
+#endif
+
 /* ── CHRD section (chord presets, seq_chords.h) ──────────────────────────
  * Records: the u8 slot count, then one record per slot: u8 tone count +
  * SEQ_CHORD_MAX_NOTES note bytes (fixed width; a wider voicing bumps the
@@ -1853,6 +1954,7 @@ static const char *const k_sect_name[PROJECT_SECT_COUNT] = {
     [PROJECT_SECT_PROG] = "PROG", [PROJECT_SECT_CHRD] = "CHRD", [PROJECT_SECT_CLIP] = "CLIP",
     [PROJECT_SECT_MIXR] = "MIXR", [PROJECT_SECT_PGEN] = "PGEN", [PROJECT_SECT_WTCU] = "WTCU",
     [PROJECT_SECT_FMCU] = "FMCU", [PROJECT_SECT_DYNA] = "DYNA",
+    [PROJECT_SECT_LIVE] = "LIVE",
 };
 
 /* This build's version of each section; 0 for one compiled out (its tag is
@@ -1871,6 +1973,9 @@ static const uint8_t k_sect_ver[PROJECT_SECT_COUNT] = {
     [PROJECT_SECT_FMCU] = FMCU_VERSION,
 #endif
     [PROJECT_SECT_DYNA] = DYNA_VERSION,
+#if CONFIG_SYNTH_WIRELESS
+    [PROJECT_SECT_LIVE] = LIVE_VERSION,
+#endif
 };
 
 _Static_assert(PROJECT_SECT_COUNT <= 16, "skipped-section mask is a uint16_t");
@@ -1958,6 +2063,9 @@ bool project_snapshot_save(uint8_t slot, const char *name)
     ser_fmcu(&w);
 #endif
     ser_dyna(&w);
+#if CONFIG_SYNTH_WIRELESS
+    ser_live(&w);
+#endif
 
     bool ok = !w.err && project_store_write(slot, name, buf, w.len);
 
@@ -1974,12 +2082,16 @@ bool project_snapshot_load_buffer(const uint8_t *payload, size_t len, const char
     if (!payload) return false;
     if (!name) name = "";
 
-    /* Heap, not stack: the drone and drop voice_params_t blocks (and the dynamics
-     * record) would put this frame past the 1 KB -Wstack-usage limit. */
+    /* Heap, not stack: the arp, drone, drop and live voice blocks (and the
+     * dynamics record) would put this frame past the 1 KB -Wstack-usage limit. */
     typedef struct {
+        staged_arp_t       arp;
         staged_drone_t     drone;
         staged_drop_t      drop;
         staged_dyna_t      dyna;
+#if CONFIG_SYNTH_WIRELESS
+        staged_live_t      live;
+#endif
     } staged_drones_t;
     seq_layer_t *staged_layers =
         heap_caps_malloc(sizeof(seq_layer_t) * MAX_LAYERS, MALLOC_CAP_SPIRAM);
@@ -1995,13 +2107,13 @@ bool project_snapshot_load_buffer(const uint8_t *payload, size_t len, const char
      * skipped one is applied as it stands (file header rules); a parsed one
      * re-seeds it and overwrites what the file carries. */
     staged_glob_t  staged_glob;  glob_defaults(&staged_glob);
-    staged_arp_t   staged_arp;   arp_section_defaults(&staged_arp);
     staged_prog_t  staged_prog;  seq_prog_params_defaults(&staged_prog);
     staged_clip_t  staged_clip;  clip_section_defaults(&staged_clip);
     staged_mixr_t  staged_mixr;  mixer_params_defaults(&staged_mixr);
     staged_pgen_t  staged_pgen;  prog_gen_params_defaults(&staged_pgen.params);
     seq_chord_t    staged_chords[SEQ_CHORD_SLOTS];
     seq_chords_params_defaults(staged_chords);
+    arp_section_defaults(&sd->arp);
     drop_section_defaults(&sd->drop);
     bus_dyn_defaults(&sd->dyna);
     drone_params_defaults(&sd->drone);
@@ -2014,6 +2126,9 @@ bool project_snapshot_load_buffer(const uint8_t *payload, size_t len, const char
 #if CONFIG_SYNTH_CUSTOM_FM
     fm_voice_t staged_fmcu;
     fm_voice_default(&staged_fmcu);
+#endif
+#if CONFIG_SYNTH_WIRELESS
+    live_play_params_defaults(&sd->live);
 #endif
 
     tlv_reader_t r;
@@ -2038,7 +2153,7 @@ bool project_snapshot_load_buffer(const uint8_t *payload, size_t len, const char
             break;
         case TAG_ARP:
             act = sect_check(&st, PROJECT_SECT_ARP, ver);
-            if (act == SECT_PARSE) ok = parse_arp(&body, &staged_arp);
+            if (act == SECT_PARSE) ok = parse_arp(&body, &sd->arp);
             break;
         case TAG_DROP:
             act = sect_check(&st, PROJECT_SECT_DROP, ver);
@@ -2082,6 +2197,12 @@ bool project_snapshot_load_buffer(const uint8_t *payload, size_t len, const char
         case TAG_FMCU:
             act = sect_check(&st, PROJECT_SECT_FMCU, ver);
             if (act == SECT_PARSE) ok = parse_fmcu(&body, &staged_fmcu);
+            break;
+#endif
+#if CONFIG_SYNTH_WIRELESS
+        case TAG_LIVE:
+            act = sect_check(&st, PROJECT_SECT_LIVE, ver);
+            if (act == SECT_PARSE) ok = parse_live(&body, &sd->live);
             break;
 #endif
         default:
@@ -2142,7 +2263,7 @@ bool project_snapshot_load_buffer(const uint8_t *payload, size_t len, const char
     /* The project is the whole persisted state: every section applies, an
      * absent or skipped one at its fallback default. */
     apply_glob(&staged_glob);
-    apply_arp(&staged_arp);
+    apply_arp(&sd->arp);
     apply_drop(&sd->drop);
     apply_drone(&sd->drone);
     apply_prog(&staged_prog);
@@ -2159,6 +2280,10 @@ bool project_snapshot_load_buffer(const uint8_t *payload, size_t len, const char
      * drone. */
     s_fm_voice = staged_fmcu;
     sequencer_core_fm_voice_changed(FM_PUSH_ALL);
+#endif
+#if CONFIG_SYNTH_WIRELESS
+    /* After the wavetable and the FM voice: a rebuilt slot loads both. */
+    live_play_import(&sd->live);
 #endif
 
     /* The layer import writes solo[] wholesale rather than through the setter,
