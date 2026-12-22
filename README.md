@@ -896,10 +896,10 @@ line Play started on), so the clip begins on the pattern's first step; a
 click while waiting cancels it. Recording shows `Rec <bars>/<max>`; a
 click stops it at the next pattern-period boundary (`End`), so a clip is
 always a whole number of periods. Then `Tail` while the ring-out is folded
-in, and `Done`. The commit turns the arp and the drone off and mutes or
-clears the tracks per After. **Cancel** aborts a bounce in progress, and
-**Undo bounce** brings back what the last commit replaced and drops its
-clip (one level).
+in, and `Done`. The commit turns the arp, the drone and the ball drop off
+and mutes or clears the tracks per After. **Cancel** aborts a bounce in
+progress, and **Undo bounce** brings back what the last commit replaced and
+drops its clip (one level, gone after a project load).
 
 Each clip slot has four rows: **Clip n** (Play / Mute), **Clip n Lvl**
 (0-100 %, the slot's, kept across a clear), **Clip n Tempo** (Stretch keeps

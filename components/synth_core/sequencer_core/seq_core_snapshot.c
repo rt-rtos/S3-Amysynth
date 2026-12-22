@@ -57,6 +57,7 @@ bool sequencer_core_export_layer_authored(uint8_t layer_idx, seq_layer_t *out)
 
 bool sequencer_core_import_layer(uint8_t layer_idx, const seq_layer_t *src)
 {
+    seq_assert_layers_applier();
     if (layer_idx >= s_num_layers || !src) return false;
     seq_layer_t *dst = &s_layers[layer_idx];
     if (dst->type != src->type) return false;   /* topology fixed by caller */
@@ -77,6 +78,9 @@ bool sequencer_core_import_layer(uint8_t layer_idx, const seq_layer_t *src)
     uint8_t synth_id[SEQ_TRACKS];
     memcpy(synth_id, dst->synth_id, sizeof synth_id);
 
+    /* The tick reads the layer live: it skips until the copy carries the live
+     * synth ids, the clamped row count and the resolved pitch lane. */
+    s_layers_mutating = true;
     *dst = *src;
     memcpy(dst->synth_id, synth_id, sizeof synth_id);
     dst->num_tracks = num_tracks;
@@ -99,6 +103,7 @@ bool sequencer_core_import_layer(uint8_t layer_idx, const seq_layer_t *src)
     for (uint8_t t = 0; t < num_tracks; t++) {
         seq_relabel_track_note(dst, t, dst->track_base_note[t], rows[t]);
     }
+    s_layers_mutating = false;
 
     /* Re-push the full sound config. The public patch setters dedup against the
      * layer's stored patch number, which the struct copy above already

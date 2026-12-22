@@ -17,8 +17,9 @@ seq_layer_t *s_layers = s_layers_storage;
 #endif
 uint8_t     s_num_layers   = 0;
 bool        s_playing      = true;
-/* Guards delete_layer()'s ~4 KB s_layers compaction against the sequencer tick,
- * which reads s_layers[] live: the tick early-returns while this is set. */
+/* Guards delete_layer()'s ~4 KB s_layers compaction and import_layer()'s
+ * wholesale replacement against the sequencer tick, which reads s_layers[]
+ * live: the tick early-returns while this is set. */
 volatile bool s_layers_mutating = false;
 
 /* Single-applier enforcement for structural s_layers edits (contract:
@@ -33,7 +34,7 @@ void sequencer_core_set_layers_applier(TaskHandle_t applier)
 }
 
 /* Skipped until a handle is registered, so single-threaded boot init passes. */
-static inline void seq_assert_layers_applier(void)
+void seq_assert_layers_applier(void)
 {
 #if !defined(NDEBUG)
     configASSERT(s_layers_applier == NULL ||

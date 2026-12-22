@@ -14,10 +14,12 @@
 #include "custompatches/clip_player.h"
 #include "custompatches/drone_core.h"
 #include "arp_core.h"
+#include "drop_core.h"
 
 static const char *TAG = "clip_bounce";
 
 _Static_assert(AMY_NCHANS == 2, "the capture converts a stereo bus sum");
+_Static_assert(MAX_LAYERS <= 8, "the service reports layers in a uint8_t mask");
 
 /* A stop landing closer than this to its boundary rolls to the next one:
  * the note-on reschedule and the trim must be through before the bar line,
@@ -32,6 +34,8 @@ static _Atomic uint32_t s_tail_idx;
 /* Raised by the render task when the capture can no longer be trusted (the
  * tick rate changed under it); the UI service turns it into a cancel. */
 static _Atomic bool s_abort;
+/* Raised by clip_bounce_request_undo(); the service consumes it. */
+static _Atomic bool s_undo_req;
 
 /* Fixed at start; the stop press rewrites the end, the loop and the tail
  * (UI task, release stores) while the render task reads them per block. */
@@ -58,6 +62,7 @@ static struct {
     uint8_t mutes[MAX_LAYERS];
     bool    arp;
     bool    drone;
+    bool    drop;
     seq_layer_t *layers;
     uint8_t      layer_count;
 } s_undo;
@@ -151,6 +156,7 @@ void clip_bounce_init(void)
     atomic_store_explicit(&s_write_idx, 0, memory_order_relaxed);
     atomic_store_explicit(&s_tail_idx, 0, memory_order_relaxed);
     atomic_store_explicit(&s_abort, false, memory_order_relaxed);
+    atomic_store_explicit(&s_undo_req, false, memory_order_relaxed);
     s_undo.valid = false;
 }
 
@@ -284,9 +290,29 @@ void clip_bounce_cancel(void)
     ESP_LOGI(TAG, "cancelled");
 }
 
-void clip_bounce_undo(void)
+void clip_bounce_request_undo(void)
 {
-    if (!s_undo.valid) return;
+    atomic_store_explicit(&s_undo_req, true, memory_order_release);
+}
+
+void clip_bounce_drop_undo(void)
+{
+    atomic_store_explicit(&s_undo_req, false, memory_order_relaxed);
+    s_undo.valid = false;
+    undo_drop_layers();
+}
+
+/* One bit per current layer: what a commit or an undo replaced. */
+static uint8_t all_layers_mask(void)
+{
+    return (uint8_t)((1u << sequencer_core_get_num_layers()) - 1u);
+}
+
+/* Service only: the layer import is the applier task's. Returns the layers
+ * it replaced. */
+static uint8_t undo_apply(void)
+{
+    if (!s_undo.valid) return 0;
     s_undo.valid = false;
     if (s_undo.layers != NULL) {
         uint8_t n = sequencer_core_get_num_layers();
@@ -298,12 +324,14 @@ void clip_bounce_undo(void)
     sequencer_core_set_mute_masks(s_undo.mutes);
     arp_set_enabled(s_undo.arp);
     drone_set_enabled(s_undo.drone);
+    drop_set_enabled(s_undo.drop);
     if (clip_bounce_get_state() != CLIP_BOUNCE_IDLE && s_slot == s_undo.slot) {
         clip_bounce_cancel();
     } else {
         clip_player_clear(s_undo.slot);
     }
     ESP_LOGI(TAG, "undo: slot %u", (unsigned)s_undo.slot);
+    return all_layers_mask();
 }
 
 uint8_t clip_bounce_slot(void)        { return s_slot; }
@@ -318,15 +346,19 @@ uint8_t clip_bounce_bars_done(void)
     return (uint8_t)(atomic_load_explicit(&s_write_idx, memory_order_relaxed) / per_bar);
 }
 
-void clip_bounce_service(void)
+uint8_t clip_bounce_service(void)
 {
     if (atomic_load_explicit(&s_abort, memory_order_acquire)) {
         atomic_store_explicit(&s_abort, false, memory_order_relaxed);
         ESP_LOGW(TAG, "tempo changed during capture");
         clip_bounce_cancel();
-        return;
+        return 0;
     }
-    if (clip_bounce_get_state() != CLIP_BOUNCE_READY) return;
+    uint8_t replaced = 0;
+    if (atomic_exchange_explicit(&s_undo_req, false, memory_order_acquire)) {
+        replaced = undo_apply();
+    }
+    if (clip_bounce_get_state() != CLIP_BOUNCE_READY) return replaced;
     /* The sources are silent since the release at end_tick; make the freeze
      * theirs to undo: real mute flags (or, under Clear, empty patterns) and
      * enable flags, then lift the horizon so the tracks resume. What they
@@ -336,6 +368,7 @@ void clip_bounce_service(void)
     sequencer_core_get_mute_masks(s_undo.mutes);
     s_undo.arp       = arp_get_enabled();
     s_undo.drone     = drone_get_enabled();
+    s_undo.drop      = drop_get_enabled();
     s_undo.slot      = s_slot;
     s_undo.valid     = true;
     clip_after_t after = s_after;
@@ -355,9 +388,11 @@ void clip_bounce_service(void)
     }
     arp_set_enabled(false);
     drone_set_enabled(false);
+    drop_set_enabled(false);
     sequencer_core_freeze_clear();
     atomic_store_explicit(&s_state, CLIP_BOUNCE_IDLE, memory_order_release);
     ESP_LOGI(TAG, "slot %u committed", (unsigned)s_slot);
+    return all_layers_mask();
 }
 
 void clip_bounce_bus_hook(uint16_t bus, SAMPLE *buf, uint16_t len)

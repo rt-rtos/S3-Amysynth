@@ -108,7 +108,14 @@ static void ui_services(void)
             if (grown & (1u << li)) synth_ui_reexport_layer(li);
         }
     }
-    clip_bounce_service();
+    {
+        /* A bounce commit or its undo replaced layers in the core; mirror
+         * them back. */
+        uint8_t replaced = clip_bounce_service();
+        for (uint8_t li = 0; replaced && li < seq_state.num_layers; li++) {
+            if (replaced & (1u << li)) synth_ui_reexport_layer(li);
+        }
+    }
     clip_player_service();
     drum_cache_service();
     /* Mixer: send marked levels, catch sources that turned present, re-send

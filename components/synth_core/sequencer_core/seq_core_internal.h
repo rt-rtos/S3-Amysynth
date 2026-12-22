@@ -181,7 +181,10 @@ extern uint8_t        s_next_melodic_synth;
  * as the per-row truth - this is only the seed for new layers plus the display
  * fallback. */
 extern uint16_t       s_melodic_patch;
-extern volatile bool  s_layers_mutating;      /* guards delete_layer's compaction vs. the tick */
+extern volatile bool  s_layers_mutating;      /* guards delete_layer's compaction and import_layer's copy vs. the tick */
+/* Debug check that the caller is the registered layers applier
+ * (sequencer_core_set_layers_applier); passes until one is registered. */
+void seq_assert_layers_applier(void);
 extern volatile bool  s_transport_mutating;   /* guards set_playing()'s transition vs. the tick */
 extern bool           s_silent_run;           /* this run started silent (sequencer_core_set_silent_start) */
 

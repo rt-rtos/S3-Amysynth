@@ -2112,6 +2112,7 @@ bool project_snapshot_load_buffer(const uint8_t *payload, size_t len, const char
     /* ── Phase 2: apply. Nothing above this point touched live state. ── */
     transport_stop_reset();
     sequencer_core_set_playing(false);
+    clip_bounce_drop_undo();   /* it describes the session being replaced */
     arp_core_clear_all();
     drop_core_clear_all();
 

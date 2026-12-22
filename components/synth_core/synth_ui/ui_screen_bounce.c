@@ -180,9 +180,10 @@ const menu_item_view_t *bounce_menu_build_items(void)
     snprintf(s_items[BOUNCE_ROW_CANCEL].label, MENU_LABEL_LEN, "Cancel");
     s_items[BOUNCE_ROW_CANCEL].value[0] = '\0';
 
-    /* One level: what the last commit replaced (the flags, or the cleared
-     * patterns) comes back and its clip goes; a no-op once used or before
-     * any bounce. */
+    /* One level: what the last commit replaced (the mute flags, the arp,
+     * drone and ball drop enables, the cleared patterns) comes back and its
+     * clip goes; a no-op once used, before any bounce or after a project
+     * load. */
     snprintf(s_items[BOUNCE_ROW_UNDO].label, MENU_LABEL_LEN, "Undo bounce");
     s_items[BOUNCE_ROW_UNDO].value[0] = '\0';
 
@@ -311,7 +312,7 @@ bool bounce_menu_handle_click(uint8_t idx)
     }
 
     if (idx == BOUNCE_ROW_UNDO) {
-        clip_bounce_undo();
+        clip_bounce_request_undo();   /* the UI task's service applies it */
         return false;
     }
 

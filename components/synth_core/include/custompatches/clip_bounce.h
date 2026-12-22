@@ -18,7 +18,8 @@ extern "C" {
  * Flow:
  *   IDLE --start--> ARMED --next pattern-period boundary--> RECORDING --end tick--> TAIL
  *   TAIL --tail folded--> READY --service--> IDLE; cancel from any non-IDLE.
- * The UI task owns start, stop, cancel and the READY commit; the render task
+ * The UI task owns start, stop, cancel, the READY commit and the undo (a
+ * request from any Core 0 task, applied by the service); the render task
  * owns the other transitions and is the clip buffer's only writer from ARMED
  * to READY.
  *
@@ -44,11 +45,12 @@ extern "C" {
  * fires from the bar line on; the block that reaches end_tick queues a
  * release of every source voice. Their ring-out (releases, echo, reverb) is
  * the tail, folded into the clip head as it arrives, so the loop seam
- * carries it from pass 2. The commit then disables the arp and drones and,
- * per the shape's After, either mutes every track (the ordinary, visible
- * flags) or empties every track's pattern so the layers are ready for the
- * next part, then lifts the horizon. What the commit replaced - the flags,
- * and under Clear the layers themselves - is kept for one Undo. */
+ * carries it from pass 2. The commit then disables the arp, the drones and
+ * the ball drop and, per the shape's After, either mutes every track (the
+ * ordinary, visible flags) or empties every track's pattern so the layers are
+ * ready for the next part, then lifts the horizon. What the commit replaced -
+ * the mute flags, the three enables, and under Clear the layers themselves -
+ * is kept for one Undo, until the next commit or a project load. */
 typedef enum {
     CLIP_BOUNCE_IDLE = 0,
     CLIP_BOUNCE_ARMED,
@@ -70,8 +72,8 @@ typedef enum {
     CLIP_TAIL_BAR,
 } clip_tail_t;
 
-/* What the commit does with the source tracks. Arp and drones are disabled
- * either way. */
+/* What the commit does with the source tracks. Arp, drones and ball drop are
+ * disabled either way. */
 typedef enum {
     CLIP_AFTER_MUTE = 0,   /* mute every track; the patterns stay behind the flags */
     CLIP_AFTER_CLEAR,      /* empty every track's pattern (sequencer_core_clear_track_pattern);
@@ -129,23 +131,36 @@ bool     clip_bounce_stop(void);
  * at their next due tick. No-op when IDLE. */
 void     clip_bounce_cancel(void);
 
-/* Undo the last committed bounce: restore the mute and enable flags the
- * commit replaced and, after a Clear, the layers as they were (import per
- * layer; one whose type changed since is skipped), then clear its slot. One
- * level; consumed by the next commit. Applier task (layer import). */
-void     clip_bounce_undo(void);
+/* Request an undo of the last committed bounce; the next
+ * clip_bounce_service() applies it: restores the mute flags and the arp,
+ * drone and ball drop enables the commit replaced and, after a Clear, the
+ * layers as they were (import per layer; one whose type changed since is
+ * skipped), then clears its slot. One level; the undo state is replaced by
+ * the next commit. No effect without undo state. Any Core 0 task; only sets a
+ * flag. */
+void     clip_bounce_request_undo(void);
+
+/* Forget the last commit: frees the layer copies, invalidates the undo state
+ * and drops a pending request. The clip and the live session are left as they
+ * are. For a caller about to replace the session (project load). Layers
+ * applier task (sequencer_core_set_layers_applier). */
+void     clip_bounce_drop_undo(void);
 
 uint8_t  clip_bounce_slot(void);        /* target slot; meaningful while not IDLE */
 uint8_t  clip_bounce_bars_total(void);  /* current target length (auto-stop, or the stop's) */
 uint8_t  clip_bounce_bars_done(void);   /* whole bars captured so far */
 bool     clip_bounce_stop_set(void);    /* a stop press has fixed the end */
 
-/* Periodic UI-task service: commits a READY bounce (mute every track or
- * empty every pattern per the shape's After, disable arp and drones, lift
- * the freeze, state -> IDLE) and cancels a bounce the render task flagged as
- * broken (tempo changed mid-capture). A Clear whose undo copy does not fit
- * in PSRAM mutes instead. */
-void     clip_bounce_service(void);
+/* Periodic service, layers applier task only (the undo imports layers).
+ * Cancels a bounce the render task flagged as broken (tempo changed
+ * mid-capture), applies a pending undo request, then commits a READY bounce
+ * (mute every track or empty every pattern per the shape's After, disable
+ * arp, drones and ball drop, lift the freeze, state -> IDLE). A Clear whose
+ * undo copy does not fit in PSRAM mutes instead. Returns one bit per layer
+ * index whose core state a commit or an undo replaced in this call (every
+ * current layer), else 0; a caller holding a copy of the layers re-exports
+ * those. */
+uint8_t  clip_bounce_service(void);
 
 /* ── Render-task (Core 1) entry points ── */
 
