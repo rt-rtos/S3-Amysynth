@@ -362,7 +362,7 @@ an open-ended arena on top.
 |---|---|---|---|
 | (sentinel) | **0** - reserved, "no such row" in row lookups | - | - |
 | Arp | **1** | `CONFIG_SEQ_ARP_DEFAULT_PATCH` | 4 |
-| Drone | **2 / 3** (carrier / sub) | build-your-own or AMY preset | up to 5 (`drone_voices_for()`) / 1 |
+| Drone | **2 / 3** (carrier / sub) | build-your-own or AMY preset | up to 5 (`drone_voice_count_for_patch()`) / 1 |
 | Drum layer (layer 0) | **4-8** (one per track) | per-track from the curated drum list (defaults 58/245/221/220) or per-track PCM presets in PCM mode | 1 |
 | Live play | **9** | live-play patch | 4 |
 | Clip players | **10-11** (`CLIP_SYNTH_BASE`) | bounce clips (runtime PCM) | 1 |

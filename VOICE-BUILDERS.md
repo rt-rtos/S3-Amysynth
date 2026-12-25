@@ -392,7 +392,7 @@ flowchart LR
     LOAD["Project load"] --> PAR
     PAR -->|"dirty"| SRV["wt_builder_service()<br/>every UI wake, 16 frames"]
     SRV --> GEN["wt_synth_build_frames()<br/>into a PSRAM scratch"]
-    GEN -->|"after frame 63"| FIN["wt_synth_finish()<br/>level, int16, previews"]
+    GEN -->|"after frame 63"| FIN["wt_synth_finish_in_place()<br/>level, int16, previews"]
     FIN --> CPY["copy into the live table"]
     CPY --> LIVE["AMY memory preset 40<br/>allocated once, never freed"]
     LIVE --> RND["render_wavetable()<br/>audio task, every block"]
