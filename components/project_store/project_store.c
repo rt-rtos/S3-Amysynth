@@ -107,12 +107,6 @@ static bool write_sync_and_close(FILE *f, const uint8_t header[PROJECT_HEADER_BY
     return written && closed;
 }
 
-static bool unlink_target_then_rename(const char *source_path, const char *target_path)
-{
-    unlink(target_path);
-    return rename(source_path, target_path) == 0;
-}
-
 bool project_store_write(uint8_t slot, const char *name,
                          const uint8_t *payload, size_t payload_len)
 {
@@ -134,7 +128,7 @@ bool project_store_write(uint8_t slot, const char *name,
         return false;
     }
 
-    if (!unlink_target_then_rename(temp_path, final_path)) {
+    if (rename(temp_path, final_path) != 0) {
         unlink(temp_path);
         ESP_LOGE(TAG, "rename slot %u failed", slot);
         return false;

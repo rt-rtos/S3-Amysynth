@@ -440,9 +440,9 @@ static bool request_slot_save(uint8_t row)
         .kind       = PROJECT_REQUEST_SAVE_SLOT,
         .slot       = slot_of_row(row),
         .status_row = row,
-        .has_name   = info->used,
+        .has_name   = is_loadable(info),
     };
-    if (info->used) snprintf(request.name, sizeof(request.name), "%s", info->name);
+    if (request.has_name) snprintf(request.name, sizeof(request.name), "%s", info->name);
     return send_to_ui_task(&request, "SAVE..");
 }
 
