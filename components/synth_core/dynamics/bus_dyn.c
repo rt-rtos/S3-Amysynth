@@ -3,6 +3,7 @@
 #include "synth_slots.h"
 #include "custompatches/clip_bounce.h"
 #include "sequencer_core.h"
+#include "seq_clamp.h"
 
 dyn_ui_to_render_t g_dyn_ui_to_render;
 
@@ -58,7 +59,7 @@ static const dyn_range_t k_lim_ranges[BUS_DYN_LIM_FIELD_COUNT] = {
 
 static int32_t clamp_to(const dyn_range_t *range, int32_t v)
 {
-    return v < range->min ? range->min : (v > range->max ? range->max : v);
+    return SEQ_CLAMP_INT(v, range->min, range->max);
 }
 
 static int32_t clamp_duck(bus_dyn_duck_field_t f, int32_t v)
@@ -295,13 +296,6 @@ static void allocate_note_outputs(void)
     s_synth_reporting_hits = NO_SYNTH;
 }
 
-static float clampf(float v, float min, float max)
-{
-    if (v < min) v = min;
-    if (v > max) v = max;
-    return v;
-}
-
 static int32_t release_in_force_ms(uint8_t env_owner)
 {
     _Atomic int32_t *fields = g_dyn_ui_to_render.env[env_owner];
@@ -309,7 +303,7 @@ static int32_t release_in_force_ms(uint8_t env_owner)
     uint16_t bpm = sequencer_core_get_bpm();
     if (bpm == 0) return BUS_DYN_ENV_RELEASE_MAX_MS;
     float ms = note_div_ms((note_div_t)dyn_load(&fields[BUS_DYN_ENV_REL_DIV]), (float)bpm);
-    return (int32_t)(clampf(ms, BUS_DYN_ENV_RELEASE_MIN_MS, BUS_DYN_ENV_RELEASE_MAX_MS) + 0.5f);
+    return (int32_t)(SEQ_CLAMP_F32(ms, BUS_DYN_ENV_RELEASE_MIN_MS, BUS_DYN_ENV_RELEASE_MAX_MS) + 0.5f);
 }
 
 static void publish_release_in_force(uint8_t env_owner)
@@ -451,7 +445,7 @@ void bus_dyn_hit_velocity_cv_hook(uint8_t channel, float volts)
 {
     if (channel != HIT_VELOCITY_CV_CHANNEL || !(volts > 0.0f)) return;
     int32_t velocity = (int32_t)(volts * (DYN_VELOCITY_MAX / AMY_DEFAULT_GATE_VOLTS) + 0.5f);
-    velocity = velocity < 1 ? 1 : (velocity > DYN_VELOCITY_MAX ? DYN_VELOCITY_MAX : velocity);
+    velocity = SEQ_CLAMP_INT(velocity, 1, DYN_VELOCITY_MAX);
     atomic_store_explicit(&s_pending_hit, DYN_HIT_FLAG | (uint32_t)velocity, memory_order_relaxed);
 }
 

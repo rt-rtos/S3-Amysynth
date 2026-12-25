@@ -130,9 +130,7 @@ float amy_fx_echo_time_ms(uint8_t bus)
     bool synced = f->echo_sync && f->echo_div < NOTE_DIV_STD_COUNT;
     float ms = synced ? synced_echo_time_ms((note_div_t)f->echo_div)
                       : free_echo_time_ms(f->echo_delay_ms);
-    if (ms < 0.0f) ms = 0.0f;
-    if (ms > (float)FX_ECHO_MAX_MS) ms = (float)FX_ECHO_MAX_MS;
-    return ms;
+    return SEQ_CLAMP_F32(ms, 0.0f, (float)FX_ECHO_MAX_MS);
 }
 
 void amy_fx_on_tempo_change(void)

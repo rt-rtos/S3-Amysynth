@@ -1,12 +1,8 @@
 #include "param_range.h"
+#include "seq_clamp.h"
 
 #include <math.h>
 #include <stdbool.h>
-
-static float clamp_f(float x, float lo, float hi)
-{
-    return x < lo ? lo : (x > hi ? hi : x);
-}
 
 static float log_curve_start(const param_range_t *range)
 {
@@ -15,7 +11,7 @@ static float log_curve_start(const param_range_t *range)
 
 float param_range_from_norm(const param_range_t *range, float norm)
 {
-    norm = clamp_f(norm, 0.0f, 1.0f);
+    norm = SEQ_CLAMP_F32(norm, 0.0f, 1.0f);
     if (range->curve == PARAM_LOG) {
         bool at_zero_min = range->min == 0.0f && norm == 0.0f;
         if (at_zero_min) return 0.0f;
@@ -27,7 +23,7 @@ float param_range_from_norm(const param_range_t *range, float norm)
 
 float param_range_to_norm(const param_range_t *range, float value)
 {
-    value = clamp_f(value, range->min, range->max);
+    value = SEQ_CLAMP_F32(value, range->min, range->max);
     if (range->curve == PARAM_LOG) {
         float start = log_curve_start(range);
         if (value <= start || range->max <= start) return 0.0f;

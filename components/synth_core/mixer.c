@@ -9,6 +9,7 @@
 #include "sequencer.h"
 #include "sdkconfig.h"
 #include "live_play.h"
+#include "seq_clamp.h"
 #include <math.h>
 #include <string.h>
 
@@ -95,8 +96,7 @@ float mixer_pos_gain(uint8_t pos)
 
 static uint8_t pos_of_gain(float gain)
 {
-    if (gain > UNITY_GAIN) gain = UNITY_GAIN;
-    if (gain < 0.0f) gain = 0.0f;
+    gain = SEQ_CLAMP_F32(gain, 0.0f, UNITY_GAIN);
     return (uint8_t)((float)MIXER_POS_MAX * sqrtf(gain) + 0.5f);
 }
 
@@ -524,7 +524,7 @@ uint8_t mixer_fade_pos(uint8_t from_pos, uint8_t to_pos, uint32_t start_tick,
     int32_t pos      = (int32_t)from_pos + moved;
     int32_t lowest   = (distance >= 0) ? from_pos : to_pos;
     int32_t highest  = (distance >= 0) ? to_pos : from_pos;
-    return (uint8_t)((pos < lowest) ? lowest : (pos > highest) ? highest : pos);
+    return (uint8_t)SEQ_CLAMP_INT(pos, lowest, highest);
 }
 
 static void advance_fades(void)

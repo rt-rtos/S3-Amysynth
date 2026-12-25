@@ -5,6 +5,7 @@
 #include "seq_chords.h"
 #include "quantizer.h"
 #include "seq_core_config.h"
+#include "seq_clamp.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -71,9 +72,7 @@ static void chord_build(uint8_t root_note, chord_type_t type, seq_chord_t *out)
     if (!intervals) return;
     for (uint8_t i = 0; i < SEQ_CHORD_MAX_NOTES && intervals[i] >= 0; i++) {
         int note = (int)root_note + (int)intervals[i];
-        if (note < SEQ_MELODIC_NOTE_MIN) note = SEQ_MELODIC_NOTE_MIN;
-        if (note > SEQ_MELODIC_NOTE_MAX) note = SEQ_MELODIC_NOTE_MAX;
-        out->notes[out->count++] = (uint8_t)note;
+        out->notes[out->count++] = SEQ_CLAMP_U8(note, SEQ_MELODIC_NOTE_MIN, SEQ_MELODIC_NOTE_MAX);
     }
 }
 
@@ -260,10 +259,7 @@ bool chords_menu_handle_click(uint8_t idx)
 static void step_root(int semitones)
 {
     int root_note = (int)s_root_note + semitones;
-    int highest   = (int)highest_root_in_range(s_chord_type);
-    if (root_note < SEQ_MELODIC_NOTE_MIN) root_note = SEQ_MELODIC_NOTE_MIN;
-    if (root_note > highest)              root_note = highest;
-    s_root_note = (uint8_t)root_note;
+    s_root_note = SEQ_CLAMP_U8(root_note, SEQ_MELODIC_NOTE_MIN, highest_root_in_range(s_chord_type));
 }
 
 static void step_chord_type(int delta)

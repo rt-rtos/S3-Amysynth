@@ -1,6 +1,7 @@
 #include "display_fm.h"
 #include "display_draw.h"
 #include "custompatches/fm_voice.h"
+#include "seq_clamp.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -110,9 +111,7 @@ static uint8_t row_pitch(const fm_layout_t *layout)
 {
     if (layout->row_count <= 1) return FM_ROW_PITCH_MAX;
     uint8_t pitch = (uint8_t)((FM_CARRIER_BOX_Y - FM_TOP_Y) / (layout->row_count - 1));
-    if (pitch > FM_ROW_PITCH_MAX) return FM_ROW_PITCH_MAX;
-    if (pitch < FM_BOX_H) return FM_BOX_H;
-    return pitch;
+    return SEQ_CLAMP_U8(pitch, FM_BOX_H, FM_ROW_PITCH_MAX);
 }
 
 static uint8_t box_x(const fm_layout_t *layout, uint8_t op)

@@ -1,4 +1,5 @@
 #include "custompatches/wt_synth.h"
+#include "seq_clamp.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -104,11 +105,9 @@ void wt_params_clamp(wt_params_t *p)
 {
     for (int k = 0; k < WT_KEYFRAME_COUNT; k++) {
         if (p->shape[k] > WT_SHAPE_SQUARE)                p->shape[k] = WT_SHAPE_SQUARE;
-        if (p->width_pct[k] < WT_WIDTH_PCT_MIN)           p->width_pct[k] = WT_WIDTH_PCT_MIN;
-        if (p->width_pct[k] > WT_WIDTH_PCT_MAX)           p->width_pct[k] = WT_WIDTH_PCT_MAX;
+        p->width_pct[k] = SEQ_CLAMP_U8(p->width_pct[k], WT_WIDTH_PCT_MIN, WT_WIDTH_PCT_MAX);
         if (p->bright[k] > WT_BRIGHT_MAX)                 p->bright[k] = WT_BRIGHT_MAX;
-        if (p->sync_ratio_tenths[k] < WT_SYNC_TENTHS_MIN) p->sync_ratio_tenths[k] = WT_SYNC_TENTHS_MIN;
-        if (p->sync_ratio_tenths[k] > WT_SYNC_TENTHS_MAX) p->sync_ratio_tenths[k] = WT_SYNC_TENTHS_MAX;
+        p->sync_ratio_tenths[k] = SEQ_CLAMP_U8(p->sync_ratio_tenths[k], WT_SYNC_TENTHS_MIN, WT_SYNC_TENTHS_MAX);
         if (p->peak_harmonic[k] < WT_PEAK_HARMONIC_MIN)   p->peak_harmonic[k] = WT_PEAK_OFF;
         if (p->peak_harmonic[k] > WT_PEAK_HARMONIC_MAX)   p->peak_harmonic[k] = WT_PEAK_HARMONIC_MAX;
     }
@@ -388,10 +387,7 @@ void wt_synth_build_frames(const wt_params_t *clamped, uint8_t first, uint8_t co
 
 static int8_t round_to_preview_level(float level)
 {
-    long rounded = lrintf(level);
-    if (rounded > WT_PREVIEW_LEVEL_MAX) rounded = WT_PREVIEW_LEVEL_MAX;
-    if (rounded < -WT_PREVIEW_LEVEL_MAX) rounded = -WT_PREVIEW_LEVEL_MAX;
-    return (int8_t)rounded;
+    return (int8_t)SEQ_CLAMP_INT(lrintf(level), -WT_PREVIEW_LEVEL_MAX, WT_PREVIEW_LEVEL_MAX);
 }
 
 void wt_synth_frame_preview(const int16_t *frame, int8_t out[WT_PREVIEW_POINTS])
@@ -459,10 +455,7 @@ static const int16_t *convert_to_int16_in_place(float *table, float gain)
 {
     overlaid_int16_t *converted = (overlaid_int16_t *)table;
     for (uint32_t i = 0; i < WT_TABLE_SAMPLES; i++) {
-        long rounded = lrintf(table[i] * gain);
-        if (rounded > INT16_MAX) rounded = INT16_MAX;
-        if (rounded < INT16_MIN) rounded = INT16_MIN;
-        converted[i] = (int16_t)rounded;
+        converted[i] = (int16_t)SEQ_CLAMP_INT(lrintf(table[i] * gain), INT16_MIN, INT16_MAX);
     }
     return (const int16_t *)converted;
 }
