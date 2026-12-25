@@ -47,7 +47,6 @@
 #include "live_play.h"
 #include "harness.h"
 #include "project_xfer.h"
-#include "ext_ctrl.h"
 #include "input_dispatch.h"
 
 #ifndef CONFIG_AMYSYNTH_INPUT_DIAGNOSTICS
@@ -561,7 +560,6 @@ void app_main(void)
 
     start_buttons();
     start_uart0_commands();
-    (void)ext_ctrl_init();
     xTaskCreatePinnedToCore(deferred_startup_task, "encoder_init_task",
                             DEFERRED_STARTUP_TASK_STACK_BYTES, NULL, INPUT_TASK_PRIORITY, NULL, IO_CORE);
 
