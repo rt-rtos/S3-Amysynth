@@ -113,8 +113,10 @@ static inline bool seq_event_is_blocked(uint32_t fire_tick)
 }
 
 extern uint16_t       s_last_chosen_melodic_patch;
-extern volatile bool  s_layers_mutating;
-extern volatile bool  s_transport_mutating;
+bool seq_layer_reader_enter(void);
+void seq_layer_reader_leave(void);
+void seq_shut_out_layer_readers(void);
+void seq_let_in_layer_readers(void);
 extern bool           s_preroll_is_silent;
 
 extern uint8_t        s_last_playhead_step[SEQ_MAX_LAYERS];

@@ -31,13 +31,17 @@ static bool drain_one_trig_job(void)
         sequencer_core_kill_sequenced_voices();
         return true;
     }
-    bool layer_gone = s_layers_mutating || job.layer_idx >= s_num_layers;
-    if (layer_gone) {
+    if (!seq_layer_reader_enter()) {
         s_jobs_dropped_layer_gone++;
         return true;
     }
-    trig_fire_step_on_pump_task(job.layer_idx, &s_layers[job.layer_idx],
-                                job.track, job.step, job.grid_tick);
+    if (job.layer_idx < s_num_layers) {
+        trig_fire_step_on_pump_task(job.layer_idx, &s_layers[job.layer_idx],
+                                    job.track, job.step, job.grid_tick);
+    } else {
+        s_jobs_dropped_layer_gone++;
+    }
+    seq_layer_reader_leave();
     return true;
 }
 

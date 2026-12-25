@@ -367,10 +367,8 @@ static inline bool tick_is_in_silent_preroll(int32_t tick)
     return s_preroll_is_silent && tick - (int32_t)s_first_bar_tick < 0;
 }
 
-void sequencer_core_on_render_tick(void)
+static void evaluate_steps_ahead(void)
 {
-    if (!s_playing) return;
-    if (s_layers_mutating || s_transport_mutating) return;
     uint32_t eval_tick = sequencer_ticks() + SEQ_TRIG_LOOKAHEAD_TICKS;
 
     for (uint8_t layer_idx = 0; layer_idx < s_num_layers; layer_idx++) {
@@ -414,6 +412,13 @@ void sequencer_core_on_render_tick(void)
             record_step_passed_even_if_silent(layer_idx, track, step_passed);
         }
     }
+}
+
+void sequencer_core_on_render_tick(void)
+{
+    if (!s_playing || !seq_layer_reader_enter()) return;
+    if (s_playing) evaluate_steps_ahead();
+    seq_layer_reader_leave();
 }
 
 static inline seq_layer_t *layer_with_step(uint8_t layer_idx, uint8_t track, uint8_t step)

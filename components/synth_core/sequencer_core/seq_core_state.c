@@ -4,6 +4,7 @@
 #include "lfo_bank.h"
 #include "esp_heap_caps.h"
 #include <assert.h>
+#include <stdatomic.h>
 
 #if CONFIG_SEQ_STATE_IN_PSRAM
 seq_layer_t *s_layers = NULL;
@@ -13,11 +14,36 @@ seq_layer_t *s_layers = s_layers_storage;
 #endif
 uint8_t       s_num_layers                = 0;
 bool          s_playing                   = true;
-volatile bool s_layers_mutating           = false;
 uint16_t      s_last_chosen_melodic_patch = CONFIG_SEQ_MELODIC_PATCH;
 
-static uint8_t      s_next_melodic_synth = SEQ_MEL_SYNTH_BASE;
-static TaskHandle_t s_layer_edit_task    = NULL;
+static TaskHandle_t s_layer_edit_task = NULL;
+
+static atomic_int s_layer_writers;
+static atomic_int s_layer_readers;
+
+void seq_layer_reader_leave(void)
+{
+    atomic_fetch_sub(&s_layer_readers, 1);
+}
+
+bool seq_layer_reader_enter(void)
+{
+    atomic_fetch_add(&s_layer_readers, 1);
+    if (atomic_load(&s_layer_writers) == 0) return true;
+    seq_layer_reader_leave();
+    return false;
+}
+
+void seq_shut_out_layer_readers(void)
+{
+    atomic_fetch_add(&s_layer_writers, 1);
+    while (atomic_load(&s_layer_readers) != 0) vTaskDelay(1);
+}
+
+void seq_let_in_layer_readers(void)
+{
+    atomic_fetch_sub(&s_layer_writers, 1);
+}
 
 void sequencer_core_set_layer_edit_task(TaskHandle_t layer_edit_task)
 {
@@ -193,7 +219,6 @@ void sequencer_core_init(void)
     sequencer_core_trig_pump_init();
     lfo_bank_init();
     s_num_layers = 0;
-    s_next_melodic_synth = SEQ_MEL_SYNTH_BASE;
     allocate_layers_or_abort();
     clear_per_layer_tables();
     s_playing                   = true;
@@ -207,16 +232,21 @@ void sequencer_core_init(void)
     ESP_LOGI(TAG, "sequencer_core initialized");
 }
 
-static uint8_t claim_melodic_synth_block(uint8_t layer_idx)
+static bool synth_block_in_use(uint8_t base)
 {
-    uint8_t base = s_next_melodic_synth;
-    if (base + SEQ_MAX_TRACKS - 1 > SEQ_LAST_SYNTH) {
-        base = (uint8_t)(SEQ_LAST_SYNTH - (SEQ_MAX_TRACKS - 1));
-        ESP_LOGW(TAG, "add_layer[L%d]: melodic synth ceiling reached, "
-                      "reusing slots %u..%u", layer_idx + 1, base, base + SEQ_MAX_TRACKS - 1);
-    } else {
-        s_next_melodic_synth = (uint8_t)(base + SEQ_MAX_TRACKS);
+    for (uint8_t li = 0; li < s_num_layers; li++) {
+        if (s_layers[li].type == SEQ_LAYER_MELODIC && s_layers[li].synth_id[0] == base) return true;
     }
+    return false;
+}
+
+_Static_assert(SEQ_MEL_SYNTH_BASE + (SEQ_MAX_LAYERS - 1) * SEQ_MAX_TRACKS - 1 <= SEQ_LAST_SYNTH,
+               "every layer above the drums has a synth block of its own");
+
+static uint8_t claim_free_melodic_synth_block(void)
+{
+    uint8_t base = SEQ_MEL_SYNTH_BASE;
+    while (synth_block_in_use(base)) base += SEQ_MAX_TRACKS;
     return base;
 }
 
@@ -267,7 +297,7 @@ uint8_t sequencer_core_add_layer(seq_layer_type_t type, uint8_t num_steps)
         set_default_drum_samples(layer);
     } else {
         apply_new_melodic_layer_voicing(layer);
-        synth_base = claim_melodic_synth_block(new_idx);
+        synth_base = claim_free_melodic_synth_block();
     }
     for (uint8_t track = 0; track < SEQ_MAX_TRACKS; track++) {
         layer->synth_id[track] = (uint8_t)(synth_base + track);
@@ -310,12 +340,10 @@ bool sequencer_core_delete_layer(uint8_t layer_idx)
     cancel_schedules_keyed_by_layer_index();
     release_layer_synths(layer_idx);
 
-    s_layers_mutating = true;
+    seq_shut_out_layer_readers();
     remove_from_per_layer_tables(layer_idx);
     s_num_layers--;
-    bool only_drum_layer_left = s_num_layers == 1;
-    if (only_drum_layer_left) s_next_melodic_synth = SEQ_MEL_SYNTH_BASE;
-    s_layers_mutating = false;
+    seq_let_in_layer_readers();
     sequencer_core_trig_forget_all_history();
     drum_cache_load_used_release_unused_presets();
 

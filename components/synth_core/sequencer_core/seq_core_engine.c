@@ -804,8 +804,6 @@ void sequencer_core_oom_service(void)
 }
 #endif
 
-volatile bool s_transport_mutating = false;
-
 static bool s_silent_preroll_setting = false;
 bool s_preroll_is_silent = false;
 
@@ -879,14 +877,14 @@ static void stop_and_silence(void)
 void sequencer_core_set_playing(bool playing)
 {
     if (s_playing == playing) return;
-    s_transport_mutating = true;
+    seq_shut_out_layer_readers();
     s_playing = playing;
     if (playing) {
         start_transport();
     } else {
         stop_and_silence();
     }
-    s_transport_mutating = false;
+    seq_let_in_layer_readers();
     if (s_transport_change_cb) s_transport_change_cb(s_playing);
 }
 

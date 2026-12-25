@@ -95,13 +95,13 @@ bool sequencer_core_import_layer(uint8_t layer_idx, const seq_layer_t *src)
 
     const loaded_synths_t loaded = loaded_synths_of(layer);
 
-    s_layers_mutating = true;
+    seq_shut_out_layer_readers();
     *layer = *src;
     keep_loaded_synths(layer, &loaded);
     layer->num_tracks = num_tracks;
     take_source_notes_from_layer(layer_idx);
     resolve_layer_notes(layer_idx);
-    s_layers_mutating = false;
+    seq_let_in_layer_readers();
 
     seq_configure_layer_synths(layer_idx);
     if (layer->type == SEQ_LAYER_DRUM) load_drum_samples_of(layer_idx, src);
