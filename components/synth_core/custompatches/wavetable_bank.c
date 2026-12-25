@@ -9,9 +9,7 @@
 #include "amy.h"
 #include "sequencer_core.h"
 #include "sdkconfig.h"
-#if CONFIG_SYNTH_CUSTOM_WT
 #include "custompatches/wt_builder.h"
-#endif
 
 static const char *TAG = "wt_bank";
 

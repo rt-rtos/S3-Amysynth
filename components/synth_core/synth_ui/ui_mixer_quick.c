@@ -9,9 +9,7 @@
 #include "seq_clamp.h"
 #include "voice_config.h"
 #include "sdkconfig.h"
-#if CONFIG_SYNTH_WIRELESS
 #include "live_play.h"
-#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>

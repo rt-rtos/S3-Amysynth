@@ -6,9 +6,7 @@
 #include "ctl_param.h"
 #include "sequencer_core.h"
 #include "sdkconfig.h"
-#if CONFIG_SYNTH_WIRELESS
 #include "live_play.h"
-#endif
 #include <stdio.h>
 
 _Static_assert(MIXER_QUICK_SLOT_COUNT <= QUICK_SLOT_COUNT, "mixer quick cells fit the slots");

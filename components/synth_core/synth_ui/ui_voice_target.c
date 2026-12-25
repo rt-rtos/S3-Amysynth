@@ -7,9 +7,7 @@
 #include "arp_core.h"
 #include "drop_core.h"
 #include "custompatches/drone_core.h"
-#if CONFIG_SYNTH_WIRELESS
 #include "live_play.h"
-#endif
 
 #define NO_PATCH UINT16_MAX
 

@@ -11,9 +11,7 @@
 #include "custompatches/clip_player.h"
 #include "custompatches/drum_cache.h"
 #include "custompatches/wavetable_bank.h"
-#if CONFIG_SYNTH_CUSTOM_WT
 #include "custompatches/wt_builder.h"
-#endif
 #include "priv_i2c_u8g2.h"
 #include "display_seq.h"
 #include "display_drone.h"
@@ -42,10 +40,8 @@
 #include "esp_log.h"
 #include "diag_heap.h"
 #include "sdkconfig.h"
-#if CONFIG_SYNTH_WIRELESS
 #include "radio_manager.h"
 #include "live_play.h"
-#endif
 #include <string.h>
 
 #define UI_TASK_STACK_BYTES 8192

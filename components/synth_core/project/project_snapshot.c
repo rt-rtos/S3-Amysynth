@@ -20,15 +20,9 @@
 #include "voice_config.h"
 #include "synth_ui/synth_ui_internal.h"
 #include "sdkconfig.h"
-#if CONFIG_SYNTH_CUSTOM_WT
 #include "custompatches/wt_builder.h"
-#endif
-#if CONFIG_SYNTH_CUSTOM_FM
 #include "custompatches/fm_voice.h"
-#endif
-#if CONFIG_SYNTH_WIRELESS
 #include "live_play.h"
-#endif
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"

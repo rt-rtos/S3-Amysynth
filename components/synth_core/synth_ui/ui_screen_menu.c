@@ -9,12 +9,8 @@
 #include "quantizer.h"
 #include "amy_fx.h"
 #include "transport_stop.h"
-#if CONFIG_SYNTH_PROJECT_STORE
 #include "project_fs.h"
-#endif
-#if CONFIG_SYNTH_WIRELESS
 #include "radio_manager.h"
-#endif
 #include "esp_log.h"
 #include <stdio.h>
 

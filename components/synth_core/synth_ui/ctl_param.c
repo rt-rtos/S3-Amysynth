@@ -7,9 +7,7 @@
 #include "display_text.h"
 #include "seq_clamp.h"
 #include "sdkconfig.h"
-#if CONFIG_SYNTH_WIRELESS
 #include "live_play.h"
-#endif
 #include <math.h>
 #include <stdio.h>
 #include <string.h>

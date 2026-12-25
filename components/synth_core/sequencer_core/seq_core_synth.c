@@ -3,9 +3,7 @@
 #include "custompatches/wavetable_bank.h"
 #include "custompatches/drone_core.h"
 #include "drop_core.h"
-#if CONFIG_SYNTH_WIRELESS
 #include "live_play.h"
-#endif
 #include "voice_config.h"
 #include "seq_clamp.h"
 #include "display_seq.h"

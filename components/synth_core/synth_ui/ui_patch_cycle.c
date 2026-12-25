@@ -7,9 +7,7 @@
 #include "patch_names.h"
 #include "patch_cycle.h"
 #include "sdkconfig.h"
-#if CONFIG_SYNTH_WIRELESS
 #include "live_play.h"
-#endif
 #include "esp_log.h"
 
 static const char *TAG = "synth_ui";

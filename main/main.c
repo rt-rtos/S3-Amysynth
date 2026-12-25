@@ -22,9 +22,7 @@
 #include "bus_dyn.h"
 #include "custompatches/drum_cache.h"
 #include "custompatches/wavetable_bank.h"
-#if CONFIG_SYNTH_CUSTOM_WT
 #include "custompatches/wt_builder.h"
-#endif
 #include "filter_scope.h"
 #include "usb_audio.h"
 #include "esp_log.h"
@@ -45,10 +43,8 @@
 #include "project_store.h"
 #include "midi_core.h"
 #include "midi_map.h"
-#if CONFIG_SYNTH_WIRELESS
 #include "radio_manager.h"
 #include "live_play.h"
-#endif
 #include "harness.h"
 #include "project_xfer.h"
 #include "ext_ctrl.h"

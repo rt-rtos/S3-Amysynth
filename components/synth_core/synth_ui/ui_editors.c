@@ -5,9 +5,7 @@
 #include "drop_core.h"
 #include "custompatches/drone_core.h"
 #include "custompatches/drone_common.h"
-#if CONFIG_SYNTH_WIRELESS
 #include "live_play.h"
-#endif
 #include "synth_ui/eg_shape.h"
 #include "graph_popup.h"
 #include "display_env.h"

@@ -7,9 +7,7 @@
 #include "amy_fx.h"
 #include "bus_dyn.h"
 #include "sdkconfig.h"
-#if CONFIG_SYNTH_WIRELESS
 #include "live_play.h"
-#endif
 
 uint16_t s_bpm = SEQ_DEFAULT_BPM;
 quantizer_state_t s_quantizer = {

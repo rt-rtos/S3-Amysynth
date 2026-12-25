@@ -8,9 +8,7 @@
 #include "seq_core_config.h"
 #include "sequencer.h"
 #include "sdkconfig.h"
-#if CONFIG_SYNTH_WIRELESS
 #include "live_play.h"
-#endif
 #include <math.h>
 #include <string.h>
 
