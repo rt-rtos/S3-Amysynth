@@ -54,6 +54,8 @@ _Static_assert(AMY_NCHANS == 2, "the kernels are stereo");
 
 enum { DYN_ENV_RELEASE_IN_FORCE_MS = BUS_DYN_ENV_FIELD_COUNT, DYN_ENV_SHARED_COUNT };
 
+/* Stored and loaded one field at a time. A reader can meet a half-changed set; it compares every field again
+ * each block, so the mix lasts one block. */
 typedef struct {
     _Atomic int32_t duck[BUS_DYN_DUCK_FIELD_COUNT];
     _Atomic int32_t comp[FX_BUS_COUNT][BUS_DYN_COMP_FIELD_COUNT];

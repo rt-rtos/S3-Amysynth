@@ -38,6 +38,7 @@ static float dx7_attack(float start, float end, float progress)
     float log2_end_distance   = log2f(dx7_attack_distance_to_top(end));
     float log2_span           = log2_start_distance - log2_end_distance;
     if (log2_span > DX7_ATTACK_MIN_SPAN) {
+        /* The distance to the top goes geometrically from its start to its end: d_start^(1-p) * d_end^p. */
         float time_constant  = 1.0f / log2_span;
         float start_time     = -time_constant * log2_start_distance;
         float curve_position = 1.0f - exp2f(-(start_time + progress) / time_constant);

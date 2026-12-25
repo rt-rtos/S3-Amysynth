@@ -248,6 +248,7 @@ static float unison_side_pan(const voice_unison_t *u, uint8_t side_osc, uint8_t 
     if (left_power < NEGLIGIBLE_POWER || right_power < NEGLIGIBLE_POWER)
         left_power = right_power = 1.0f;
 
+    /* The louder side moves in by the power ratio, which keeps the power-weighted middle of the two on the centre. */
     float left_balance  = (left_power > right_power) ? right_power / left_power : 1.0f;
     float right_balance = (right_power > left_power) ? left_power / right_power : 1.0f;
     return (side_osc == UNISON_LEFT_OSC) ? (PAN_CENTER - 0.5f * spread * left_balance)

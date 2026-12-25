@@ -1,5 +1,6 @@
 #include "bus_dyn_internal.h"
 
+/* No loop below holds a call: one call in a loop body costs it the zero-overhead loop instruction. */
 #define IN_IRAM_DESPITE_LTO __attribute__((noinline)) AMY_IRAM_ATTR
 
 static inline SAMPLE saturate_branchless(int64_t v)
@@ -22,6 +23,7 @@ IN_IRAM_DESPITE_LTO void dyn_gain_ramp_saturating(dyn_mono_subblock_t left, dyn_
     }
 }
 
+/* Both gains within 0..unity: the product then stays inside int32 without the saturation. */
 IN_IRAM_DESPITE_LTO void dyn_gain_ramp_attenuating(dyn_mono_subblock_t left, dyn_mono_subblock_t right,
                                                    s823_t start_gain, s823_t end_gain)
 {
@@ -52,6 +54,7 @@ IN_IRAM_DESPITE_LTO s823_t dyn_peak(const dyn_mono_subblock_t left, const dyn_mo
     return peak > (uint32_t)INT32_MAX ? INT32_MAX : (s823_t)peak;
 }
 
+/* A quarter of each channel, not a half: the filter state then stays within +-2^30 and x - state fits int32. */
 static inline SAMPLE half_of_mono(SAMPLE left, SAMPLE right)
 {
     return (left >> 2) + (right >> 2);
@@ -96,6 +99,8 @@ IN_IRAM_DESPITE_LTO s823_t dyn_mono_peak_highpassed(const dyn_mono_subblock_t le
     return mono_from_half(half_peak);
 }
 
+/* The multiply and the step-then-use order are those of AMY's mixdown: mul_s823 keeps bits that MUL8_SS drops,
+ * and the predicted mix would stop matching the real one. */
 IN_IRAM_DESPITE_LTO void dyn_mix_set(dyn_stereo_block_t mix, const dyn_stereo_block_t bus, s823_t gain)
 {
     for (int i = 0; i < DYN_STEREO_BLOCK_SAMPLES; i++) mix[i] = MUL8_SS(gain, bus[i]);
@@ -127,6 +132,8 @@ IN_IRAM_DESPITE_LTO void dyn_mix_add_ramped(dyn_stereo_block_t mix, const dyn_st
         mix[i + AMY_BLOCK_SIZE] += MUL8_SS(gain, bus[i + AMY_BLOCK_SIZE]);
     }
 }
+
+_Static_assert(DYN_SUBBLOCKS == 8, "dyn_delay_one_subblock unrolls its inner loop by the number of sub-blocks");
 
 IN_IRAM_DESPITE_LTO void dyn_delay_one_subblock(dyn_stereo_block_t bus, dyn_stereo_subblock_t carry)
 {

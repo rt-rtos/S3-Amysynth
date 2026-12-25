@@ -1,18 +1,25 @@
 #include "bus_dyn_internal.h"
 
+#include <assert.h>
+
 _Static_assert(DYN_ENV_TENTHS_COVERED_IN_SET_TIME == 9, "covering 9 tenths of a step takes ln(10) time constants");
 #define LN_10              2.302585092994046
 #define X10MS_PER_SECOND   10000
 #define X10MS_PER_MS       10
 #define INSTANT_MAX_X10MS  3
+_Static_assert(INSTANT_MAX_X10MS >= 0, "a time of 0 would divide by zero in coef_covering_nine_tenths_in");
+
+#define X_WHERE_THE_FIFTH_POWER_OVERFLOWS_INT64 48
 
 static inline int64_t mul_q30(int64_t a, int64_t b)
 {
     return (a * b) >> 30;
 }
 
+/* exp(-x) = exp(-x/32)^32. For x below 4, all that callers pass, the result is within 6e-8, half an LSB of s8.23. */
 q30_t dyn_one_minus_exp_neg_q30(int64_t x_q30)
 {
+    assert(x_q30 >= 0 && x_q30 < X_WHERE_THE_FIFTH_POWER_OVERFLOWS_INT64 * Q30_ONE);
     enum { HALVINGS = 5 };
     int64_t x = x_q30 >> HALVINGS;
     int64_t x2 = mul_q30(x, x), x3 = mul_q30(x2, x), x4 = mul_q30(x3, x), x5 = mul_q30(x4, x);

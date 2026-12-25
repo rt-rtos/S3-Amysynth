@@ -416,6 +416,8 @@ static void evaluate_steps_ahead(void)
 
 void sequencer_core_on_render_tick(void)
 {
+    /* s_playing changes only while readers are shut out, so the second test is the one that holds; the first
+     * spares a stopped transport the reader count. */
     if (!s_playing || !seq_layer_reader_enter()) return;
     if (s_playing) evaluate_steps_ahead();
     seq_layer_reader_leave();

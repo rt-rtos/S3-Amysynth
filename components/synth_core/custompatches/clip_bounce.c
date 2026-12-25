@@ -298,7 +298,8 @@ bool clip_bounce_stop(void)
     const clip_length_t recorded = clip_length(bars, s_take_us_per_tick);
     const clip_tail_t tail_chosen_at_stop = s_next_settings.tail;
     set_tail_length(tail_chosen_at_stop, recorded.loop_frames);
-    /* Bounds first: the render task writes up to s_take_block_padded_frames, the shrink frees the rest. */
+    /* Bounds first, then the shrink frees the rest. A block the render task is writing against the old bound
+     * still lands inside: the new end is MIN_STOP_LEAD_TICKS ahead of the write position. */
     set_take_length(&recorded);
     if (!clip_player_shrink_slot_in_place(s_take_slot, &recorded)) {
         ESP_LOGW(TAG, "trim failed; keeping the reservation");

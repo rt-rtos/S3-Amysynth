@@ -481,6 +481,8 @@ static void bounce_without_dynamics(uint16_t bus, SAMPLE *buf, uint16_t len)
     clip_bounce_bus_hook(bus, buf, len);
 }
 
+/* AMY calls this once per bus and mixes down only after the last call, so the buffers kept from earlier buses
+ * can still be changed in the last one. */
 void bus_dyn_bus_hook(uint16_t bus, SAMPLE *buf, uint16_t len)
 {
     bool first_of_block = bus == 0;

@@ -65,8 +65,9 @@ static void refresh_settings(void)
     s823_t ceiling = mul_s823(SOFT_CLIP_KNEE,
                              exp2_lut(s_settings[BUS_DYN_LIM_CEILING_X10DB] * X10DB_TO_LOG2_S823));
     s_ceiling = ceiling < SOFT_CLIP_KNEE ? ceiling : SOFT_CLIP_KNEE - 1;
-    int32_t release_ms = s_settings[BUS_DYN_LIM_RELEASE_MS] > 0 ? s_settings[BUS_DYN_LIM_RELEASE_MS] : 1;
-    s_release_log2_factor = exp2_lut(-(SUBBLOCK_MS_OVER_LN_2 / release_ms));
+    int32_t release_time_constant_ms =
+        s_settings[BUS_DYN_LIM_RELEASE_MS] > 0 ? s_settings[BUS_DYN_LIM_RELEASE_MS] : 1;
+    s_release_log2_factor = exp2_lut(-(SUBBLOCK_MS_OVER_LN_2 / release_time_constant_ms));
 }
 
 static s823_t gain_limit_for(s823_t peak)
@@ -217,6 +218,9 @@ void dyn_limiter_apply(dyn_block_t *block)
     }
     s_lookahead_running = lookahead;
 
+    /* A boundary is under the limits of both sub-blocks it touches, so the straight ramp between two boundaries
+     * is too. Without lookahead boundary_gain[0] predates this block's first limit: that sub-block can pass the
+     * ceiling, and AMY's soft clip takes it. */
     s823_t boundary_gain[DYN_SUBBLOCKS + 1];
     boundary_gain[0] = s_block_end_gain;
     s823_t lowest_gain = boundary_gain[0];

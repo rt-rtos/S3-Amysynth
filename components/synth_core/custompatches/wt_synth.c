@@ -152,6 +152,8 @@ uint8_t wt_synth_highest_unaliased_note(uint8_t harmonic_limit_index)
     return (uint8_t)floorf(WT_A4_MIDI_NOTE + 12.0f * log2f(highest_hz / WT_A4_HZ));
 }
 
+/* z[m] = x[2m] + i x[2m+1] is the inverse DFT, half a frame long, of Z[n] = (c[n] + i o[n]) / 2 and
+ * Z[M-n] = (conj c[n] + i conj o[n]) / 2, where o[n] = c[n] e^(2 pi i n / N) is the spectrum of the odd samples. */
 static void pack_harmonics_into_even_odd_sample_pairs(wt_frame_buffer_t *frame)
 {
     for (int n = 1; n <= WT_HARMONICS_MAX; n++) {
@@ -206,6 +208,8 @@ static void harmonics_to_samples_in_place(wt_frame_buffer_t *frame)
     apply_inverse_butterflies(frame->even_odd_sample_pairs);
 }
 
+/* A wave of straight ramps with jumps J at cycle positions p has harmonics c[n] = S[n] / (i pi n), where
+ * S[n] = sum of J e^(-2 pi i n p). add_step accumulates S; integrate_steps_with_rolloff divides. */
 static void add_step(wt_complex_t *harmonics, int count, float cycle_position, float height)
 {
     if (height == 0.0f) return;

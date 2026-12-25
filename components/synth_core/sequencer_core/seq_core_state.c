@@ -26,6 +26,8 @@ void seq_layer_reader_leave(void)
     atomic_fetch_sub(&s_layer_readers, 1);
 }
 
+/* Each side raises its own count before it reads the other's, in the default seq_cst order: with either load
+ * relaxed, or the read first, a reader and a writer can both go ahead. */
 bool seq_layer_reader_enter(void)
 {
     atomic_fetch_add(&s_layer_readers, 1);
