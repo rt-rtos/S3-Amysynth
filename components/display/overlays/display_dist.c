@@ -156,7 +156,7 @@ void dist_view_draw(u8g2_t *u8g2, const dist_view_t *v)
     draw_transfer_curve(u8g2, &v->dist);
 
     u8g2_SetFont(u8g2, u8g2_font_5x7_tr);
-    for (uint8_t field = 0; field < DIST_FLD_COUNT; field++) {
+    for (int field = 0; field < DIST_FLD_COUNT; field++) {
         draw_field_row(u8g2, v, field, row_baseline[field]);
     }
 }

@@ -137,7 +137,7 @@ const menu_item_view_t *layer_uni_menu_build_items(void)
     voice_unison_t      unison;
     vt_get_unison(kind, &unison);
 
-    for (uint8_t row = 0; row < UNISON_NUM_ROWS; row++) {
+    for (int row = 0; row < UNISON_NUM_ROWS; row++) {
         menu_item_view_t *item = &s_unison_items[row];
         snprintf(item->label, MENU_LABEL_LEN, "%s", UNISON_ROW_LABELS[row]);
         if (row == UNISON_ROW_BACK)

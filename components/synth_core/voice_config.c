@@ -434,7 +434,7 @@ void voice_build_wave(const voice_wave_cfg_t *cfg)
 static void push_unison_to_juno_main_oscs(uint8_t synth, const voice_unison_t *u)
 {
     static const uint8_t main_oscs[] = { JUNO_MAIN_PULSE_OSC, JUNO_MAIN_SAW_OSC };
-    for (uint8_t i = 0; i < sizeof(main_oscs); i++) {
+    for (size_t i = 0; i < sizeof(main_oscs); i++) {
         amy_event *e = begin_osc_event(synth, main_oscs[i]);
         unison_set_all_copies(e, u, u->count);
         amy_helpers_event_send(e);

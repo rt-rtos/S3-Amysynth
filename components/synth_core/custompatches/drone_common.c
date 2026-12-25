@@ -54,7 +54,7 @@ static void order_tones_by_importance(const int8_t *intervals, uint8_t tone_coun
     const uint8_t most_important[] = { root, fifth_or_top, top };
     bool placed[DRONE_CHORD_MAX_NOTES] = { false };
     uint8_t count = 0;
-    for (uint8_t i = 0; i < sizeof(most_important); i++) {
+    for (size_t i = 0; i < sizeof(most_important); i++) {
         uint8_t tone = most_important[i];
         if (placed[tone]) continue;
         order[count++] = tone;

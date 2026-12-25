@@ -233,7 +233,7 @@ void mixer_init(void)
     mixer_clear_links();
     clear_all_dirty();
     memset(s_synth_present_last_frame, 0, sizeof(s_synth_present_last_frame));
-    for (uint16_t synth = 0; synth < SYNTH_SLOT_COUNT; synth++) s_last_sent_gain[synth] = UNITY_GAIN;
+    for (int synth = 0; synth < SYNTH_SLOT_COUNT; synth++) s_last_sent_gain[synth] = UNITY_GAIN;
     s_resend_cursor = 0;
 }
 
@@ -599,7 +599,7 @@ static void send_gain(uint16_t synth)
 
 static void send_changed_gains(synth_bitset_t sent)
 {
-    for (uint16_t synth = SYNTH_SLOT_NONE + 1; synth < SYNTH_SLOT_COUNT; synth++) {
+    for (int synth = SYNTH_SLOT_NONE + 1; synth < SYNTH_SLOT_COUNT; synth++) {
         if (!bitset_has(s_synth_present, synth)) continue;
         bool appeared = !bitset_has(s_synth_present_last_frame, synth);
         if (!appeared && !bitset_has(s_synth_dirty, synth)) continue;
@@ -742,7 +742,7 @@ void mixer_import(const mixer_snapshot_t *in)
 {
     if (!in) return;
     import_existing_layers_reset_others(in);
-    for (uint8_t misc = 0; misc < MIX_MISC_COUNT; misc++) import_misc(in, misc);
+    for (int misc = 0; misc < MIX_MISC_COUNT; misc++) import_misc(in, misc);
     import_link_and_stop_fade(SRC_INDEX_MASTER, in->master_link, in->master_pos_before_fade_out);
     mixer_set_fade_bars_idx(in->levels.fade_bars_idx);
     mark_all_dirty();

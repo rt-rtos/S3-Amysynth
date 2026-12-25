@@ -158,7 +158,7 @@ static void draw_scan_page(u8g2_t *u8g2, const wt_view_t *view)
 
 static void draw_keyframe_page(u8g2_t *u8g2, const wt_view_t *view, uint8_t selected_tab)
 {
-    for (uint8_t c = 0; c < WT_CUR_COUNT; c++) {
+    for (int c = 0; c < WT_CUR_COUNT; c++) {
         draw_cell(u8g2, &s_cells[c], view->cells[c], view->cursor == c, view->editing);
     }
     draw_dotted_line(u8g2, WT_WAVE_MID);

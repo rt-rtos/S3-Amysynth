@@ -20,7 +20,7 @@ static void set_coef(float *coef, float value, bool override_patch)
 
 static void set_dist_eg_coefs(amy_event *e, const seq_filter_t *filter, bool override_patch)
 {
-    for (uint8_t eg = 0; eg < SEQ_EG_COUNT; eg++) {
+    for (int eg = 0; eg < SEQ_EG_COUNT; eg++) {
         const float *depth = filter->eg_depth[eg];
         set_coef(&e->dist_drive_coefs[EG_COEF_SLOT[eg]], depth[SEQ_EG_TARGET_DRIVE],
                  override_patch);
@@ -30,7 +30,7 @@ static void set_dist_eg_coefs(amy_event *e, const seq_filter_t *filter, bool ove
 
 void seq_event_set_eg_depths(amy_event *e, const seq_filter_t *filter, bool override_patch)
 {
-    for (uint8_t eg = 0; eg < SEQ_EG_COUNT; eg++) {
+    for (int eg = 0; eg < SEQ_EG_COUNT; eg++) {
         const float *depth = filter->eg_depth[eg];
         set_coef(&e->freq_coefs[EG_COEF_SLOT[eg]], depth[SEQ_EG_TARGET_PITCH], override_patch);
         if (filter->enabled) {
@@ -47,7 +47,7 @@ void seq_event_set_eg_depths(amy_event *e, const seq_filter_t *filter, bool over
 
 static bool has_dist_eg_depth(const seq_filter_t *filter)
 {
-    for (uint8_t eg = 0; eg < SEQ_EG_COUNT; eg++) {
+    for (int eg = 0; eg < SEQ_EG_COUNT; eg++) {
         if (filter->eg_depth[eg][SEQ_EG_TARGET_DRIVE] != 0.0f) return true;
         if (filter->eg_depth[eg][SEQ_EG_TARGET_MIX] != 0.0f) return true;
     }
@@ -112,7 +112,7 @@ void sequencer_core_push_eg_scan(uint8_t synth, uint8_t osc_mask,
         e->synth = synth;
         e->osc   = osc;
         e->duty_coefs[COEF_CONST] = scan_resting_position(filter);
-        for (uint8_t eg = 0; eg < SEQ_EG_COUNT; eg++) {
+        for (int eg = 0; eg < SEQ_EG_COUNT; eg++) {
             set_coef(&e->duty_coefs[EG_COEF_SLOT[eg]], filter->eg_depth[eg][SEQ_EG_TARGET_SCAN],
                      override_patch);
         }

@@ -172,7 +172,7 @@ static bool row_is_visible(layer_item_id_t row)
 static visible_rows_t get_visible_rows(void)
 {
     visible_rows_t rows = { .count = 0 };
-    for (uint8_t row = 0; row < LM_COUNT; row++) {
+    for (int row = 0; row < LM_COUNT; row++) {
         if (row_is_visible((layer_item_id_t)row)) rows.ids[rows.count++] = row;
     }
     return rows;

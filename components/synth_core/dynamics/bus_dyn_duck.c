@@ -118,5 +118,5 @@ void dyn_duck_apply(dyn_block_t *block, uint32_t hit)
         ramp_buses_to(block, k, gain);
     }
     s_any_bus_ducked = false;
-    for (uint8_t b = 0; b < FX_BUS_COUNT; b++) s_any_bus_ducked |= s_bus_gain[b] != DYN_UNITY_GAIN;
+    for (int b = 0; b < FX_BUS_COUNT; b++) s_any_bus_ducked |= s_bus_gain[b] != DYN_UNITY_GAIN;
 }

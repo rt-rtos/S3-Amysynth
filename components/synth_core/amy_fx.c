@@ -58,7 +58,7 @@ static float s_master_volume = AMY_FX_MASTER_VOLUME_DEFAULT;
 
 void amy_fx_init(void)
 {
-    for (uint8_t bus = 0; bus < FX_BUS_COUNT; bus++) amy_fx_bus_file_defaults(&amy_fx_bus_state[bus]);
+    for (int bus = 0; bus < FX_BUS_COUNT; bus++) amy_fx_bus_file_defaults(&amy_fx_bus_state[bus]);
     amy_fx_bus_file_defaults(&s_fx_all_off);
     amy_fx_bus_state[FX_BUS_MAIN].echo_level_pct   = CONFIG_SEQ_FX_DEFAULT_ECHO;
     amy_fx_bus_state[FX_BUS_MAIN].chorus_level_pct = CONFIG_SEQ_FX_DEFAULT_CHORUS;
@@ -137,7 +137,7 @@ float amy_fx_echo_time_ms(uint8_t bus)
 
 void amy_fx_on_tempo_change(void)
 {
-    for (uint8_t bus = 0; bus < FX_BUS_COUNT; bus++) {
+    for (int bus = 0; bus < FX_BUS_COUNT; bus++) {
         if (amy_fx_bus_state[bus].echo_sync && fx_bus_is_active(bus)) amy_fx_push_echo(bus);
     }
 }
@@ -239,7 +239,7 @@ void amy_fx_begin_tail_drain(uint8_t bus)
 void amy_fx_end_due_tail_drains(void)
 {
     uint32_t now_ms = amy_sysclock();
-    for (uint8_t bus = 0; bus < FX_BUS_COUNT; bus++) {
+    for (int bus = 0; bus < FX_BUS_COUNT; bus++) {
         if (!s_draining[bus] || !AMY_TIME_GEQ(now_ms, s_drain_end_ms[bus])) continue;
         s_draining[bus] = false;
         push_echo(bus, s_echo_feedback_zeroed[bus]);
@@ -309,7 +309,7 @@ static void apply_routing(bool include_clips)
         fx_group_t g = groups_with_own_bus[i];
         if (include_clips || g != FX_GROUP_CLIPS) move_group_synths_to_current_bus(g);
     }
-    for (uint8_t bus = 0; bus < FX_BUS_COUNT; bus++) {
+    for (int bus = 0; bus < FX_BUS_COUNT; bus++) {
         if (include_clips || bus != FX_BUS_CLIPS) amy_fx_push_bus(bus);
     }
 }
@@ -333,13 +333,13 @@ void amy_fx_restore_bus_of_synth(uint8_t synth)
 void amy_fx_restore_all_buses(void)
 {
     if (amy_fx_patches_may_change_bus_fx) return;
-    for (uint8_t bus = 0; bus < FX_BUS_COUNT; bus++) push_fx_that_patches_change(bus);
+    for (int bus = 0; bus < FX_BUS_COUNT; bus++) push_fx_that_patches_change(bus);
 }
 
 void amy_fx_set_master_volume(float volume)
 {
     s_master_volume = SEQ_CLAMP_F32(volume, 0.0f, MASTER_VOLUME_MAX);
-    for (uint8_t bus = 0; bus < FX_BUS_COUNT; bus++) push_volume(bus);
+    for (int bus = 0; bus < FX_BUS_COUNT; bus++) push_volume(bus);
 }
 
 float amy_fx_get_master_volume(void)

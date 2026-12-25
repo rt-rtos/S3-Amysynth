@@ -168,7 +168,7 @@ bool drop_jackpot_at(uint8_t col, uint8_t row)
 static uint8_t drop_jackpot_count(void)
 {
     uint8_t count = 0;
-    for (uint8_t i = 0; i < DROP_JACKPOT_BYTES; i++)
+    for (int i = 0; i < DROP_JACKPOT_BYTES; i++)
         count += (uint8_t)__builtin_popcount(s_drop.jackpot_map[i]);
     return count;
 }
@@ -1240,7 +1240,7 @@ static void drop_state_from_params(const drop_params_t *p)
     memcpy(s_drop.jackpot_map, p->jackpot, sizeof(s_drop.jackpot_map));
     s_impact_polyphony = p->impact_polyphony;
 
-    for (uint8_t which = 0; which < DROP_VOICE_COUNT; which++) {
+    for (int which = 0; which < DROP_VOICE_COUNT; which++) {
         const drop_voice_params_t *from = &p->voice[which];
         drop_voice_t *voice = &s_drop.voice[which];
         voice->patch         = from->patch;

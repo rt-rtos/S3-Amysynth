@@ -148,7 +148,7 @@ typedef struct {
 
 static inline bool seq_filter_routes_eg1(const seq_filter_t *filter)
 {
-    for (uint8_t target = 0; target < SEQ_EG_TARGET_COUNT; target++) {
+    for (int target = 0; target < SEQ_EG_TARGET_COUNT; target++) {
         if (target == SEQ_EG_TARGET_CUTOFF && !filter->enabled) continue;
         if (filter->eg_depth[SEQ_EG1][target] != 0.0f) return true;
     }
@@ -256,7 +256,7 @@ static inline uint8_t seq_dist_stage_set_at(uint8_t cycle_pos)
 
 static inline uint8_t seq_dist_stage_set_cycle_pos(uint8_t stages)
 {
-    for (uint8_t pos = 0; pos < SEQ_DIST_STAGE_SETS; ++pos)
+    for (uint32_t pos = 0; pos < SEQ_DIST_STAGE_SETS; ++pos)
         if (seq_dist_stage_set_at(pos) == (stages & SEQ_DIST_STAGES_ALL)) return pos;
     return 0;
 }

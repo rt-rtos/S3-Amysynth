@@ -375,7 +375,7 @@ static void glob_defaults(staged_glob_t *glob)
     glob->quant_root    = SEQ_QUANTIZER_ROOT_NOTE_IF_NOT_IN_FILE;
     glob->quant_scale   = SEQ_QUANTIZER_SCALE_IF_NOT_IN_FILE;
     glob->drum_engine   = SEQ_DRUM_ENGINE_DEFAULT;
-    for (uint8_t bus = 0; bus < FX_BUS_COUNT; bus++) amy_fx_bus_file_defaults(&glob->fx[bus]);
+    for (int bus = 0; bus < FX_BUS_COUNT; bus++) amy_fx_bus_file_defaults(&glob->fx[bus]);
     glob->patches_may_change_bus_fx = AMY_FX_PATCHES_MAY_CHANGE_BUS_FX_DEFAULT;
     glob->groups_on_own_bus_mask = FX_GROUPS_ON_OWN_BUS_MASK_DEFAULT;
     transport_stop_params_t stop;
@@ -436,7 +436,7 @@ static void write_glob(tlv_writer_t *w)
     tlv_put_u8(w, sequencer_core_get_drum_engine());
     tlv_put_u8(w, amy_fx_patches_may_change_bus_fx);
     tlv_put_u8(w, current_groups_on_own_bus_mask());
-    for (uint8_t bus = 0; bus < FX_BUS_COUNT; bus++) write_fx_bus(w, &amy_fx_bus_state[bus]);
+    for (int bus = 0; bus < FX_BUS_COUNT; bus++) write_fx_bus(w, &amy_fx_bus_state[bus]);
     tlv_put_u8(w, transport_stop_get_mode());
     tlv_put_u8(w, transport_stop_get_fade_idx());
     tlv_put_u8(w, sequencer_core_get_silent_preroll());
@@ -490,7 +490,7 @@ static void read_glob(tlv_reader_t *section, staged_glob_t *glob)
     glob->drum_engine = get_choice(section, glob->drum_engine, SEQ_DRUM_ENGINE_COUNT, SEQ_DRUM_SYNTH);
     tlv_get_bool(section, &glob->patches_may_change_bus_fx);
     tlv_get_u8(section, &glob->groups_on_own_bus_mask);
-    for (uint8_t bus = 0; bus < FX_BUS_COUNT; bus++) read_fx_bus(section, &glob->fx[bus]);
+    for (int bus = 0; bus < FX_BUS_COUNT; bus++) read_fx_bus(section, &glob->fx[bus]);
     get_u8_clamped(section, &glob->stop_mode, 0, TSTOP_MODE_COUNT - 1);
     get_u8_clamped(section, &glob->stop_fade_idx, 0, TSTOP_FADE_COUNT - 1);
     tlv_get_bool(section, &glob->silent_start);
@@ -514,7 +514,7 @@ static void apply_all_fx(const staged_glob_t *glob)
 
 static void apply_bounced_sources_fx(const staged_glob_t *glob)
 {
-    for (uint8_t bus = 0; bus < FX_BUS_COUNT; bus++) {
+    for (int bus = 0; bus < FX_BUS_COUNT; bus++) {
         if (bus != FX_BUS_CLIPS) amy_fx_bus_state[bus] = glob->fx[bus];
     }
     amy_fx_apply_bounced_sources_routing();
@@ -1049,7 +1049,7 @@ static void read_drop(tlv_reader_t *section, staged_drop_t *staged)
 {
     drop_section_defaults(staged);
     read_drop_loop(section, &staged->drop);
-    for (uint8_t i = 0; i < DROP_VOICE_COUNT; i++) {
+    for (int i = 0; i < DROP_VOICE_COUNT; i++) {
         read_drop_voice(section, &staged->drop.voice[i], &staged->solo[i]);
     }
 }
@@ -1409,7 +1409,7 @@ static void write_dyna(tlv_writer_t *w)
     write_dyn_env(w, &dyna.duck_env);
     tlv_put_u8(w, dyna.duck_bus_mask);
     tlv_put_u8(w, dyna.duck_follows_velocity);
-    for (uint8_t bus = 0; bus < FX_BUS_COUNT; bus++) write_compressor(w, &dyna.comp[bus]);
+    for (int bus = 0; bus < FX_BUS_COUNT; bus++) write_compressor(w, &dyna.comp[bus]);
     tlv_put_u8(w, dyna.lim_on);
     tlv_put_i8(w, dyna.lim_ceiling_x10db);
     tlv_put_u16(w, dyna.lim_release_ms);
@@ -1431,7 +1431,7 @@ static void read_dyna(tlv_reader_t *section, bus_dyn_params_t *dyna)
     read_dyn_env(&block, &dyna->duck_env);
     tlv_get_u8(&block, &dyna->duck_bus_mask);
     tlv_get_u8(&block, &dyna->duck_follows_velocity);
-    for (uint8_t bus = 0; bus < FX_BUS_COUNT; bus++) read_compressor(&block, &dyna->comp[bus]);
+    for (int bus = 0; bus < FX_BUS_COUNT; bus++) read_compressor(&block, &dyna->comp[bus]);
     tlv_get_u8(&block, &dyna->lim_on);
     tlv_get_i8(&block, &dyna->lim_ceiling_x10db);
     tlv_get_u16(&block, &dyna->lim_release_ms);

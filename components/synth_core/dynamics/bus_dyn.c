@@ -92,7 +92,7 @@ void bus_dyn_file_defaults(bus_dyn_params_t *out)
         .lim_release_ms = BUS_DYN_DEF_LIM_RELEASE_MS,
         .lim_lookahead = BUS_DYN_DEF_LIM_LOOKAHEAD,
     };
-    for (uint8_t b = 0; b < FX_BUS_COUNT; b++) {
+    for (int b = 0; b < FX_BUS_COUNT; b++) {
         out->comp[b] = (bus_dyn_comp_t){
             .on = 0,
             .thr_db = BUS_DYN_DEF_COMP_THR_DB,
@@ -148,7 +148,7 @@ static void params_to_fields(const bus_dyn_params_t *p, dyn_fields_t *fields)
     duck[BUS_DYN_DUCK_FOLLOWS_VELOCITY] = p->duck_follows_velocity;
     duck[BUS_DYN_DUCK_MODE]             = p->duck_mode;
     env_to_fields(&p->duck_env, fields->env[BUS_DYN_ENV_DUCK]);
-    for (uint8_t b = 0; b < FX_BUS_COUNT; b++) {
+    for (int b = 0; b < FX_BUS_COUNT; b++) {
         const bus_dyn_comp_t *c = &p->comp[b];
         int32_t *comp = fields->comp[b];
         comp[BUS_DYN_COMP_ON]               = c->on;
@@ -178,7 +178,7 @@ static void fields_to_params(const dyn_fields_t *fields, bus_dyn_params_t *p)
     p->duck_follows_velocity = (uint8_t)duck[BUS_DYN_DUCK_FOLLOWS_VELOCITY];
     p->duck_mode             = (uint8_t)duck[BUS_DYN_DUCK_MODE];
     fields_to_env(fields->env[BUS_DYN_ENV_DUCK], &p->duck_env);
-    for (uint8_t b = 0; b < FX_BUS_COUNT; b++) {
+    for (int b = 0; b < FX_BUS_COUNT; b++) {
         bus_dyn_comp_t *c = &p->comp[b];
         const int32_t *comp = fields->comp[b];
         c->on               = (uint8_t)comp[BUS_DYN_COMP_ON];
@@ -204,10 +204,10 @@ void bus_dyn_clamp_params(bus_dyn_params_t *p)
     params_to_fields(p, &fields);
     for (int f = 0; f < BUS_DYN_DUCK_FIELD_COUNT; f++)
         fields.duck[f] = clamp_duck((bus_dyn_duck_field_t)f, fields.duck[f]);
-    for (uint8_t b = 0; b < FX_BUS_COUNT; b++)
+    for (int b = 0; b < FX_BUS_COUNT; b++)
         for (int f = 0; f < BUS_DYN_COMP_FIELD_COUNT; f++)
             fields.comp[b][f] = clamp_to(&k_comp_ranges[f], fields.comp[b][f]);
-    for (uint8_t env_owner = 0; env_owner < BUS_DYN_ENV_OWNER_COUNT; env_owner++)
+    for (int env_owner = 0; env_owner < BUS_DYN_ENV_OWNER_COUNT; env_owner++)
         for (int f = 0; f < BUS_DYN_ENV_FIELD_COUNT; f++)
             fields.env[env_owner][f] = clamp_to(&k_env_ranges[f], fields.env[env_owner][f]);
     for (int f = 0; f < BUS_DYN_LIM_FIELD_COUNT; f++)
@@ -324,9 +324,9 @@ static void store_params(const bus_dyn_params_t *p)
     bus_dyn_clamp_params(&clamped);
     params_to_fields(&clamped, &fields);
     store_all(g_dyn_ui_to_render.duck, fields.duck, BUS_DYN_DUCK_FIELD_COUNT);
-    for (uint8_t b = 0; b < FX_BUS_COUNT; b++)
+    for (int b = 0; b < FX_BUS_COUNT; b++)
         store_all(g_dyn_ui_to_render.comp[b], fields.comp[b], BUS_DYN_COMP_FIELD_COUNT);
-    for (uint8_t env_owner = 0; env_owner < BUS_DYN_ENV_OWNER_COUNT; env_owner++) {
+    for (int env_owner = 0; env_owner < BUS_DYN_ENV_OWNER_COUNT; env_owner++) {
         store_all(g_dyn_ui_to_render.env[env_owner], fields.env[env_owner], BUS_DYN_ENV_FIELD_COUNT);
         publish_release_in_force(env_owner);
     }
@@ -396,7 +396,7 @@ int32_t bus_dyn_env_release_in_force_ms(uint8_t env_owner)
 
 void bus_dyn_on_tempo_change(void)
 {
-    for (uint8_t env_owner = 0; env_owner < BUS_DYN_ENV_OWNER_COUNT; env_owner++)
+    for (int env_owner = 0; env_owner < BUS_DYN_ENV_OWNER_COUNT; env_owner++)
         if (dyn_load(&g_dyn_ui_to_render.env[env_owner][BUS_DYN_ENV_REL_SYNC]))
             publish_release_in_force(env_owner);
 }
@@ -417,9 +417,9 @@ void bus_dyn_get_params(bus_dyn_params_t *out)
 {
     dyn_fields_t fields;
     load_all(fields.duck, g_dyn_ui_to_render.duck, BUS_DYN_DUCK_FIELD_COUNT);
-    for (uint8_t b = 0; b < FX_BUS_COUNT; b++)
+    for (int b = 0; b < FX_BUS_COUNT; b++)
         load_all(fields.comp[b], g_dyn_ui_to_render.comp[b], BUS_DYN_COMP_FIELD_COUNT);
-    for (uint8_t env_owner = 0; env_owner < BUS_DYN_ENV_OWNER_COUNT; env_owner++)
+    for (int env_owner = 0; env_owner < BUS_DYN_ENV_OWNER_COUNT; env_owner++)
         load_all(fields.env[env_owner], g_dyn_ui_to_render.env[env_owner], BUS_DYN_ENV_FIELD_COUNT);
     load_all(fields.lim, g_dyn_ui_to_render.lim, BUS_DYN_LIM_FIELD_COUNT);
     fields_to_params(&fields, out);

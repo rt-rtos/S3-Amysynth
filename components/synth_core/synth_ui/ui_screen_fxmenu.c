@@ -29,7 +29,7 @@ uint8_t fxhub_item_count(void)
 
 const menu_item_view_t *fxhub_build_items(void)
 {
-    for (uint8_t bus = 0; bus < FX_BUS_COUNT; bus++) {
+    for (int bus = 0; bus < FX_BUS_COUNT; bus++) {
         char label[MENU_LABEL_LEN];
         snprintf(label, sizeof label, "Bus %u %s", (unsigned)(bus + 1u), fx_bus_label(bus));
         const char *state = (bus == FX_BUS_MAIN) ? "" : fx_bus_is_active(bus) ? "ON " : "OFF ";

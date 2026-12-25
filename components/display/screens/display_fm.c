@@ -251,7 +251,7 @@ static void draw_page_graph(u8g2_t *u8g2, const fm_view_t *view)
     for (uint8_t op = 0; op < FM_NUM_OPS; op++) {
         draw_operator(u8g2, view, op, box_x(&layout, op), box_y(&layout, op));
     }
-    for (uint8_t i = 0; i < FM_PANEL_ROWS; i++) {
+    for (int i = 0; i < FM_PANEL_ROWS; i++) {
         uint8_t field = (uint8_t)(FM_GRAPH_CUR_FREQ + i);
         draw_panel_row(u8g2, (uint8_t)(FM_PANEL_Y0 + i * FM_PANEL_ROW_H), view->rows[i],
                        !view->linking && view->cursor == field, view->editing,
@@ -330,7 +330,7 @@ static void draw_eg_plot(u8g2_t *u8g2, const fm_view_t *view, bool dotted)
     const int level_stage = eg_stage_under_cursor(view->cursor, FM_FREQ_EG_CUR_L1);
 
     plot_pen_t pen = { .dotted = dotted };
-    for (uint8_t bp = FM_PLOT_BP_START; bp < FM_PLOT_BP_R4_END; bp++) {
+    for (int bp = FM_PLOT_BP_START; bp < FM_PLOT_BP_R4_END; bp++) {
         pen.thick = (rate_stage != NO_EG_STAGE && stage_start[rate_stage] == bp);
         for (uint8_t col = bp_column[bp]; col < bp_column[bp + 1u]; col++) {
             uint8_t y = plot_y(trace_level[col]);
@@ -387,7 +387,7 @@ static void draw_page_freq_eg(u8g2_t *u8g2, const fm_view_t *view)
     if (muted) u8g2_DrawStr(u8g2, 104, FM_TITLE_Y, "MUTE");
 
     u8g2_SetFont(u8g2, u8g2_font_4x6_tr);
-    for (uint8_t c = 0; c < FM_FREQ_EG_CUR_COUNT; c++) {
+    for (int c = 0; c < FM_FREQ_EG_CUR_COUNT; c++) {
         uint8_t baseline = (uint8_t)(FM_FREQ_EG_Y0 + (c / 2u) * FM_FREQ_EG_ROW_H);
         bool    in_right_column = (c % 2u) != 0u;
         bool    selected = (view->cursor == c);

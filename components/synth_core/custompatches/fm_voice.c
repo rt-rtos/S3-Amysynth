@@ -90,7 +90,7 @@ static uint32_t fm_eg_stage_min_ms(uint8_t stage)
 void fm_voice_env_times_ms(const fm_op_env_t *env, uint32_t stage_ms[FM_EG_STAGES])
 {
     uint8_t from_level = SEQ_CLAMP_U8(env->level[FM_EG_RELEASE], 0, FM_EG_LEVEL_MAX);
-    for (uint8_t stage = 0; stage < FM_EG_STAGES; stage++) {
+    for (int stage = 0; stage < FM_EG_STAGES; stage++) {
         uint8_t to_level = SEQ_CLAMP_U8(env->level[stage], 0, FM_EG_LEVEL_MAX);
         uint8_t rate = SEQ_CLAMP_U8(env->rate[stage], 0, FM_EG_RATE_MAX);
         bool release_holds_sustain_level = stage == FM_EG_RELEASE && to_level == from_level;
@@ -242,7 +242,7 @@ static void fm_set_operator_envelope(amy_event *e, const fm_op_env_t *env)
     e->bp_is_set[0] = 1;
     e->eg_type[0]   = env->eg_type;
     fm_set_eg0_breakpoint(e, 0, 0, fm_eg_level_to_amp(env->level[FM_EG_RELEASE]));
-    for (uint8_t stage = 0; stage < FM_EG_STAGES; stage++) {
+    for (int stage = 0; stage < FM_EG_STAGES; stage++) {
         fm_set_eg0_breakpoint(e, stage + 1, stage_ms[stage], fm_eg_level_to_amp(env->level[stage]));
     }
 }
@@ -487,7 +487,7 @@ static float fm_finite_or(float x, float fallback)
 
 static void fm_op_env_clamp(fm_op_env_t *env)
 {
-    for (uint8_t stage = 0; stage < FM_EG_STAGES; stage++) {
+    for (int stage = 0; stage < FM_EG_STAGES; stage++) {
         env->rate[stage]  = SEQ_CLAMP_U8(env->rate[stage], 0, FM_EG_RATE_MAX);
         env->level[stage] = SEQ_CLAMP_U8(env->level[stage], 0, FM_EG_LEVEL_MAX);
     }

@@ -27,7 +27,7 @@ static void send_level(uint8_t synth)
 
 void synth_level_init(void)
 {
-    for (uint16_t synth = 0; synth < SYNTH_SLOT_COUNT; synth++) {
+    for (int synth = 0; synth < SYNTH_SLOT_COUNT; synth++) {
         s_lfo_headroom_gain[synth][0] = 1.0f;
         s_lfo_headroom_gain[synth][1] = 1.0f;
         s_mixer_gain[synth]           = 1.0f;

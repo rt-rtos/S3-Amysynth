@@ -184,7 +184,7 @@ static void unblock_sequenced_events(void)
 static void drain_active_fx_buses(void)
 {
     amy_fx_begin_tail_drain(FX_BUS_MAIN);
-    for (uint8_t bus = 0; bus < FX_BUS_COUNT; bus++) {
+    for (int bus = 0; bus < FX_BUS_COUNT; bus++) {
         if (bus != FX_BUS_MAIN && fx_bus_is_active(bus)) amy_fx_begin_tail_drain(bus);
     }
 }

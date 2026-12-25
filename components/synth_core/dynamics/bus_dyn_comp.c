@@ -148,7 +148,7 @@ static s823_t filtered_key_peak(compressor_t *c, const SAMPLE *left, const SAMPL
 
 void dyn_comp_measure_keys_before_gains(const dyn_block_t *block)
 {
-    for (uint8_t b = 0; b < FX_BUS_COUNT; b++) {
+    for (int b = 0; b < FX_BUS_COUNT; b++) {
         compressor_refresh(b);
         compressor_t *c = &s_compressors[b];
         if (!c->on || b >= block->bus_count) continue;

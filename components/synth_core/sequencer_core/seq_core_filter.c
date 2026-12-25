@@ -20,8 +20,8 @@ static seq_filter_t filter_clamped(const seq_filter_t *filter)
                                               KS_PLUCK_DUTY_OFFSET_MAX),
         .key_track            = SEQ_CLAMP_F32(filter->key_track, 0.0f, KEY_TRACK_MAX),
     };
-    for (uint8_t eg = 0; eg < SEQ_EG_COUNT; eg++)
-        for (uint8_t target = 0; target < SEQ_EG_TARGET_COUNT; target++)
+    for (int eg = 0; eg < SEQ_EG_COUNT; eg++)
+        for (int target = 0; target < SEQ_EG_TARGET_COUNT; target++)
             clamped.eg_depth[eg][target] = SEQ_CLAMP_F32(filter->eg_depth[eg][target],
                                                          -seq_eg_depth_max(target),
                                                          seq_eg_depth_max(target));

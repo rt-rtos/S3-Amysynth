@@ -204,7 +204,7 @@ static uint8_t replace_degree(uint8_t degree, uint8_t previous_degree, prog_gen_
 {
     uint8_t weights[DEGREES_PER_SCALE] = {0};
     uint32_t total_weight = 0;
-    for (uint8_t candidate = I; candidate < DEGREES_PER_SCALE; candidate++) {
+    for (int candidate = I; candidate < DEGREES_PER_SCALE; candidate++) {
         bool same_function = s_degree_function[candidate] == s_degree_function[degree];
         if (candidate == degree || (keep_function && !same_function)) continue;
         weights[candidate] = s_weight_family_from_to[family][previous_degree][candidate];

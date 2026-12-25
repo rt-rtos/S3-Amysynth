@@ -138,13 +138,13 @@ static void fm_plot_stage_widths(const fm_op_env_t *env, int width_px[FM_EG_STAG
     fm_voice_env_times_ms(env, stage_ms);
 
     float log_time[FM_EG_STAGES], total_log_time = 0.0f;
-    for (uint8_t stage = 0; stage < FM_EG_STAGES; stage++) {
+    for (int stage = 0; stage < FM_EG_STAGES; stage++) {
         log_time[stage] = logf(1.0f + (float)stage_ms[stage] / FM_PLOT_LOG_TIME_SCALE_MS);
         total_log_time += log_time[stage];
     }
 
     int used_px = 0, widest = 0;
-    for (uint8_t stage = 0; stage < FM_EG_STAGES; stage++) {
+    for (int stage = 0; stage < FM_EG_STAGES; stage++) {
         width_px[stage] = 0;
         if (stage_ms[stage] != 0) {
             int proportional_px = (int)((float)available_px * log_time[stage] / total_log_time + 0.5f);
@@ -214,7 +214,7 @@ static void fm_build_freq_eg_page(fm_view_t *out)
              fm_voice_op_is_fixed(&fm_custom_voice, op) ? "FIX" : "RAT");
     fm_format_freq_coarse(out->cells[FM_FREQ_EG_CUR_COARSE], FM_CELL_LEN, op);
     fm_format_freq_fine(out->cells[FM_FREQ_EG_CUR_FINE], FM_CELL_LEN, op);
-    for (uint8_t stage = 0; stage < FM_EG_STAGES; stage++) {
+    for (int stage = 0; stage < FM_EG_STAGES; stage++) {
         int first_cell = stage * FM_CELLS_PER_EG_STAGE;
         snprintf(out->cells[FM_FREQ_EG_CUR_R1 + first_cell], FM_CELL_LEN, "R%u %2u",
                  (unsigned)(stage + 1), (unsigned)env->rate[stage]);

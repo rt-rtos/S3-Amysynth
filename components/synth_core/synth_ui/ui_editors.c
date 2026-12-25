@@ -2499,7 +2499,7 @@ static void adsr_list_targets_with_depth(env_view_t *v)
     _Static_assert(SEQ_EG_TARGET_COUNT < sizeof(v->sub_label),
                    "one letter per target and the terminator");
     uint8_t count = 0;
-    for (uint8_t target = 0; target < SEQ_EG_TARGET_COUNT; target++) {
+    for (int target = 0; target < SEQ_EG_TARGET_COUNT; target++) {
         if (s_adsr_depths[s_adsr_eg_index][target] == 0.0f) continue;
         v->sub_label[count++] = s_depth_target_name[target][0];
     }

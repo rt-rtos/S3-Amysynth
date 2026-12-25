@@ -98,8 +98,8 @@ static uint8_t arp_snap(uint8_t chromatic_note)
 void arp_core_cancel_schedule(void)
 {
     uint32_t tag_base = sequencer_core_arp_tag_base();
-    for (uint8_t step = 0; step < ARP_MAX_SCHEDULED_STEPS; step++) {
-        sequencer_core_arp_clear_note(tag_base + (uint32_t)step * SEQ_TAGS_PER_NOTE);
+    for (uint32_t step = 0; step < ARP_MAX_SCHEDULED_STEPS; step++) {
+        sequencer_core_arp_clear_note(tag_base + step * SEQ_TAGS_PER_NOTE);
     }
 }
 
