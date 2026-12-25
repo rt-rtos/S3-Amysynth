@@ -16,7 +16,7 @@ typedef enum {
 
 typedef enum {
     FOLLOW_BUTTON,
-    KEEP_HOLD,
+    ONLY_RELEASE,
     RELEASE_THIS_HOLD,
     RELEASE_BOTH_HOLDS,
 } hold_rule_t;
@@ -53,7 +53,8 @@ static void apply_hold_rule(hold_rule_t rule, void (*set_hold)(bool held), butto
         case FOLLOW_BUTTON:
             hold_while_pressed(set_hold, event);
             break;
-        case KEEP_HOLD:
+        case ONLY_RELEASE:
+            if (event == BUTTON_PRESS_UP) set_hold(false);
             break;
         case RELEASE_THIS_HOLD:
             set_hold(false);
@@ -326,7 +327,7 @@ static hold_rule_t patch_hold_rule(ui_view_id_t view)
         case UI_VIEW_LFO:
         case UI_VIEW_DIST:
         case UI_VIEW_PROG:
-            return KEEP_HOLD;
+            return ONLY_RELEASE;
         case UI_VIEW_FM:
             return RELEASE_THIS_HOLD;
         case UI_VIEW_WT:
@@ -388,7 +389,7 @@ static hold_rule_t pitch_hold_rule(ui_view_id_t view)
         case UI_VIEW_RATCHET:
         case UI_VIEW_STEPEDIT:
         case UI_VIEW_DROP_SEG:
-            return KEEP_HOLD;
+            return ONLY_RELEASE;
         case UI_VIEW_ARP:
         case UI_VIEW_DRONE:
         case UI_VIEW_PROG:
