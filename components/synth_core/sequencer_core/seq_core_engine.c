@@ -199,6 +199,8 @@ typedef struct {
     uint32_t on;
     uint32_t off;
 } note_tags_t;
+_Static_assert(sizeof(note_tags_t) == SEQ_TAGS_PER_NOTE * sizeof(uint32_t),
+               "a note takes one sequencer tag for its note-on and one for its note-off");
 
 #define STEP_CELLS_PER_LAYER  (SEQ_MAX_TRACKS * SEQ_MAX_STEPS)
 #define FIRST_EXTRA_TONE      1

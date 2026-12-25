@@ -30,8 +30,7 @@
 
 #define NOTE_VELOCITY             0.9f
 #define AMP_TRIM_MIN_CHANGE       0.001f
-#define TAGS_PER_STEP             2u
-#define ARP_MAX_SCHEDULED_STEPS   (SEQ_ARP_TAG_COUNT / TAGS_PER_STEP)
+#define ARP_MAX_SCHEDULED_STEPS   (SEQ_ARP_TAG_COUNT / SEQ_TAGS_PER_NOTE)
 
 #define PAN_CENTER                0.5f
 
@@ -100,7 +99,7 @@ void arp_core_cancel_schedule(void)
 {
     uint32_t tag_base = sequencer_core_arp_tag_base();
     for (uint8_t step = 0; step < ARP_MAX_SCHEDULED_STEPS; step++) {
-        sequencer_core_arp_clear_note(tag_base + (uint32_t)step * TAGS_PER_STEP);
+        sequencer_core_arp_clear_note(tag_base + (uint32_t)step * SEQ_TAGS_PER_NOTE);
     }
 }
 
@@ -540,7 +539,7 @@ static void arp_reschedule(void)
     for (uint32_t step = 0; step < scheduled_steps; step++) {
         uint8_t note;
         if (!arp_step_note(&cycle, step % pattern_steps, &note)) continue;
-        sequencer_core_arp_emit_note(tag_base + step * TAGS_PER_STEP, note, velocity,
+        sequencer_core_arp_emit_note(tag_base + step * SEQ_TAGS_PER_NOTE, note, velocity,
                                      SEQ_LOOP_POS_OF_STEP_0 + step * step_ticks,
                                      gate_ticks, loop_ticks);
     }
