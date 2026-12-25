@@ -1,236 +1,272 @@
-/* External control module codec: COBS framing, CRC8 and the field-by-field
- * payload layouts (contract in include/ext_ctrl_proto.h). */
-
 #include <string.h>
 
 #include "ext_ctrl_proto.h"
 
-#define HELLO_BYTES      5u
-#define HB_BYTES         2u
-#define INPUT_ITEM_BYTES 3u
-#define CTX_SLOT_BYTES   (4u + 5u + 5u + 1u)
-#define CTX_BYTES        (8u + 12u + 1u + 1u + EXT_SLOT_MAX * CTX_SLOT_BYTES)
+#define DELIMITER          0x00u
+#define COBS_CODE_BYTES    1u
+#define FULL_BLOCK_CODE    (EXT_PROTO_COBS_RUN_MAX + 1u)
+#define EMPTY_FRAME_BYTES  (COBS_CODE_BYTES + EXT_PROTO_DELIMITER_BYTES)
+#define ENVELOPE_BYTES     (EXT_PROTO_TYPE_BYTES + EXT_PROTO_CRC_BYTES)
+#define CRC8_POLY          0x07u
 
-_Static_assert(1u + EXT_INPUT_MAX * INPUT_ITEM_BYTES <= EXT_PROTO_PAYLOAD_MAX,
-               "a full INPUT fits one frame");
-_Static_assert(CTX_BYTES <= EXT_PROTO_PAYLOAD_MAX, "CTX fits one frame");
+#define FIELD_BYTES(type, field) sizeof(((type *)0)->field)
+
+#define INPUT_COUNT_BYTES  1u
+#define INPUT_ITEM_BYTES   3u
+#define INPUT_BYTES(count) (INPUT_COUNT_BYTES + (size_t)(count) * INPUT_ITEM_BYTES)
+#define SCREEN_SLOT_BYTES  (FIELD_BYTES(ext_screen_slot_t, label) + FIELD_BYTES(ext_screen_slot_t, encoder_a_value) \
+                            + FIELD_BYTES(ext_screen_slot_t, encoder_b_value) + FIELD_BYTES(ext_screen_slot_t, flags))
+#define SCREEN_BYTES       (FIELD_BYTES(ext_screen_t, view) + FIELD_BYTES(ext_screen_t, target) \
+                            + FIELD_BYTES(ext_screen_t, slot_count) + FIELD_BYTES(ext_screen_t, selected) \
+                            + EXT_SLOT_MAX * SCREEN_SLOT_BYTES)
+
+_Static_assert(INPUT_BYTES(EXT_INPUT_MAX) <= EXT_PROTO_PAYLOAD_MAX, "a full INPUT fits one frame");
+_Static_assert(SCREEN_BYTES <= EXT_PROTO_PAYLOAD_MAX, "a screen fits one frame");
+_Static_assert(EXT_PROTO_HEARTBEAT_PERIOD_MS < EXT_PROTO_PEER_SILENCE_MAX_MS,
+               "heartbeats keep the module attached");
+_Static_assert(EXT_PROTO_SCREEN_KEEPALIVE_MS < EXT_PROTO_PEER_SILENCE_MAX_MS,
+               "an unchanged screen keeps the synth heard");
 
 static uint8_t crc8_update(uint8_t crc, uint8_t byte)
 {
     crc ^= byte;
-    for (int b = 0; b < 8; b++)
-        crc = (crc & 0x80u) ? (uint8_t)((crc << 1) ^ 0x07u) : (uint8_t)(crc << 1);
+    for (int bit = 0; bit < 8; bit++)
+        crc = (crc & 0x80u) ? (uint8_t)((crc << 1) ^ CRC8_POLY) : (uint8_t)(crc << 1);
     return crc;
 }
 
-/* ── Framing ───────────────────────────────────────────────────────────── */
+typedef struct {
+    uint8_t *out;
+    size_t   capacity;
+    size_t   len;
+    size_t   block_start;
+} cobs_encoder_t;
 
-size_t ext_proto_encode(uint8_t type, const uint8_t *payload, size_t len,
-                        uint8_t *out, size_t cap)
+static bool cobs_append(cobs_encoder_t *cobs, uint8_t byte)
 {
-    if (len > EXT_PROTO_PAYLOAD_MAX || cap < 2u) return 0;
+    if (cobs->len >= cobs->capacity) return false;
+    cobs->out[cobs->len++] = byte;
+    return true;
+}
+
+static bool cobs_open_block(cobs_encoder_t *cobs)
+{
+    if (cobs->len >= cobs->capacity) return false;
+    cobs->block_start = cobs->len++;
+    return true;
+}
+
+static void cobs_close_block(cobs_encoder_t *cobs)
+{
+    cobs->out[cobs->block_start] = (uint8_t)(cobs->len - cobs->block_start);
+}
+
+static bool cobs_put(cobs_encoder_t *cobs, uint8_t byte)
+{
+    if (byte != DELIMITER) {
+        if (!cobs_append(cobs, byte)) return false;
+        bool block_full = cobs->len - cobs->block_start == FULL_BLOCK_CODE;
+        if (!block_full) return true;
+    }
+    cobs_close_block(cobs);
+    return cobs_open_block(cobs);
+}
+
+static size_t cobs_decode_in_place(uint8_t *data, size_t encoded_len)
+{
+    size_t read = 0;
+    size_t written = 0;
+    while (read < encoded_len) {
+        uint8_t code = data[read++];
+        if (code == DELIMITER) return 0;
+        size_t run_len = code - 1u;
+        if (run_len > encoded_len - read) return 0;
+        for (size_t i = 0; i < run_len; i++) data[written++] = data[read++];
+        bool zero_follows = code != FULL_BLOCK_CODE && read < encoded_len;
+        if (zero_follows) data[written++] = DELIMITER;
+    }
+    return written;
+}
+
+size_t ext_proto_encode(uint8_t type, const uint8_t *payload, size_t payload_len,
+                        uint8_t *frame, size_t capacity)
+{
+    if (payload_len > EXT_PROTO_PAYLOAD_MAX || capacity < EMPTY_FRAME_BYTES) return 0;
+
+    cobs_encoder_t cobs = { .out = frame, .capacity = capacity, .block_start = 0, .len = COBS_CODE_BYTES };
 
     uint8_t crc = crc8_update(0, type);
-    for (size_t i = 0; i < len; i++) crc = crc8_update(crc, payload[i]);
-
-    /* Raw byte i: type, then the payload, then the CRC. */
-    size_t raw_len = len + 2u;
-    size_t code_at = 0;
-    size_t o = 1;
-    uint8_t code = 1;
-    for (size_t i = 0; i < raw_len; i++) {
-        uint8_t b = (i == 0) ? type : (i <= len) ? payload[i - 1u] : crc;
-        if (b == 0) {
-            out[code_at] = code;
-            if (o >= cap) return 0;
-            code_at = o++;
-            code = 1;
-        } else {
-            if (o >= cap) return 0;
-            out[o++] = b;
-            if (++code == 0xFFu) {
-                out[code_at] = code;
-                if (o >= cap) return 0;
-                code_at = o++;
-                code = 1;
-            }
-        }
+    if (!cobs_put(&cobs, type)) return 0;
+    for (size_t i = 0; i < payload_len; i++) {
+        crc = crc8_update(crc, payload[i]);
+        if (!cobs_put(&cobs, payload[i])) return 0;
     }
-    out[code_at] = code;
-    if (o >= cap) return 0;
-    out[o++] = 0x00;
-    return o;
+    if (!cobs_put(&cobs, crc)) return 0;
+    cobs_close_block(&cobs);
+
+    if (!cobs_append(&cobs, DELIMITER)) return 0;
+    return cobs.len;
 }
 
-/* In-place COBS decode of buf[0..n); returns the decoded length, 0 on a
- * malformed block. The output never overtakes the input. */
-static size_t cobs_decode(uint8_t *buf, size_t n)
+static bool decode_frame(uint8_t *frame, size_t encoded_len, uint8_t *type,
+                         uint8_t *payload, size_t *payload_len)
 {
-    size_t i = 0;
-    size_t o = 0;
-    while (i < n) {
-        uint8_t code = buf[i++];
-        if (code == 0) return 0;
-        for (uint8_t k = 1; k < code; k++) {
-            if (i >= n) return 0;
-            buf[o++] = buf[i++];
-        }
-        if (code != 0xFFu && i < n) buf[o++] = 0x00;
-    }
-    return o;
+    size_t raw_len = cobs_decode_in_place(frame, encoded_len);
+    if (raw_len < ENVELOPE_BYTES || raw_len - ENVELOPE_BYTES > EXT_PROTO_PAYLOAD_MAX) return false;
+
+    size_t crc_at = raw_len - EXT_PROTO_CRC_BYTES;
+    uint8_t crc = 0;
+    for (size_t i = 0; i < crc_at; i++) crc = crc8_update(crc, frame[i]);
+    if (crc != frame[crc_at]) return false;
+
+    *type = frame[0];
+    *payload_len = raw_len - ENVELOPE_BYTES;
+    memcpy(payload, &frame[EXT_PROTO_TYPE_BYTES], *payload_len);
+    return true;
 }
 
-void ext_proto_decoder_init(ext_proto_decoder_t *d)
+void ext_proto_decoder_init(ext_proto_decoder_t *decoder)
 {
-    d->len = 0;
-    d->overflow = false;
+    decoder->encoded_len = 0;
+    decoder->overflow = false;
 }
 
-bool ext_proto_decoder_feed(ext_proto_decoder_t *d, uint8_t byte,
-                            uint8_t *type, uint8_t *payload, size_t *len)
+bool ext_proto_decoder_feed(ext_proto_decoder_t *decoder, uint8_t byte, uint8_t *type,
+                            uint8_t payload[EXT_PROTO_PAYLOAD_MAX], size_t *payload_len)
 {
-    if (byte != 0x00) {
-        if (d->len < sizeof(d->buf)) d->buf[d->len++] = byte;
-        else d->overflow = true;
+    if (byte != DELIMITER) {
+        if (decoder->encoded_len < sizeof(decoder->encoded)) decoder->encoded[decoder->encoded_len++] = byte;
+        else                                                 decoder->overflow = true;
         return false;
     }
 
-    bool overflow = d->overflow;
-    size_t n = d->len;
-    d->len = 0;
-    d->overflow = false;
-    if (overflow || n == 0) return false;
+    size_t encoded_len = decoder->overflow ? 0 : decoder->encoded_len;
+    ext_proto_decoder_init(decoder);
+    return encoded_len > 0 && decode_frame(decoder->encoded, encoded_len, type, payload, payload_len);
+}
 
-    size_t raw = cobs_decode(d->buf, n);
-    if (raw < 2u || raw - 2u > EXT_PROTO_PAYLOAD_MAX) return false;
+static bool payload_len_in_range(size_t len, size_t min_bytes)
+{
+    return len >= min_bytes && len <= EXT_PROTO_PAYLOAD_MAX;
+}
 
-    uint8_t crc = 0;
-    for (size_t i = 0; i < raw - 1u; i++) crc = crc8_update(crc, d->buf[i]);
-    if (crc != d->buf[raw - 1u]) return false;
+static uint8_t *write_string(uint8_t *out, const char *string, size_t width)
+{
+    size_t len = 0;
+    while (len < width - 1u && string[len] != '\0') len++;
+    memcpy(out, string, len);
+    memset(out + len, 0, width - len);
+    return out + width;
+}
 
-    *type = d->buf[0];
-    *len = raw - 2u;
-    memcpy(payload, &d->buf[1], *len);
+static const uint8_t *read_string(const uint8_t *in, char *string, size_t width)
+{
+    memcpy(string, in, width);
+    string[width - 1u] = '\0';
+    return in + width;
+}
+
+size_t ext_proto_pack_hello(const ext_hello_t *hello, uint8_t *payload, size_t capacity)
+{
+    if (capacity < EXT_PROTO_HELLO_BYTES) return 0;
+    payload[0] = hello->proto_version;
+    payload[1] = hello->encoder_count;
+    payload[2] = hello->button_count;
+    payload[3] = hello->selector_count;
+    payload[4] = hello->pot_count;
+    return EXT_PROTO_HELLO_BYTES;
+}
+
+bool ext_proto_unpack_hello(const uint8_t *payload, size_t len, ext_hello_t *hello)
+{
+    if (!payload_len_in_range(len, EXT_PROTO_HELLO_BYTES)) return false;
+    hello->proto_version  = payload[0];
+    hello->encoder_count  = payload[1];
+    hello->button_count   = payload[2];
+    hello->selector_count = payload[3];
+    hello->pot_count      = payload[4];
     return true;
 }
 
-/* ── Payloads ──────────────────────────────────────────────────────────── */
-
-static void put_str(uint8_t *out, const char *s, size_t width)
+size_t ext_proto_pack_heartbeat(const ext_heartbeat_t *heartbeat, uint8_t *payload, size_t capacity)
 {
-    size_t n = 0;
-    while (n < width - 1u && s[n] != '\0') n++;
-    memcpy(out, s, n);
-    memset(out + n, 0, width - n);
+    if (capacity < EXT_PROTO_HEARTBEAT_BYTES) return 0;
+    payload[0] = (uint8_t)(heartbeat->sequence & 0xFFu);
+    payload[1] = (uint8_t)(heartbeat->sequence >> 8);
+    return EXT_PROTO_HEARTBEAT_BYTES;
 }
 
-static void get_str(char *dst, const uint8_t *in, size_t width)
+bool ext_proto_unpack_heartbeat(const uint8_t *payload, size_t len, ext_heartbeat_t *heartbeat)
 {
-    memcpy(dst, in, width);
-    dst[width - 1u] = '\0';
-}
-
-size_t ext_proto_pack_hello(const ext_hello_t *m, uint8_t *out, size_t cap)
-{
-    if (cap < HELLO_BYTES) return 0;
-    out[0] = m->proto_ver;
-    out[1] = m->n_enc;
-    out[2] = m->n_btn;
-    out[3] = m->n_sel;
-    out[4] = m->n_pot;
-    return HELLO_BYTES;
-}
-
-bool ext_proto_unpack_hello(const uint8_t *p, size_t len, ext_hello_t *m)
-{
-    if (len < HELLO_BYTES || len > EXT_PROTO_PAYLOAD_MAX) return false;
-    m->proto_ver = p[0];
-    m->n_enc     = p[1];
-    m->n_btn     = p[2];
-    m->n_sel     = p[3];
-    m->n_pot     = p[4];
+    if (!payload_len_in_range(len, EXT_PROTO_HEARTBEAT_BYTES)) return false;
+    heartbeat->sequence = (uint16_t)(payload[0] | ((uint16_t)payload[1] << 8));
     return true;
 }
 
-size_t ext_proto_pack_hb(const ext_hb_t *m, uint8_t *out, size_t cap)
+size_t ext_proto_pack_input(const ext_input_t *input, uint8_t *payload, size_t capacity)
 {
-    if (cap < HB_BYTES) return 0;
-    out[0] = (uint8_t)(m->seq & 0xFFu);
-    out[1] = (uint8_t)(m->seq >> 8);
-    return HB_BYTES;
-}
-
-bool ext_proto_unpack_hb(const uint8_t *p, size_t len, ext_hb_t *m)
-{
-    if (len < HB_BYTES || len > EXT_PROTO_PAYLOAD_MAX) return false;
-    m->seq = (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
-    return true;
-}
-
-size_t ext_proto_pack_input(const ext_input_t *m, uint8_t *out, size_t cap)
-{
-    uint8_t count = (m->count > EXT_INPUT_MAX) ? EXT_INPUT_MAX : m->count;
-    size_t need = 1u + (size_t)count * INPUT_ITEM_BYTES;
-    if (cap < need) return 0;
-    out[0] = count;
-    uint8_t *q = out + 1;
+    uint8_t count = (input->count > EXT_INPUT_MAX) ? EXT_INPUT_MAX : input->count;
+    if (capacity < INPUT_BYTES(count)) return 0;
+    uint8_t *next = payload;
+    *next++ = count;
     for (uint8_t i = 0; i < count; i++) {
-        *q++ = m->items[i].kind;
-        *q++ = m->items[i].index;
-        *q++ = (uint8_t)m->items[i].value;
+        *next++ = input->items[i].kind;
+        *next++ = input->items[i].index;
+        *next++ = (uint8_t)input->items[i].value;
     }
-    return need;
+    return INPUT_BYTES(count);
 }
 
-bool ext_proto_unpack_input(const uint8_t *p, size_t len, ext_input_t *m)
+bool ext_proto_unpack_input(const uint8_t *payload, size_t len, ext_input_t *input)
 {
-    if (len < 1u || len > EXT_PROTO_PAYLOAD_MAX) return false;
-    uint8_t count = (p[0] > EXT_INPUT_MAX) ? EXT_INPUT_MAX : p[0];
-    if (len < 1u + (size_t)count * INPUT_ITEM_BYTES) return false;
-    m->count = count;
-    const uint8_t *q = p + 1;
+    if (!payload_len_in_range(len, INPUT_COUNT_BYTES)) return false;
+    const uint8_t *next = payload;
+    uint8_t count = *next++;
+    if (count > EXT_INPUT_MAX) count = EXT_INPUT_MAX;
+    if (len < INPUT_BYTES(count)) return false;
+    input->count = count;
     for (uint8_t i = 0; i < count; i++) {
-        m->items[i].kind  = *q++;
-        m->items[i].index = *q++;
-        m->items[i].value = (int8_t)*q++;
+        input->items[i].kind  = *next++;
+        input->items[i].index = *next++;
+        input->items[i].value = (int8_t)*next++;
     }
     return true;
 }
 
-size_t ext_proto_pack_ctx(const ext_ctx_t *m, uint8_t *out, size_t cap)
+size_t ext_proto_pack_screen(const ext_screen_t *screen, uint8_t *payload, size_t capacity)
 {
-    if (cap < CTX_BYTES) return 0;
-    uint8_t *q = out;
-    put_str(q, m->view, sizeof(m->view));     q += sizeof(m->view);
-    put_str(q, m->target, sizeof(m->target)); q += sizeof(m->target);
-    *q++ = (m->n_slots > EXT_SLOT_MAX) ? EXT_SLOT_MAX : m->n_slots;
-    *q++ = (uint8_t)m->selected;
-    for (uint8_t s = 0; s < EXT_SLOT_MAX; s++) {
-        const ext_ctx_slot_t *sl = &m->slots[s];
-        put_str(q, sl->label, sizeof(sl->label)); q += sizeof(sl->label);
-        put_str(q, sl->text, sizeof(sl->text));   q += sizeof(sl->text);
-        put_str(q, sl->text2, sizeof(sl->text2)); q += sizeof(sl->text2);
-        *q++ = sl->flags;
+    if (capacity < SCREEN_BYTES) return 0;
+    uint8_t *next = payload;
+    next = write_string(next, screen->view, sizeof(screen->view));
+    next = write_string(next, screen->target, sizeof(screen->target));
+    *next++ = (screen->slot_count > EXT_SLOT_MAX) ? EXT_SLOT_MAX : screen->slot_count;
+    *next++ = (uint8_t)screen->selected;
+    for (uint8_t i = 0; i < EXT_SLOT_MAX; i++) {
+        const ext_screen_slot_t *slot = &screen->slots[i];
+        next = write_string(next, slot->label, sizeof(slot->label));
+        next = write_string(next, slot->encoder_a_value, sizeof(slot->encoder_a_value));
+        next = write_string(next, slot->encoder_b_value, sizeof(slot->encoder_b_value));
+        *next++ = slot->flags;
     }
-    return CTX_BYTES;
+    return SCREEN_BYTES;
 }
 
-bool ext_proto_unpack_ctx(const uint8_t *p, size_t len, ext_ctx_t *m)
+bool ext_proto_unpack_screen(const uint8_t *payload, size_t len, ext_screen_t *screen)
 {
-    if (len < CTX_BYTES || len > EXT_PROTO_PAYLOAD_MAX) return false;
-    const uint8_t *q = p;
-    get_str(m->view, q, sizeof(m->view));     q += sizeof(m->view);
-    get_str(m->target, q, sizeof(m->target)); q += sizeof(m->target);
-    m->n_slots = (*q > EXT_SLOT_MAX) ? EXT_SLOT_MAX : *q;
-    q++;
-    int8_t sel = (int8_t)*q++;
-    m->selected = (sel >= 0 && sel < (int8_t)m->n_slots) ? sel : -1;
-    for (uint8_t s = 0; s < EXT_SLOT_MAX; s++) {
-        ext_ctx_slot_t *sl = &m->slots[s];
-        get_str(sl->label, q, sizeof(sl->label)); q += sizeof(sl->label);
-        get_str(sl->text, q, sizeof(sl->text));   q += sizeof(sl->text);
-        get_str(sl->text2, q, sizeof(sl->text2)); q += sizeof(sl->text2);
-        sl->flags = *q++;
+    if (!payload_len_in_range(len, SCREEN_BYTES)) return false;
+    const uint8_t *next = payload;
+    next = read_string(next, screen->view, sizeof(screen->view));
+    next = read_string(next, screen->target, sizeof(screen->target));
+    uint8_t slot_count = *next++;
+    screen->slot_count = (slot_count > EXT_SLOT_MAX) ? EXT_SLOT_MAX : slot_count;
+    int8_t selected = (int8_t)*next++;
+    screen->selected = (selected >= 0 && selected < (int8_t)screen->slot_count) ? selected : EXT_SLOT_NONE;
+    for (uint8_t i = 0; i < EXT_SLOT_MAX; i++) {
+        ext_screen_slot_t *slot = &screen->slots[i];
+        next = read_string(next, slot->label, sizeof(slot->label));
+        next = read_string(next, slot->encoder_a_value, sizeof(slot->encoder_a_value));
+        next = read_string(next, slot->encoder_b_value, sizeof(slot->encoder_b_value));
+        slot->flags = *next++;
     }
     return true;
 }

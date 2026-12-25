@@ -1,45 +1,56 @@
-/* bus_dyn_env.c - the envelope shared by the duck and the compressors (model
- * in bus_dyn.h): a stage's coefficients from its rt words. The per-sub-block
- * step is dyn_env_step (bus_dyn_internal.h). Render task only. */
-
 #include "bus_dyn_internal.h"
 
-#define ENV_Q30 ((int64_t)1 << 30)
+_Static_assert(DYN_ENV_TENTHS_COVERED_IN_SET_TIME == 9, "covering 9 tenths of a step takes ln(10) time constants");
+#define LN_10              2.302585092994046
+#define X10MS_PER_SECOND   10000
+#define X10MS_PER_MS       10
+#define INSTANT_MAX_X10MS  3
 
-/* e^-(u/32) by five Taylor terms, squared five times. */
-int32_t dyn_one_minus_exp_neg(int64_t u)
+static inline int64_t mul_q30(int64_t a, int64_t b)
 {
-    int64_t v = u >> 5;
-    int64_t v2 = (v * v) >> 30, v3 = (v2 * v) >> 30, v4 = (v3 * v) >> 30, v5 = (v4 * v) >> 30;
-    int64_t e = ENV_Q30 - v + v2 / 2 - v3 / 6 + v4 / 24 - v5 / 120;
-    for (int i = 0; i < 5; i++) e = (e * e) >> 30;
-    return (int32_t)(ENV_Q30 - e);
+    return (a * b) >> 30;
 }
 
-/* One-pole coefficient (s8.23) that covers 90 % of a step in t90_x10ms
- * tenths of a ms at the sub-block rate (32 / 48 kHz): u = T ln 10 / t90.
- * At 0.3 ms and below u leaves the series' domain: the whole step, as for
- * the all-zero words before bus_dyn_init. */
-static int32_t env_coef(int32_t t90_x10ms)
+q30_t dyn_one_minus_exp_neg_q30(int64_t x_q30)
 {
-    if (t90_x10ms <= 3) return BUS_DYN_UNITY;
-    int64_t u = ((int64_t)BUS_DYN_SUB * 23026 << 30) / ((int64_t)AMY_SAMPLE_RATE * t90_x10ms);
-    return (dyn_one_minus_exp_neg(u) + 64) >> 7;
+    enum { HALVINGS = 5 };
+    int64_t x = x_q30 >> HALVINGS;
+    int64_t x2 = mul_q30(x, x), x3 = mul_q30(x2, x), x4 = mul_q30(x3, x), x5 = mul_q30(x4, x);
+    int64_t exp_neg = Q30_ONE - x + x2 / 2 - x3 / 6 + x4 / 24 - x5 / 120;
+    for (int i = 0; i < HALVINGS; i++) exp_neg = mul_q30(exp_neg, exp_neg);
+    return (q30_t)(Q30_ONE - exp_neg);
 }
 
-bool dyn_env_sync(dyn_env_t *e, uint8_t stage)
+static s823_t coef_covering_nine_tenths_in(int32_t x10ms)
 {
-    _Atomic int32_t *w = g_bus_dyn_rt.env[stage];
-    int32_t att  = bus_dyn_rt_load(&w[BUS_DYN_ENV_ATTACK]);
-    int32_t hold = bus_dyn_rt_load(&w[BUS_DYN_ENV_HOLD]);
-    int32_t rel  = bus_dyn_rt_load(&w[BUS_DYN_ENV_REL_IN_FORCE]);
-    if (e->derived && att == e->seen[0] && hold == e->seen[1] && rel == e->seen[2]) return false;
-    e->derived = true;
-    e->seen[0] = att;
-    e->seen[1] = hold;
-    e->seen[2] = rel;
-    e->att = env_coef(att);
-    e->rel = env_coef(rel * 10);
-    e->hold_subs = (int32_t)(((int64_t)hold * AMY_SAMPLE_RATE / 1000 + BUS_DYN_SUB / 2) / BUS_DYN_SUB);
+    if (x10ms <= INSTANT_MAX_X10MS) return S823_ONE;
+    const int32_t ln_10_x10ms_per_second = (int32_t)(LN_10 * X10MS_PER_SECOND + 0.5);
+    int64_t subblock_over_time_constant_q30 =
+        ((int64_t)DYN_SUBBLOCK_FRAMES * ln_10_x10ms_per_second << 30) / ((int64_t)AMY_SAMPLE_RATE * x10ms);
+    return s823_from_q30(dyn_one_minus_exp_neg_q30(subblock_over_time_constant_q30));
+}
+
+static int32_t subblocks_nearest(int32_t ms)
+{
+    int64_t frames = (int64_t)ms * AMY_SAMPLE_RATE / 1000;
+    return (int32_t)((frames + DYN_SUBBLOCK_FRAMES / 2) / DYN_SUBBLOCK_FRAMES);
+}
+
+bool dyn_env_reload_settings(dyn_env_t *env, uint8_t env_owner)
+{
+    _Atomic int32_t *shared = g_dyn_ui_to_render.env[env_owner];
+    int32_t attack_x10ms = dyn_load(&shared[BUS_DYN_ENV_ATTACK_X10MS]);
+    int32_t hold_ms      = dyn_load(&shared[BUS_DYN_ENV_HOLD_MS]);
+    int32_t release_ms   = dyn_load(&shared[DYN_ENV_RELEASE_IN_FORCE_MS]);
+    if (env->loaded && attack_x10ms == env->attack_x10ms && hold_ms == env->hold_ms &&
+        release_ms == env->release_ms)
+        return false;
+    env->loaded = true;
+    env->attack_x10ms = attack_x10ms;
+    env->hold_ms = hold_ms;
+    env->release_ms = release_ms;
+    env->attack_coef = coef_covering_nine_tenths_in(attack_x10ms);
+    env->release_coef = coef_covering_nine_tenths_in(release_ms * X10MS_PER_MS);
+    env->hold_subblocks = subblocks_nearest(hold_ms);
     return true;
 }

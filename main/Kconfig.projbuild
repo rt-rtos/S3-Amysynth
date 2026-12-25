@@ -71,7 +71,7 @@ config RENDER_CLOCK_I2S_ENABLE
         before a write blocks, trading the GPTimer path's strict zero-slack
         pacing for extra scheduling headroom against a transient overrun.
         One consequence: the GPTimer path's counting overrun signal
-        (render_clock_wait() returning >1) does not exist here --
+        (render_clock_wait_elapsed_periods() returning >1) does not exist here --
         this backend always returns 1, so s_render_overruns stays 0
         regardless of actual render-task headroom.
 

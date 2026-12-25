@@ -14,7 +14,7 @@ audio interface required.
   `MALLOC_CAP_SPIRAM`), decoupling the real-time producer from the USB
   consumer with no mutex.
 - **Real-time-safe drop policy**: writes are all-or-nothing; when the ring is
-  full a whole block is dropped (`ESP_ERR_NO_MEM`) rather than splicing a
+  full a whole block is dropped (`USB_AUDIO_ERR_RING_FULL`) rather than splicing a
   partial block or blocking the render task.
 - **Async source, never padded**: the input callback returns only the audio
   the ring actually holds. A short return is the contract, not a fault - it is
@@ -60,20 +60,20 @@ sequenceDiagram
 
     loop every render block (5333 us)
         Producer->>Producer: amy_update() renders 256-sample block
-        Producer->>Ring: usb_audio_write_stereo(block, 256) [all-or-nothing]
+        Producer->>Ring: usb_audio_write_from_render_task(block, 256) [all-or-nothing]
         alt no host pull within 200 ms
             Ring-->>Producer: ESP_OK, nothing stored
         else space available
             Ring-->>Producer: write accepted
         else ring full
-            Ring-->>Producer: ESP_ERR_NO_MEM
+            Ring-->>Producer: USB_AUDIO_ERR_RING_FULL
             note over Producer: block dropped (ring_overrun++)<br/>render clock phase preserved
         end
     end
 
     loop usb_mic_task cycle
         Mic->>FIFO: tu_fifo_remaining() -> whole-frame room
-        Mic->>Ring: uac_input_cb(buf, room)
+        Mic->>Ring: uac_supply_rendered_audio_cb(dst, room)
         Ring-->>Mic: only the audio on hand (short return is normal)
         Mic->>FIFO: tud_audio_write(bytes_read)
     end
@@ -101,10 +101,8 @@ Two of them are written today:
 | `render_overrun` | render task, Core 1 | the render clock reported more than one elapsed tick |
 
 `wire_zlp` is meant to count zero-length packets (endpoint FIFO empty at
-load time - genuine starvation under the async-source pull), but its only
-writer, the `tud_audio_tx_done_post_load_cb` override in `usb_audio.c`, is a
-TinyUSB 0.17 hook that 0.19 no longer calls; the linker discards it, so the
-counter reads 0 regardless. Treat its zero as "not measured", not "did not
+load time - genuine starvation under the async-source pull), but nothing
+writes it, so it always reads 0. Treat its zero as "not measured", not "did not
 happen". The counters are also blind to anything that blocks in ISR context, which no
 counter on a task can see.
 
@@ -113,10 +111,10 @@ counter on a task can see.
 | Function | Purpose |
 | --- | --- |
 | `usb_audio_init()` | Allocate the ring (PSRAM) and start the UAC device |
-| `usb_audio_write_stereo(samples, frames)` | Push one interleaved stereo block; all-or-nothing; `ESP_OK` without storing while no host is consuming |
-| `usb_audio_consumer_active()` | True while the host is actually draining the stream |
+| `usb_audio_write_from_render_task(interleaved_stereo, num_frames)` | Push one interleaved stereo block; all-or-nothing; `ESP_OK` without storing while no host is consuming |
+| `usb_audio_host_is_recording()` | True while the host is actually draining the stream |
 | `usb_audio_peek_levels(n, &peak, &mean, &idx)` | Peak and mean \|sample\| behind the write index, lock-free, for a reader outside the SPSC pair; compiled only with `CONFIG_OUTPUT_WATCHDOG` |
-| `usb_audio_diag_get_snapshot()` | Diagnostics snapshot: fill / peak / write / drop counters need `CONFIG_USB_AUDIO_DIAGNOSTICS`; the `dropout_stats` mirrors in the same struct are valid in every build |
+| `usb_audio_diag_get_snapshot()` | Diagnostics snapshot: the current fill level is valid in every build; peak / write / drop counters need `CONFIG_USB_AUDIO_DIAGNOSTICS` |
 
 ## How the project drives it
 
@@ -126,10 +124,10 @@ calls `amy_update()`, and pushes the finished block:
 
 ```c
 // inside amy_usb_render_task (main.c), once per render-clock wake
-uint32_t ticks = render_clock_wait();           // strict 1:1 pacing
+uint32_t ticks = render_clock_wait_elapsed_periods();           // strict 1:1 pacing
 int16_t *block = amy_update();                  // renders AMY_BLOCK_SIZE frames
 if (block != NULL &&
-    usb_audio_write_stereo(block, AMY_BLOCK_SIZE) == ESP_ERR_NO_MEM) {
+    usb_audio_write_from_render_task(block, AMY_BLOCK_SIZE) == USB_AUDIO_ERR_RING_FULL) {
     // whole block dropped; the loop never blocks or re-renders, so AMY's
     // sample clock stays locked to real time
 }

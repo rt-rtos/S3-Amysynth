@@ -1,16 +1,27 @@
 #include <stdbool.h>
 #include "midi_core.h"
 
-/* Standard MIDI 1.0 stream parser with running status. The messages listed in
- * midi_core.h reach the sink; the dropped ones are still consumed, since a
- * dropped-but-unparsed message would desync running status. No allocation,
- * locks or logging: runs on the transport's task inside the note path. */
+enum {
+    MIDI_STATUS_BIT       = 0x80,
+    MIDI_NOTE_OFF         = 0x80,
+    MIDI_NOTE_ON          = 0x90,
+    MIDI_CONTROL_CHANGE   = 0xB0,
+    MIDI_PROGRAM_CHANGE   = 0xC0,
+    MIDI_CHANNEL_PRESSURE = 0xD0,
+    MIDI_PITCH_BEND       = 0xE0,
+    MIDI_SYSTEM_FIRST     = 0xF0,
+    MIDI_SYSEX_START      = 0xF0,
+    MIDI_SYSEX_END        = 0xF7,
+    MIDI_REALTIME_FIRST   = 0xF8,
+};
+
+#define NO_RUNNING_STATUS 0
 
 static const midi_sink_t *s_sink = 0;
 
-static uint8_t s_status   = 0;      /* running status (0 = none) */
-static uint8_t s_d1       = 0;      /* first data byte of the pending message */
-static bool    s_have_d1  = false;
+static uint8_t s_running_status  = NO_RUNNING_STATUS;
+static uint8_t s_first_data_byte = 0;
+static bool    s_have_first_data_byte = false;
 static bool    s_in_sysex = false;
 
 void midi_core_set_sink(const midi_sink_t *sink)
@@ -18,89 +29,113 @@ void midi_core_set_sink(const midi_sink_t *sink)
     s_sink = sink;
 }
 
+static void set_running_status(uint8_t status)
+{
+    s_running_status       = status;
+    s_have_first_data_byte = false;
+}
+
 void midi_core_reset(void)
 {
-    s_status   = 0;
-    s_have_d1  = false;
+    set_running_status(NO_RUNNING_STATUS);
     s_in_sysex = false;
 }
 
-/* Data-byte count for a channel status byte. */
-static uint8_t status_data_len(uint8_t status)
+static uint8_t message_type(uint8_t status)
 {
-    switch (status & 0xF0u) {
-        case 0xC0u:            /* program change   */
-        case 0xD0u:            /* channel pressure */
-            return 1;
+    return status & 0xF0u;
+}
+
+static uint8_t message_channel(uint8_t status)
+{
+    return status & 0x0Fu;
+}
+
+static bool has_single_data_byte(uint8_t status)
+{
+    return message_type(status) == MIDI_PROGRAM_CHANGE
+        || message_type(status) == MIDI_CHANNEL_PRESSURE;
+}
+
+static void dispatch_one_byte_message(uint8_t status, uint8_t data)
+{
+    if (!s_sink) return;
+    uint8_t channel = message_channel(status);
+
+    if (message_type(status) == MIDI_PROGRAM_CHANGE) {
+        if (s_sink->program) s_sink->program(channel, data);
+    } else {
+        if (s_sink->channel_pressure) s_sink->channel_pressure(channel, data);
+    }
+}
+
+static void dispatch_two_byte_message(uint8_t status, uint8_t data1, uint8_t data2)
+{
+    if (!s_sink) return;
+    uint8_t channel = message_channel(status);
+
+    switch (message_type(status)) {
+        case MIDI_NOTE_ON: {
+            uint8_t velocity = data2;
+            if (velocity == 0) {
+                if (s_sink->note_off) s_sink->note_off(channel, data1);
+            } else {
+                if (s_sink->note_on) s_sink->note_on(channel, data1, velocity);
+            }
+            break;
+        }
+        case MIDI_NOTE_OFF:
+            if (s_sink->note_off) s_sink->note_off(channel, data1);
+            break;
+        case MIDI_CONTROL_CHANGE:
+            if (s_sink->cc) s_sink->cc(channel, data1, data2);
+            break;
+        case MIDI_PITCH_BEND:
+            if (s_sink->pitch_bend)
+                s_sink->pitch_bend(channel, (uint16_t)data1 | ((uint16_t)data2 << 7));
+            break;
         default:
-            return 2;
+            break;
+    }
+}
+
+static void handle_status_byte(uint8_t status)
+{
+    bool is_realtime = status >= MIDI_REALTIME_FIRST;
+    if (is_realtime) return;
+
+    if (status == MIDI_SYSEX_END) {
+        s_in_sysex = false;
+    } else if (status >= MIDI_SYSTEM_FIRST) {
+        if (status == MIDI_SYSEX_START) s_in_sysex = true;
+        set_running_status(NO_RUNNING_STATUS);
+    } else {
+        set_running_status(status);
+    }
+}
+
+static void handle_data_byte(uint8_t data)
+{
+    if (s_in_sysex || s_running_status == NO_RUNNING_STATUS) return;
+
+    if (has_single_data_byte(s_running_status)) {
+        dispatch_one_byte_message(s_running_status, data);
+    } else if (!s_have_first_data_byte) {
+        s_first_data_byte      = data;
+        s_have_first_data_byte = true;
+    } else {
+        s_have_first_data_byte = false;
+        dispatch_two_byte_message(s_running_status, s_first_data_byte, data);
     }
 }
 
 void midi_core_feed(const uint8_t *data, size_t len)
 {
     for (size_t i = 0; i < len; i++) {
-        uint8_t b = data[i];
-
-        if (b >= 0xF8u) continue;              /* realtime: transparent, keeps
-                                                * running status intact */
-        if (b & 0x80u) {
-            if (b == 0xF0u) {                  /* sysex start */
-                s_in_sysex = true;
-                s_status   = 0;
-                s_have_d1  = false;
-            } else if (b == 0xF7u) {           /* sysex end */
-                s_in_sysex = false;
-            } else if (b >= 0xF0u) {           /* system common: cancels
-                                                * running status per spec */
-                s_status  = 0;
-                s_have_d1 = false;
-            } else {                           /* channel status */
-                s_status  = b;
-                s_have_d1 = false;
-            }
-            continue;
+        if (data[i] & MIDI_STATUS_BIT) {
+            handle_status_byte(data[i]);
+        } else {
+            handle_data_byte(data[i]);
         }
-
-        /* Data byte. */
-        if (s_in_sysex || s_status == 0) continue;
-
-        uint8_t hi = s_status & 0xF0u;
-        uint8_t ch = s_status & 0x0Fu;
-
-        if (status_data_len(s_status) == 1) {  /* 1-data message complete */
-            if (!s_sink) continue;
-            if (hi == 0xC0u) {
-                if (s_sink->program) s_sink->program(ch, b);
-            } else {
-                if (s_sink->channel_pressure) s_sink->channel_pressure(ch, b);
-            }
-            continue;
-        }
-
-        if (!s_have_d1) {
-            s_d1      = b;
-            s_have_d1 = true;
-            continue;
-        }
-        s_have_d1 = false;                     /* message complete */
-
-        if (!s_sink) continue;
-
-        if (hi == 0x90u) {
-            if (b == 0) {                      /* vel 0 = note-off per spec */
-                if (s_sink->note_off) s_sink->note_off(ch, s_d1);
-            } else {
-                if (s_sink->note_on) s_sink->note_on(ch, s_d1, b);
-            }
-        } else if (hi == 0x80u) {
-            if (s_sink->note_off) s_sink->note_off(ch, s_d1);
-        } else if (hi == 0xB0u) {
-            if (s_sink->cc) s_sink->cc(ch, s_d1, b);
-        } else if (hi == 0xE0u) {
-            if (s_sink->pitch_bend)
-                s_sink->pitch_bend(ch, (uint16_t)s_d1 | ((uint16_t)b << 7));
-        }
-        /* Poly pressure (0xA0): parsed and dropped. */
     }
 }

@@ -1,6 +1,4 @@
-
 #include <stdint.h>
-#include <string.h>
 #include <inttypes.h>
 #include "iot_button.h"
 #include "priv_i2c_u8g2.h"
@@ -8,17 +6,17 @@
 #include "sdkconfig.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "esp_task.h"
 #include "amy.h"
 #include "freertos/queue.h"
 #include "esp_err.h"
+#include "esp_task.h"
 #include "rotary_encoder.h"
 #include "synth_ui.h"
 #include "sequencer_core.h"
-#include "synth_slots.h"      /* SYNTH_SLOT_COUNT for amy_cfg.max_synths */
-#include "fx_bus.h"           /* FX_BUS_COUNT for amy_cfg.max_buses */
-#include "seq_core_config.h"  /* AMY sequencer tag-space layout */
-#include "amy_helpers.h"   /* amy_helpers_set_render_task */
+#include "synth_slots.h"
+#include "fx_bus.h"
+#include "seq_core_config.h"
+#include "amy_helpers.h"
 #include "custompatches/sample_rec.h"
 #include "custompatches/clip_bounce.h"
 #include "bus_dyn.h"
@@ -29,7 +27,6 @@
 #endif
 #include "filter_scope.h"
 #include "usb_audio.h"
-#include "esp_timer.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "render_clock.h"
@@ -46,7 +43,6 @@
 #include "esp_partition.h"
 #include "project_fs.h"
 #include "project_store.h"
-#include "project_snapshot.h"
 #include "midi_core.h"
 #include "midi_map.h"
 #if CONFIG_SYNTH_WIRELESS
@@ -62,25 +58,38 @@
 #define CONFIG_AMYSYNTH_INPUT_DIAGNOSTICS 0
 #endif
 
-static const char *TAG = "main"; // For ESP_LOG and related logs in this file
+static const char *TAG = "main";
 
-// Rotary encoder pins
 #define ENCODER_PIN_A GPIO_NUM_40
 #define ENCODER_PIN_B GPIO_NUM_41
+#define ENCODER_COUNTS_PER_STEP 2
+#define ENCODER_POLL_MS 20
+
+#define IO_CORE 0
+#define RENDER_CORE 1
+
+#define RENDER_TASK_STACK_BYTES 8192
+#define RENDER_PRIORITY_ALONE_ON_CORE 22
+#define RENDER_PRIORITY_ABOVE_ESP_TIMER (ESP_TASK_TIMER_PRIO + 1)
+#define INPUT_TASK_STACK_BYTES 8192
+#define INPUT_TASK_PRIORITY 5
+#define DEFERRED_STARTUP_TASK_STACK_BYTES 2048
+#define DEFERRED_STARTUP_DELAY_MS 1000
+
+#define BUTTON_QUEUE_DEPTH 16
+
+#define AMY_OWN_RENDER_TASKS_OFF 0
+#define AMY_OVERLOAD_RESET_OFF 0.0f
+
+#define RAM_READ_EVERY_BLOCK (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
+#define RAM_LARGE_OR_COLD (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+
 static i2c_u8g2_handle_t s_display;
-static u8g2_t *s_u8g2 = NULL;
+static QueueHandle_t s_button_queue = NULL;
+
 static volatile uint32_t s_last_seq_tick = 0;
 static volatile uint32_t s_seq_tick_hook_count = 0;
 static volatile uint32_t s_render_block_count = 0;
-// Render overruns and USB-ring drops are counted in dropout_stats
-// (diagnostics component) alongside the wire-ZLP counter.
-
-static QueueHandle_t s_button_queue = NULL;
-
-// One press yields up to three queued events per button (my_button_id_t);
-// the queue must absorb a simultaneous burst. Overflow drops (zero-timeout
-// send).
-#define BUTTON_QUEUE_DEPTH 16
 
 typedef struct {
     my_button_id_t id;
@@ -91,14 +100,11 @@ static void main_sequencer_tick_hook(uint32_t tick_count)
 {
     s_last_seq_tick = tick_count;
     s_seq_tick_hook_count++;
-    /* Per-step trig engine (seq_core_trig.c): must run at sequencer-tick
-     * cadence (not the 20 Hz UI task) so ratchets resolve; no-op unless a
-     * step is decorated. */
-    sequencer_core_service_tick();
+    sequencer_core_on_render_tick();
 }
 
 #if CONFIG_USB_AUDIO_DIAGNOSTICS
-static void main_log_audio_diagnostics(void)
+static void log_usb_audio_diagnostics(void)
 {
     usb_audio_diag_snapshot_t diag;
     usb_audio_diag_get_snapshot(&diag);
@@ -113,77 +119,56 @@ static void main_log_audio_diagnostics(void)
 }
 #endif
 
+static void count_and_skip_missed_periods(uint32_t periods_elapsed)
+{
+    if (unlikely(periods_elapsed > 1)) {
+        dropout_count_render_overrun(periods_elapsed - 1);
+    }
+}
+
 static void amy_usb_render_task(void *arg) {
     (void)arg;
 
-    // Master clock: a GPTimer fires every block period (256 samples @ 48 kHz
-    // = 5333.33 us); CONFIG_RENDER_CLOCK_I2S_ENABLE swaps in an I2S-DMA-paced
-    // backend (render_clock.h). Started inside the task so either backend's
-    // ISR registers on the render core.
-    if (render_clock_start(AMY_BLOCK_SIZE, AMY_SAMPLE_RATE) != ESP_OK) {
+    if (render_clock_start_for_calling_task(AMY_BLOCK_SIZE, AMY_SAMPLE_RATE) != ESP_OK) {
         ESP_LOGE(TAG, "render_clock_start failed; render task aborting");
         vTaskDelete(NULL);
         return;
     }
 
     while (1) {
-        // STRICT 1:1: render exactly one block even after an overrun (ticks
-        // > 1), so amy_sysclock-derived tempo can't drift. The USB ring
-        // absorbs jitter; it is not a catch-up queue.
-        uint32_t ticks = render_clock_wait();
-        if (unlikely(ticks > 1)) {
-            dropout_count_render_overrun(ticks - 1);  // diagnostic only
-        }
+        count_and_skip_missed_periods(render_clock_wait_elapsed_periods());
 
         render_stats_block_begin();
-        uint32_t tick_hooks_pre = s_seq_tick_hook_count;
+        uint32_t seq_ticks_before_block = s_seq_tick_hook_count;
 
-        int16_t *block = amy_update();           // synthesizes everything / advances AMY sample clock
+        int16_t *block = amy_update();
         if (likely(block != NULL)) {
             s_render_block_count++;
 
-            // Runtime PCM sampler: non-blocking no-op unless a recording is
-            // armed. Must run after amy_update() releases amy_queue_lock.
-            sample_rec_render_tick(block, AMY_BLOCK_SIZE);
-            // Loop bounce: same rule, no-op while idle.
-            clip_bounce_render_tick(block, AMY_BLOCK_SIZE);
-            // Drum cache: counts released sample windows down to their free.
-            drum_cache_render_service();
+            sample_rec_after_amy_update(block, AMY_BLOCK_SIZE);
+            clip_bounce_after_amy_update(block, AMY_BLOCK_SIZE);
+            drum_cache_count_down_unloads_after_amy_update();
 
 #if CONFIG_FILTER_SCOPE
-            // Filter-editor overlay: reads msynth[]/synth[], so it too must
-            // run after amy_update() releases amy_queue_lock. Armed only
-            // while that editor is open.
-            filter_scope_render_tick();
+            filter_scope_measure_after_amy_update();
 #endif
 
 #if CONFIG_USB_AUDIO_BLOCKING_WRITE
-            // Resilient path: retry until the host drains, slaving the synth
-            // to the PC's consumption rate. vTaskDelay(1) waits a full tick
-            // (never floors to 0), so this cannot busy-spin.
-            while (usb_audio_write_stereo(block, AMY_BLOCK_SIZE) == ESP_ERR_NO_MEM) {
+            while (usb_audio_write_from_render_task(block, AMY_BLOCK_SIZE) == USB_AUDIO_ERR_RING_FULL) {
                 vTaskDelay(1);
             }
 #else
-            // Real-time path: all-or-nothing write; a full ring drops the
-            // whole block to keep AMY phase-aligned, with no backoff (the
-            // GPTimer already paces us). Counted as a drop only while a host
-            // is actually consuming.
-            if (unlikely(usb_audio_write_stereo(block, AMY_BLOCK_SIZE) == ESP_ERR_NO_MEM)
-                && usb_audio_consumer_active()) {
+            if (unlikely(usb_audio_write_from_render_task(block, AMY_BLOCK_SIZE) == USB_AUDIO_ERR_RING_FULL)
+                && usb_audio_host_is_recording()) {
                 dropout_count_ring_overrun();
             }
 #endif
         }
-        // Measures the full block's work (DSP + sampler/scope hooks + USB
-        // ring write); the seq-tick flag feeds the worst-block snapshot.
-        render_stats_block_end(s_seq_tick_hook_count != tick_hooks_pre);
+        const bool seq_ticked_in_block = s_seq_tick_hook_count != seq_ticks_before_block;
+        render_stats_block_end(seq_ticked_in_block);
     }
 }
 
-// Runs the full per-screen dispatch in task context. iot_button delivers on
-// the esp_timer task, whose stack and latency budget can't carry the heavy
-// editor/screen branches; the callback below only enqueues.
 static void button_handler_task(void *pvParameters)
 {
     (void)pvParameters;
@@ -195,25 +180,32 @@ static void button_handler_task(void *pvParameters)
     }
 }
 
-/* Harness injection hooks (see harness.h for the contract). The button hook
- * posts to the SAME queue as the physical callback below - same message,
- * same drop-on-full policy, same consumer task - so injected events are
- * indistinguishable at the seam. */
+static bool has_button_task(void)
+{
+    return s_button_queue != NULL;
+}
+
+static void queue_button_event_in_order_or_drop(my_button_id_t button, button_event_t event)
+{
+    const button_msg_t msg = { .id = button, .event = event };
+    const TickType_t no_wait = 0;
+    (void)xQueueSend(s_button_queue, &msg, no_wait);
+}
+
 static void harness_inject_button_hook(int button_id, harness_btn_act_t act)
 {
-    if (button_id < 0 || button_id >= MY_BUTTON_MAX || s_button_queue == NULL) {
+    if (button_id < 0 || button_id >= MY_BUTTON_COUNT || !has_button_task()) {
         return;
     }
-    button_event_t ev;
+    button_event_t event;
     switch (act) {
-        case HARNESS_BTN_DOWN:  ev = BUTTON_PRESS_DOWN;      break;
-        case HARNESS_BTN_UP:    ev = BUTTON_PRESS_UP;        break;
-        case HARNESS_BTN_CLICK: ev = BUTTON_SINGLE_CLICK;    break;
-        case HARNESS_BTN_LONG:  ev = BUTTON_LONG_PRESS_START; break;
+        case HARNESS_BTN_DOWN:  event = BUTTON_PRESS_DOWN;       break;
+        case HARNESS_BTN_UP:    event = BUTTON_PRESS_UP;         break;
+        case HARNESS_BTN_CLICK: event = BUTTON_SINGLE_CLICK;     break;
+        case HARNESS_BTN_LONG:  event = BUTTON_LONG_PRESS_START; break;
         default: return;
     }
-    button_msg_t msg = { .id = (my_button_id_t)button_id, .event = ev };
-    (void)xQueueSend(s_button_queue, &msg, 0);
+    queue_button_event_in_order_or_drop((my_button_id_t)button_id, event);
 }
 
 static void harness_inject_encoder_hook(long steps)
@@ -221,243 +213,182 @@ static void harness_inject_encoder_hook(long steps)
     input_dispatch_encoder_steps(steps);
 }
 
-// Thin enqueue shim on the esp_timer task. Inline fallback only if the queue
-// was never created — never on a full queue, since that would reorder presses
-// (a drop is less harmful than reordering).
-static void main_button_event_cb(my_button_id_t button_id, button_event_t event, void *user_data)
+static bool is_dispatched_event(button_event_t event)
+{
+    return event == BUTTON_PRESS_DOWN || event == BUTTON_PRESS_UP ||
+           event == BUTTON_SINGLE_CLICK || event == BUTTON_LONG_PRESS_START;
+}
+
+static void button_event_cb_in_esp_timer_task(my_button_id_t button_id, button_event_t event,
+                                              void *user_data)
 {
     (void)user_data;
 
-    if (event != BUTTON_PRESS_DOWN && event != BUTTON_PRESS_UP &&
-        event != BUTTON_SINGLE_CLICK && event != BUTTON_LONG_PRESS_START) {
-        return;
-    }
+    if (!is_dispatched_event(event)) return;
 
-    if (s_button_queue != NULL) {
-        button_msg_t msg = { .id = button_id, .event = event };
-        (void)xQueueSend(s_button_queue, &msg, 0);
+    if (has_button_task()) {
+        queue_button_event_in_order_or_drop(button_id, event);
     } else {
         input_dispatch_button(button_id, event);
     }
 }
 
-
 static void encoder_task(void *pvParameters)
 {
-    rotary_encoder_handle_t enc = (rotary_encoder_handle_t)pvParameters;
-    long prev = rotary_encoder_get_count(enc);
-    static long enc_accum = 0; // sub-step accumulator (2 raw ticks = 1 action)
+    rotary_encoder_handle_t encoder = (rotary_encoder_handle_t)pvParameters;
+    long last_count = rotary_encoder_get_count(encoder);
+    long pending_counts = 0;
     for (;;) {
-        long cur = rotary_encoder_get_count(enc);
-        
-        if (cur != prev) {
-            long delta = cur - prev;
-#if CONFIG_AMYSYNTH_INPUT_DIAGNOSTICS
-            ESP_LOGI(TAG,
-                     "encoder count=%ld (delta=%ld)",
-                     (long)cur, (long)(delta));
-#endif
-            prev = cur;
+        const long count = rotary_encoder_get_count(encoder);
 
-            enc_accum += delta;
-            long steps = enc_accum / 2; // require 2 raw ticks per action
-            enc_accum %= 2;
+        if (count != last_count) {
+            const long delta = count - last_count;
+#if CONFIG_AMYSYNTH_INPUT_DIAGNOSTICS
+            ESP_LOGI(TAG, "encoder count=%ld (delta=%ld)", count, delta);
+#endif
+            last_count = count;
+
+            pending_counts += delta;
+            const long steps = pending_counts / ENCODER_COUNTS_PER_STEP;
+            pending_counts %= ENCODER_COUNTS_PER_STEP;
             if (steps != 0) {
                 input_dispatch_encoder_steps(steps);
             }
         }
 
-        vTaskDelay(pdMS_TO_TICKS(20));  // Poll at 50Hz
+        vTaskDelay(pdMS_TO_TICKS(ENCODER_POLL_MS));
     }
 }
 
-static void encoder_init_task(void *pvParameters)
+static void start_encoder(void)
 {
-    (void)pvParameters;
-    // Delay init to avoid early-boot conflicts (PSRAM, console pins, etc.)
-    vTaskDelay(pdMS_TO_TICKS(1000));
-
-    ESP_LOGI(TAG, "[encoder_init] starting after delay");
-
-    rotary_encoder_config_t enc_cfg = rotary_encoder_default_config(ENCODER_PIN_A, ENCODER_PIN_B);
-    rotary_encoder_handle_t enc = NULL;
-    esp_err_t err = rotary_encoder_new_with_config(&enc_cfg, &enc);
+    rotary_encoder_config_t config = rotary_encoder_default_config(ENCODER_PIN_A, ENCODER_PIN_B);
+    rotary_encoder_handle_t encoder = NULL;
+    esp_err_t err = rotary_encoder_new_with_config(&config, &encoder);
     ESP_LOGI(TAG, "[encoder_init] rotary_encoder_new_with_config returned %d", err);
-    if (err == ESP_OK && enc) {
-        // 8192: sized when the patch-toggle gesture ran amy_parse_message's
-        // ~3.4 KB frame inline on this stack (4096 overflowed); not
-        // re-measured since the ingest pump took the parse. Pinned to Core 0
-        // so the poll never jitters the Core 1 DSP.
-        xTaskCreatePinnedToCore(encoder_task,
-             "encoder_task",
-             8192,
-             enc,
-             5,
-              NULL,
-              0);
+    if (err == ESP_OK && encoder) {
+        xTaskCreatePinnedToCore(encoder_task, "encoder_task", INPUT_TASK_STACK_BYTES,
+                                encoder, INPUT_TASK_PRIORITY, NULL, IO_CORE);
     }
+}
 
-    // Status LED last, from this Core-0 init task (the RMT backend allocates
-    // its interrupt on the calling core - keep it off the DSP core), and
-    // before the heap baseline so its small allocations are part of it.
-    status_led_start();
-
-    // One-time post-init heap baseline (deliberately not Kconfig-gated): this
-    // runs last in init, so free-internal here is the steady-state figure
-    // placement decisions budget against. Piggybacks on this dying init task.
+static void log_heap_after_init(void)
+{
     ESP_LOGI(TAG,
              "post-init heap: internal free=%u largest=%u min_free=%u | psram free=%u",
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+}
 
-    // Where the notable allocations actually landed. Same reasoning as the
-    // baseline above: init is done, and placement does not change after this,
-    // so once here beats polling.
+static void deferred_startup_task(void *pvParameters)
+{
+    (void)pvParameters;
+    vTaskDelay(pdMS_TO_TICKS(DEFERRED_STARTUP_DELAY_MS));
+    ESP_LOGI(TAG, "[encoder_init] starting after delay");
+
+    start_encoder();
+    status_led_start();
+
+    log_heap_after_init();
     diag_mem_report();
 
     vTaskDelete(NULL);
 }
 
 #ifdef GAMMA9001
-/* Bind the 'drums' partition (gamma9001 PCM presets 256-391) to the drum
- * cache, which windows the presets in use into PSRAM on demand. The blob
- * itself stays in flash: neither mapped (PSRAM XIP leaves the MMU no room
- * for 3.6 MB) nor copied. All failure paths are non-fatal: those presets
- * just stay disabled. */
+static bool is_erased_or_unreadable(const esp_partition_t *partition)
+{
+    const uint16_t erased_flash = 0xFFFFu;
+    uint16_t head[4];
+    if (esp_partition_read(partition, 0, head, sizeof(head)) != ESP_OK) return true;
+    return head[0] == erased_flash && head[1] == erased_flash &&
+           head[2] == erased_flash && head[3] == erased_flash;
+}
+
 static void gamma9001_pcm_mount(void)
 {
-    const esp_partition_t *part = esp_partition_find_first(
+    const esp_partition_t *partition = esp_partition_find_first(
         ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "drums");
-    if (part == NULL) {
+    if (partition == NULL) {
         ESP_LOGW(TAG, "gamma9001: no 'drums' partition; PCM presets 256+ unavailable");
         return;
     }
 
-    /* A never-flashed partition reads all 0xFF; don't play noise. */
-    uint16_t probe[4];
-    if (esp_partition_read(part, 0, probe, sizeof(probe)) != ESP_OK ||
-        (probe[0] == 0xFFFFu && probe[1] == 0xFFFFu &&
-         probe[2] == 0xFFFFu && probe[3] == 0xFFFFu)) {
+    if (is_erased_or_unreadable(partition)) {
         ESP_LOGW(TAG, "gamma9001: 'drums' partition is blank (flash drums.bin); "
                       "PCM presets 256+ unavailable");
         return;
     }
 
-    size_t bytes = amy_gamma9001_pcm_bytes();
-    if (bytes == 0 || bytes > part->size) {
+    const size_t pcm_bytes = amy_gamma9001_pcm_bytes();
+    if (pcm_bytes == 0 || pcm_bytes > partition->size) {
         ESP_LOGW(TAG, "gamma9001: blob size %u exceeds partition (%u); "
                       "PCM presets 256+ unavailable",
-                 (unsigned)bytes, (unsigned)part->size);
+                 (unsigned)pcm_bytes, (unsigned)partition->size);
         return;
     }
 
-    drum_cache_init(part);
+    drum_cache_init(partition);
     ESP_LOGI(TAG, "gamma9001: 'drums' partition mounted (%u KB); presets window into PSRAM on demand",
-             (unsigned)(bytes / 1024u));
+             (unsigned)(pcm_bytes / 1024u));
 }
-#endif /* GAMMA9001 */
+#endif
 
-void app_main(void)
+static u8g2_t *init_display(void)
 {
-   
-    ESP_LOGI(TAG, "Hello world!");
     ESP_LOGI(TAG, "[startup] before i2c_u8g2_init");
-    i2c_u8g2_config_t display_cfg = i2c_u8g2_config_default();
+    i2c_u8g2_config_t config = i2c_u8g2_config_default();
     ESP_LOGI(TAG, "[startup] display i2c cfg: SDA=%d SCL=%d Freq=%d Addr=0x%02X Timeout=%dms",
-             (int)display_cfg.sda_io_num,
-             (int)display_cfg.scl_io_num,
-             (int)display_cfg.scl_speed_hz,
-             (unsigned int)display_cfg.device_address,
-             (int)display_cfg.timeout_ms);
+             (int)config.sda_io_num,
+             (int)config.scl_io_num,
+             (int)config.scl_speed_hz,
+             (unsigned int)config.device_address,
+             (int)config.timeout_ms);
 
-    esp_err_t display_err = i2c_u8g2_init(&s_display, &display_cfg);
-    if (display_err != ESP_OK) {
-        ESP_LOGE(TAG, "[startup] i2c_u8g2_init failed: %s", esp_err_to_name(display_err));
-        return;
+    esp_err_t err = i2c_u8g2_init(&s_display, &config);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "[startup] i2c_u8g2_init failed: %s", esp_err_to_name(err));
+        return NULL;
     }
-    s_u8g2 = i2c_u8g2_get_u8g2(&s_display);
-    if (s_u8g2 == NULL) {
+    u8g2_t *u8g2 = i2c_u8g2_get_u8g2(&s_display);
+    if (u8g2 == NULL) {
         ESP_LOGE(TAG, "[startup] i2c_u8g2_get_u8g2 returned NULL");
-        return;
+        return NULL;
     }
     ESP_LOGI(TAG, "[startup] after i2c_u8g2_init");
+    return u8g2;
+}
 
-  
-    // Configure and start AMY
+static void start_amy_engine(void)
+{
     amy_config_t amy_cfg = amy_default_config();
     amy_cfg.audio = AMY_AUDIO_IS_NONE;
-    /* Our amy_usb_render_task owns the render loop; both must stay 0.
-     * amy_platform_init (i2s.c) spawns esp_render_task under multicore, which
-     * renders half the oscs on Core 0; under multithread it spawns
-     * esp_fill_audio_buffer_task, which notifies the task that called
-     * amy_start (app_main) instead of our render task - permanent deadlock. */
-    amy_cfg.platform.multicore = 0;
-    amy_cfg.platform.multithread = 0;
+    amy_cfg.platform.multicore = AMY_OWN_RENDER_TASKS_OFF;
+    /* Keep multithread off: AMY's fill task would notify app_main, not the render task. */
+    amy_cfg.platform.multithread = AMY_OWN_RENDER_TASKS_OFF;
+    /* AMY bills waits on amy_queue_lock as render load and then resets every voice. */
+    amy_cfg.overload_threshold = AMY_OVERLOAD_RESET_OFF;
+
     amy_cfg.amy_external_sequencer_hook = main_sequencer_tick_hook;
-    /* Bus dynamics at the last bus of each block, then the loop bounce
-     * capture of every source bus (bus_dyn.h); the duck's trigger arrives
-     * as the source synth's note output. */
     amy_cfg.amy_external_bus_postprocess_hook = bus_dyn_bus_hook;
-    amy_cfg.amy_external_cv_output_hook = bus_dyn_cv_hook;
-    /* Every AMY arena gets an explicit cap: CONFIG_SPIRAM_USE_MALLOC is off,
-     * so plain malloc never reaches PSRAM and nothing auto-places by size -
-     * the caps below are the placement decision. Render-hot state stays
-     * internal: synth[]/msynth[], the delta pool and the block buffers are
-     * all dereferenced every block. */
-    amy_cfg.ram_caps_events = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
-    amy_cfg.ram_caps_synth  = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
-    amy_cfg.ram_caps_block  = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
-    amy_cfg.ram_caps_fbl    = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
-    /* Per-osc synthinfo/msynth blocks: read per-BLOCK (control state), not
-     * per-sample - the sample-hot buffers are fbl/block above. The osc arena
-     * grows lazily and frees a voice's oscs on release, and a 25-osc/voice
-     * patch (built-in piano) grows it by ~46 KB in one apply, too much for
-     * the internal pool. PSRAM is cached and per-block access is cheap. */
-    amy_cfg.ram_caps_oscs = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
-    /* Sequencer wire strings are cold control-plane data (read once per
-     * fire, parse is us-scale) - PSRAM-first keeps them out of the internal
-     * pool (~107 KB free post-init); the sites fall back to ram_caps_events
-     * if PSRAM is ever exhausted. */
-    amy_cfg.ram_caps_sequencer = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
-    /* FX delay lines (~108 KB reverb + 256 KB echo) don't fit internal -
-     * pinning them internal made allocation fail (and once crashed on the
-     * NULL deref). PSRAM latency in the FX stage is acceptable. */
-    amy_cfg.ram_caps_delay  = MALLOC_CAP_SPIRAM;
-    /* Sample recordings (~140 KB): not render-hot and too large to spend
-     * internal on. */
-    amy_cfg.ram_caps_sample = MALLOC_CAP_SPIRAM;
-    /* Default 256 covers only layer 0. The tag space is laid out in
-     * seq_core_config.h (sequencer, arp, ratchet trigs, chord one-shots, chord
-     * previews, clip starts) and its top depends on SEQ_CHORD_MAX_NOTES and
-     * CLIP_SLOT_COUNT, so this is derived rather than a literal.
-     * sequencer_add_wire rejects tag >= this, the layout comment requires
-     * two above the top tag, and the drop's four tags hold many events each,
-     * so the pool is SEQ_AMY_SEQUENCE_SLOTS. */
+    amy_cfg.amy_external_cv_output_hook = bus_dyn_hit_velocity_cv_hook;
+
+    amy_cfg.ram_caps_events = RAM_READ_EVERY_BLOCK;
+    amy_cfg.ram_caps_synth = RAM_READ_EVERY_BLOCK;
+    amy_cfg.ram_caps_block = RAM_READ_EVERY_BLOCK;
+    amy_cfg.ram_caps_fbl = RAM_READ_EVERY_BLOCK;
+    amy_cfg.ram_caps_oscs = RAM_LARGE_OR_COLD;
+    amy_cfg.ram_caps_sequencer = RAM_LARGE_OR_COLD;
+    amy_cfg.ram_caps_delay = RAM_LARGE_OR_COLD;
+    amy_cfg.ram_caps_sample = RAM_LARGE_OR_COLD;
+
     amy_cfg.max_sequencer_tags = SEQ_AMY_SEQUENCE_SLOTS;
-    /* Slot map lives in synth_slots.h: statics pack 1..SEQ_MEL_SYNTH_BASE-1, melodic is the
-     * open-ended arena SEQ_MEL_SYNTH_BASE..SYNTH_SLOT_COUNT-1, the shared LFO synths sit
-     * above it. Each LFO synth also takes one voice id from AMY's pool. */
     amy_cfg.max_synths = AMY_SYNTH_COUNT;
-    amy_cfg.max_voices += LFO_SYNTH_MAX;
-    /* One bus per synth group (fx_bus.h): the buses beyond 0 carry a group
-     * only while its Split toggle is on, but the tables are preallocated
-     * either way, so this is a fixed cost, not a per-split one. */
+    amy_cfg.max_voices += LFO_SYNTH_COUNT;
     amy_cfg.max_buses = FX_BUS_COUNT;
-    /* Karplus-Strong: amy_default_config() leaves ks_oscs on, and each KS osc
-     * gets its own ring (AMY_SAMPLE_RATE/55+1 SAMPLEs, ~3.5 KB at 48 kHz) at
-     * its first KS note-on, from ram_caps_oscs, freed with the osc. */
-    /* Disable AMY's CPU-overload failsafe (v1.2.121+): its per-block timing
-     * span wraps amy_render(), whose body holds amy_queue_lock, so time the
-     * render task spends BLOCKED on the lock while the ingest pump applies
-     * patch loads is billed as render load. Sustained patch scrolling pins
-     * the smoothed estimate past the 98% threshold on wall time alone and
-     * the failsafe wipes every osc, note, and sequencer tag out from under
-     * the app. Real overload on this platform is already observable: the
-     * strict 1:1 GPTimer render pacing plus the USB output-level watchdog.
-     * threshold 0 => overload_threshold_us 0 => amy_overload_check no-ops. */
-    amy_cfg.overload_threshold = 0.0f;
+
 #ifdef GAMMA9001
     gamma9001_pcm_mount();
 #endif
@@ -467,42 +398,29 @@ void app_main(void)
     DIAG_HEAP_CHECK("before amy_start");
     amy_start(amy_cfg);
     DIAG_HEAP_CHECK("after amy_start");
+}
 
-    /* App wavetables become AMY memory presets; pcm_init() inside amy_start
-     * empties that list, so this must follow it. */
+static void add_wavetables_to_started_amy(void)
+{
     wavetable_bank_init();
     DIAG_HEAP_CHECK("after wavetable_bank_init");
 #if CONFIG_SYNTH_CUSTOM_WT
-    /* The custom table's preset follows the bank's (wavetable_bank.h). */
     wt_builder_init();
     DIAG_HEAP_CHECK("after wt_builder_init");
 #endif
+}
 
-    // Characterize profiler timestamp cost before the dumps below; compiles
-    // out unless AMY profiling is on.
-    amy_profile_overhead_selftest();
-
-    // Our USB Audio (must be after TinyUSB init)
-    ESP_ERROR_CHECK(usb_audio_init());
-    DIAG_HEAP_CHECK("after usb_audio_init");
-
-    /* Project storage: non-fatal if absent/corrupt. Mounted before
-     * synth_ui_init so the snapshot selftest runs single-threaded against the
-     * boot layers. */
+static void mount_project_storage(void)
+{
     project_fs_init();
     if (project_fs_ok()) project_store_cleanup_tmp();
 #if CONFIG_SYNTH_PROJECT_SELFTEST
     project_store_selftest();
 #endif
+}
 
-    /* synth_ui_init adds the boot layers (drum + first melodic) itself,
-     * single-threaded on this task's stack, before the UI task starts. */
-    synth_ui_init(s_u8g2);
-    DIAG_HEAP_CHECK("after synth_ui_init");
-
-    /* Wire the MIDI sink: notes go to the live-play voice, everything else
-     * to the map (midi_map.h). midi_core and wireless know nothing of
-     * synth_core (P4 portability seam). */
+static void connect_midi_and_radio(void)
+{
     static const midi_sink_t s_midi_sink = {
 #if CONFIG_SYNTH_WIRELESS
         .note_on  = live_play_note_on,
@@ -515,133 +433,136 @@ void app_main(void)
     };
     midi_core_set_sink(&s_midi_sink);
 #if CONFIG_SYNTH_WIRELESS
-    /* Stop/disconnect hooks release held notes (stuck-note safety). Radio
-     * sessions start on demand from the Wireless menu page. */
     static const radio_hooks_t s_radio_hooks = {
-        .session_start   = live_play_ensure_ready,
-        .session_stop    = live_play_all_notes_off,
-        .peer_disconnect = live_play_all_notes_off,
+        .session_start                    = live_play_ensure_ready,
+        .session_stop                     = live_play_all_notes_off,
+        .peer_disconnect_on_ble_host_task = live_play_all_notes_off,
     };
     radio_manager_init(&s_radio_hooks);
 #endif
-    ESP_LOGI(TAG, "[startup] after amy_start");
-    
-    TaskHandle_t amy_render_task_handle = NULL;
-    BaseType_t render_task_ok;
+}
+
+static BaseType_t create_render_task(UBaseType_t priority, BaseType_t core, TaskHandle_t *task)
+{
+    return xTaskCreatePinnedToCore(amy_usb_render_task, "amy_render", RENDER_TASK_STACK_BYTES,
+                                   NULL, priority, task, core);
+}
+
+static void start_render_task(void)
+{
+    TaskHandle_t render_task = NULL;
 #if CONFIG_FREERTOS_UNICORE
-    render_task_ok = xTaskCreatePinnedToCore(amy_usb_render_task,
-         "amy_render",
-         8192,
-         NULL,
-         23,
-         &amy_render_task_handle,
-         0);
+    BaseType_t created = create_render_task(RENDER_PRIORITY_ABOVE_ESP_TIMER, IO_CORE, &render_task);
 #else
-    // All synthesis runs inside amy_update() in this task; pin it to Core 1,
-    // away from USB and esp_timer on Core 0.
-    render_task_ok = xTaskCreatePinnedToCore(amy_usb_render_task,
-         "amy_render",
-         8192,
-          NULL,
-          22,
-          &amy_render_task_handle,
-          1); 
+    BaseType_t created = create_render_task(RENDER_PRIORITY_ALONE_ON_CORE, RENDER_CORE, &render_task);
 #endif
-    if (render_task_ok != pdPASS) {
-        ESP_LOGW(TAG, "amy_render pinned task create failed (%ld), retrying on core 0", (long)render_task_ok);
-        render_task_ok = xTaskCreatePinnedToCore(amy_usb_render_task,
-             "amy_render",
-             8192,
-             NULL,
-             22,
-             &amy_render_task_handle,
-             0);
+    if (created != pdPASS) {
+        ESP_LOGW(TAG, "amy_render pinned task create failed (%ld), retrying on core 0", (long)created);
+        created = create_render_task(RENDER_PRIORITY_ALONE_ON_CORE, IO_CORE, &render_task);
     }
-    if (render_task_ok != pdPASS) {
-        ESP_LOGE(TAG, "amy_render task create failed (%ld)", (long)render_task_ok);
+    if (created != pdPASS) {
+        ESP_LOGE(TAG, "amy_render task create failed (%ld)", (long)created);
     }
-    /* Debug builds assert no ingress helper runs on the render body. */
-    amy_helpers_set_render_task(amy_render_task_handle);
+    amy_helpers_forbid_sends_from_task(render_task);
+}
 
-    ESP_LOGI(TAG, "AMY + USB Audio ready (48 kHz stereo to PC)");
-
-    // Initialize push buttons (pins: my_buttons.c)
-    ESP_LOGI(TAG, "[startup] before my_buttons_init");
+static void start_button_task(void)
+{
     s_button_queue = xQueueCreate(BUTTON_QUEUE_DEPTH, sizeof(button_msg_t));
     if (s_button_queue == NULL) {
         ESP_LOGW(TAG, "Button queue creation failed; callbacks will run inline");
-    } else {
-        // 8192: sized when the patch-toggle path ran amy_parse_message's
-        // ~3.4 KB frame inline (4096 overflowed, as for encoder_task); not
-        // re-measured since the ingest pump took the parse.
-        if (xTaskCreatePinnedToCore(button_handler_task,
-             "button_task",
-             8192,
-             NULL,
-              5,
-              NULL,
-            0) != pdPASS) {
-            ESP_LOGW(TAG, "Button handler task creation failed");
-            vQueueDelete(s_button_queue);
-            s_button_queue = NULL;
-        }
+        return;
     }
-    DIAG_HEAP_CHECK("before my_buttons_init");
-    esp_err_t btn_err = my_buttons_init();
-    if (btn_err != ESP_OK) {
-        ESP_LOGE(TAG, "my_buttons_init failed: %s", esp_err_to_name(btn_err));
-    } else {
-        ESP_LOGI(TAG, "[startup] after my_buttons_init");
-        my_buttons_register_cb(main_button_event_cb, NULL);
+    if (xTaskCreatePinnedToCore(button_handler_task, "button_task", INPUT_TASK_STACK_BYTES,
+                                NULL, INPUT_TASK_PRIORITY, NULL, IO_CORE) != pdPASS) {
+        ESP_LOGW(TAG, "Button handler task creation failed");
+        vQueueDelete(s_button_queue);
+        s_button_queue = NULL;
     }
+}
 
-    // UART0 input, last among input paths: project_xfer's reader takes
-    // project-transfer lines and hands the rest to the serial harness, whose
-    // hooks need the button queue above. Degrade to "no transfer, no
-    // harness" on failure. The harness parts compile to nothing when it is
-    // off (harness_handle_line and harness_init are no-op stubs there).
+static void start_buttons(void)
+{
+    ESP_LOGI(TAG, "[startup] before my_buttons_init");
+    start_button_task();
+    DIAG_HEAP_CHECK("before my_buttons_init");
+    esp_err_t err = my_buttons_init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "my_buttons_init failed: %s", esp_err_to_name(err));
+        return;
+    }
+    ESP_LOGI(TAG, "[startup] after my_buttons_init");
+    my_buttons_set_event_cb(button_event_cb_in_esp_timer_task, NULL);
+}
+
+static void start_uart0_commands(void)
+{
     static const harness_hooks_t s_harness_hooks = {
         .inject_button        = harness_inject_button_hook,
         .inject_encoder_steps = harness_inject_encoder_hook,
     };
-    if (project_xfer_init(harness_handle_line) == ESP_OK) {
+    if (project_xfer_start_uart0_reader(harness_handle_line) == ESP_OK) {
         harness_init(&s_harness_hooks);
     } else {
         ESP_LOGW(TAG, "UART0 reader init failed; no project transfer or harness");
     }
+}
 
-    // External control module on UART1; without it the firmware runs as
-    // before (ext_ctrl.h).
-    (void)ext_ctrl_init();
+static void log_report_header(void)
+{
+    dropout_stats_t drops;
+    dropout_stats_get(&drops);
+    /* Log parsers match this line; keep its wording, field order and first place. */
+    ESP_LOGI(TAG,
+             "Main loop idle... seq_tick=%" PRIu32 " tick_hook_calls=%" PRIu32 " render_blocks=%" PRIu32 " render_overruns=%" PRIu32 " usb_drops=%" PRIu32 " render_sysclock_ms=%" PRIu32,
+             s_last_seq_tick, s_seq_tick_hook_count, s_render_block_count,
+             drops.render_overrun, drops.ring_overrun, amy_sysclock());
+}
 
-    // Defer rotary encoder init to a task to avoid early-boot conflicts.
-    xTaskCreatePinnedToCore(encoder_init_task,
-         "encoder_init_task",
-         2048,
-         NULL,
-         5,
-         NULL,
-        0);
-
-    ESP_LOGI(TAG, "Main loop started.");
-   
-    // Idle diagnostics loop. The heartbeat line stays here because it reports
-    // this file's own counters, and the log parser treats it as the marker that
-    // opens a reporting window - it must come first. Everything after it is
-    // whatever the diagnostics component has registered.
+static void run_diagnostics_loop(void)
+{
     diag_init();
 #if CONFIG_USB_AUDIO_DIAGNOSTICS
-    diag_register_reporter("usb-audio", main_log_audio_diagnostics);
+    diag_register_reporter("usb-audio", log_usb_audio_diagnostics);
 #endif
-    const uint32_t idle_loop_ms = diag_report_interval_ms();
+    const uint32_t report_interval_ms = diag_report_interval_ms();
     while (1) {
-        dropout_stats_t drops;
-        dropout_stats_get(&drops);
-        ESP_LOGI(TAG,
-                 "Main loop idle... seq_tick=%" PRIu32 " tick_hook_calls=%" PRIu32 " render_blocks=%" PRIu32 " render_overruns=%" PRIu32 " usb_drops=%" PRIu32 " render_sysclock_ms=%" PRIu32,
-                 s_last_seq_tick, s_seq_tick_hook_count, s_render_block_count, drops.render_overrun, drops.ring_overrun,
-                 /* computed on demand here, not per render block */ amy_sysclock());
+        log_report_header();
         diag_report_all();
-        vTaskDelay(pdMS_TO_TICKS(idle_loop_ms));
+        vTaskDelay(pdMS_TO_TICKS(report_interval_ms));
     }
+}
+
+void app_main(void)
+{
+    ESP_LOGI(TAG, "Hello world!");
+    u8g2_t *display = init_display();
+    if (display == NULL) return;
+
+    start_amy_engine();
+    add_wavetables_to_started_amy();
+    amy_profile_log_timer_overhead();
+
+    ESP_ERROR_CHECK(usb_audio_init());
+    DIAG_HEAP_CHECK("after usb_audio_init");
+
+    mount_project_storage();
+
+    synth_ui_init(display);
+    DIAG_HEAP_CHECK("after synth_ui_init");
+
+    connect_midi_and_radio();
+    ESP_LOGI(TAG, "[startup] after amy_start");
+
+    start_render_task();
+    ESP_LOGI(TAG, "AMY + USB Audio ready (48 kHz stereo to PC)");
+
+    start_buttons();
+    start_uart0_commands();
+    (void)ext_ctrl_init();
+    xTaskCreatePinnedToCore(deferred_startup_task, "encoder_init_task",
+                            DEFERRED_STARTUP_TASK_STACK_BYTES, NULL, INPUT_TASK_PRIORITY, NULL, IO_CORE);
+
+    ESP_LOGI(TAG, "Main loop started.");
+    run_diagnostics_loop();
 }

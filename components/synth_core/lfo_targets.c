@@ -1,35 +1,67 @@
 #include "lfo_targets.h"
-#include "sequencer_core.h"   /* SEQ_PATCH_* ranges */
+#include "sequencer_core.h"
 
-/* Osc layouts per family: lfo_targets.h. */
-bool lfo_targets_of_patch(uint16_t patch, lfo_target_map_t *out)
+#define OSC_BIT(osc) ((uint16_t)(1u << (osc)))
+#define NO_OSCS      0u
+
+enum {
+    JUNO_HEAD_OSC,
+    JUNO_PATCH_LFO_OSC,
+    JUNO_PULSE_OSC,
+    JUNO_SAW_OSC,
+    JUNO_SUB_PULSE_OSC,
+    JUNO_NOISE_OSC,
+};
+
+enum { ALGO_CONTROL_OSC };
+
+enum { BASS_FIRST_OSC, BASS_SECOND_OSC };
+
+enum { ADDITIVE_PARENT_OSC };
+
+static const lfo_target_map_t JUNO_TARGETS = {
+    .filter_amp_pan_dist_osc_mask = OSC_BIT(JUNO_HEAD_OSC),
+    .pitch_osc_mask = OSC_BIT(JUNO_PULSE_OSC) | OSC_BIT(JUNO_SAW_OSC) | OSC_BIT(JUNO_SUB_PULSE_OSC),
+    .scan_osc_mask  = OSC_BIT(JUNO_PULSE_OSC) | OSC_BIT(JUNO_SUB_PULSE_OSC),
+};
+
+static const lfo_target_map_t ALGO_TARGETS = {
+    .filter_amp_pan_dist_osc_mask = OSC_BIT(ALGO_CONTROL_OSC),
+    .pitch_osc_mask = OSC_BIT(ALGO_CONTROL_OSC),
+    .scan_osc_mask  = NO_OSCS,
+};
+
+static const lfo_target_map_t BASS_TARGETS = {
+    .filter_amp_pan_dist_osc_mask = OSC_BIT(BASS_FIRST_OSC) | OSC_BIT(BASS_SECOND_OSC),
+    .pitch_osc_mask = OSC_BIT(BASS_FIRST_OSC) | OSC_BIT(BASS_SECOND_OSC),
+    .scan_osc_mask  = OSC_BIT(BASS_FIRST_OSC) | OSC_BIT(BASS_SECOND_OSC),
+};
+
+static const lfo_target_map_t ADDITIVE_TARGETS = {
+    .filter_amp_pan_dist_osc_mask = OSC_BIT(ADDITIVE_PARENT_OSC),
+    .pitch_osc_mask = OSC_BIT(ADDITIVE_PARENT_OSC),
+    .scan_osc_mask  = NO_OSCS,
+};
+
+static bool is_dx7_bank_patch(uint16_t patch)
 {
-    lfo_target_map_t m;
-    if (patch < SEQ_PATCH_DX7_BASE) {
-        m = (lfo_target_map_t){ .voice_mask = 0x01u,   /* SILENT head      */
-                                .pitch_mask = 0x1Cu,   /* oscs 2, 3, 4     */
-                                .scan_mask  = 0x14u }; /* pulse oscs 2, 4  */
-    } else if ((patch >= SEQ_PATCH_DX7_BASE && patch <= SEQ_PATCH_DX7_MAX) ||
-               (patch >= SEQ_PATCH_FM_BASE && patch <= SEQ_PATCH_FM_MAX)) {
-        m = (lfo_target_map_t){ .voice_mask = 0x01u,   /* ALGO control osc */
-                                .pitch_mask = 0x01u,
-                                .scan_mask  = 0x00u };
-    } else if (patch >= SEQ_PATCH_BASS_BASE && patch <= SEQ_PATCH_BASS_MAX) {
-        m = (lfo_target_map_t){ .voice_mask = 0x03u,   /* oscs 0-1 audible */
-                                .pitch_mask = 0x03u,
-                                .scan_mask  = 0x03u };
-    } else if (patch >= SEQ_PATCH_ADDITIVE_BASE && patch <= SEQ_PATCH_ADDITIVE_MAX) {
-        m = (lfo_target_map_t){ .voice_mask = 0x01u,   /* BYO_PARTIALS parent */
-                                .pitch_mask = 0x01u,
-                                .scan_mask  = 0x00u };
-    } else {
-        return false;
-    }
-    if (out) *out = m;
+    return patch >= SEQ_PATCH_DX7_BASE && patch <= SEQ_PATCH_DX7_MAX;
+}
+
+bool lfo_targets_of_patch(uint16_t patch, lfo_target_map_t *out_or_null)
+{
+    const lfo_target_map_t *targets;
+    if (sequencer_core_is_juno_patch(patch))                                targets = &JUNO_TARGETS;
+    else if (is_dx7_bank_patch(patch) || sequencer_core_is_fm_patch(patch)) targets = &ALGO_TARGETS;
+    else if (sequencer_core_is_bass_patch(patch))                           targets = &BASS_TARGETS;
+    else if (sequencer_core_is_additive_patch(patch))                       targets = &ADDITIVE_TARGETS;
+    else return false;
+
+    if (out_or_null) *out_or_null = *targets;
     return true;
 }
 
-bool lfo_targets_patch_owns_slot0(uint16_t patch)
+bool lfo_targets_patch_has_own_lfo(uint16_t patch)
 {
-    return patch <= SEQ_PATCH_DX7_MAX;   /* Juno 0..127, DX7 bank */
+    return sequencer_core_is_juno_patch(patch) || is_dx7_bank_patch(patch);
 }

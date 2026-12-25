@@ -49,7 +49,7 @@ def stab():
     claim(L, 0, P_SAW_DOWN, SLOT_STAB,
           vp(amp_env=env(2, 200, 0, 150), eg1=env(2, 150, 0, 100),
              flt=filt(FILTER_LPF, 900, 2.5, eg1_cutoff=2.0),
-             mod=lfo(LFO_SINE, NOTE_DIV_4BAR, LFO_TGT_FILTER, depth=60, flt_oct_q=5), trim=0.6),
+             mod=lfo(LFO_SINE, NOTE_DIV_4BAR, LFO_TGT_FILTER, depth=60, filter_quarter_octaves=5), trim=0.6),
           STAB)
     L['patch'] = P_SAW_DOWN
     return L
@@ -62,7 +62,7 @@ def build(mutes=()):
     g = glob(BPM, KEY, SCALE,
              bus0=dict(echo_level=20, echo_feedback=40, echo_tone=-30,
                        reverb_level=18),
-             bus1=dict(eq_low_db=2, bus_dist_type=DIST_CLIP, bus_dist_drive=2, bus_dist_mix=30,
+             bus1=dict(eq_low_db=2, bus_dist_stage_mask=DIST_CLIP, bus_dist_drive=2, bus_dist_mix=30,
                        level=170))
     p = project(g, [drums(), bass(), stab()], chords=CHORDS)
     return apply_mutes(p, PARTS, mutes)

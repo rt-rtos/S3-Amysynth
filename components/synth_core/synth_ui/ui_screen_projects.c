@@ -3,6 +3,8 @@
 #if CONFIG_SYNTH_PROJECT_STORE
 
 #include "synth_ui/synth_ui_internal.h"
+#include "synth_ui/ui_menu_row.h"
+#include "synth_ui/ui_turn.h"
 #include "project_store.h"
 #include "project_fs.h"
 #include "project_snapshot.h"
@@ -11,171 +13,229 @@
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
 #include <stdbool.h>
 
-/* ════════════════════════════════════════════════════════════════════════
- *  PROJECTS PAGE (persistent project storage)
- * ════════════════════════════════════════════════════════════════════════
- * Item model for the Projects page of the menu overlay (page state and input
- * routing live in ui_screen_menu.c, mirroring the global-FX page).
- *
- * Layout: item 0 = Back, item 1 = a read-only storage-usage line, item 2 =
- * "Templates..", items 3..N+2 = one row per slot; the per-slot action flow is
- * in CONTROLS.md. The Templates row swaps the item list for the template
- * list (item 0 = Back to the Templates row, items 1..T = one row per built-in
- * template, project_templates.h), whose only action is Load. There is no
- * toast overlay, so action results are shown inline in the acted-on row's
- * value field until the cursor moves off it. */
+#define KIB 1024u
+#define MIB (KIB * KIB)
 
-typedef enum { PA_LOAD = 0, PA_SAVE, PA_REN, PA_DEL, PA_EXIT, PA_COUNT } proj_action_t;
-
-#define PROJ_ROW_TEMPLATES 2   /* "Templates.." */
-#define PROJ_ROW_SLOT0     3   /* first slot row */
-
-/* Encoder alphabet for the rename editor: the name set, then the '#' end
- * sentinel that commits the name early. */
-static const char PROJ_EDIT_CHARS[] = PROJECT_NAME_CHARS "#";
+#define RENAME_FINISH_MARK "#"
+static const char s_rename_chars[] = PROJECT_NAME_CHARS RENAME_FINISH_MARK;
+#define RENAME_CHAR_COUNT (sizeof(s_rename_chars) - 1)
 
 static const char *TAG = "proj_menu";
 
-static menu_item_view_t     s_items[PROJ_ROW_SLOT0 + CONFIG_SYNTH_PROJECT_MAX_SLOTS];
-static project_slot_info_t  s_info[CONFIG_SYNTH_PROJECT_MAX_SLOTS];
-static bool                 s_dirty = true;   /* rebuild s_info from the FS */
-static bool                 s_tpl_list = false;   /* showing the template list */
+static const bool EDITING_AFTER_CLICK     = true;
+static const bool NOT_EDITING_AFTER_CLICK = false;
 
-static proj_action_t s_action   = PA_LOAD;
-static bool          s_armed    = false;      /* Save/overwrite second-click */
-static bool          s_renaming = false;
-static char          s_name_buf[PROJECT_NAME_LEN];
-static uint8_t       s_name_pos = 0;
+enum {
+    PROJECT_ROW_BACK = 0,
+    PROJECT_ROW_STORAGE,
+    PROJECT_ROW_TEMPLATES,
+    PROJECT_ROW_FIRST_SLOT,
+    PROJECT_ROW_COUNT = PROJECT_ROW_FIRST_SLOT + CONFIG_SYNTH_PROJECT_MAX_SLOTS
+};
 
-/* Inline status message shown in place of a slot's normal value, cleared as
- * soon as the cursor leaves that row. */
-static bool    s_status_active = false;
-static uint8_t s_status_idx    = 0;
-static char    s_status_msg[MENU_VALUE_LEN];
+enum {
+    TEMPLATE_ROW_BACK = 0,
+    TEMPLATE_ROW_FIRST,
+};
 
-/* Deferred Load/Save request, executed by projects_menu_service() on the
- * synth_ui task (the s_layers applier, sequencer_core.h). Save defers too,
- * keeping project flash I/O off the input path. Two tasks write it (menu
- * input, synth_ui_projects_request_template), so it travels as one request
- * by value in a depth-1 queue: a full queue is the busy signal, and the
- * drain never sees a half-written request. */
-typedef enum { PREQ_LOAD = 0, PREQ_SAVE, PREQ_LOAD_TPL } proj_req_kind_t;
+typedef enum {
+    SLOT_ACTION_LOAD = 0,
+    SLOT_ACTION_SAVE,
+    SLOT_ACTION_RENAME,
+    SLOT_ACTION_DELETE,
+    SLOT_ACTION_EXIT,
+    SLOT_ACTION_COUNT
+} slot_action_t;
+
+static menu_item_view_t    s_rows[PROJECT_ROW_COUNT];
+static project_slot_info_t s_slot_info[CONFIG_SYNTH_PROJECT_MAX_SLOTS];
+static bool                s_slot_info_stale   = true;
+static bool                s_showing_templates = false;
+
+static slot_action_t s_slot_action     = SLOT_ACTION_LOAD;
+static bool          s_overwrite_armed = false;
+
+static bool    s_renaming = false;
+static char    s_rename_text[PROJECT_NAME_BYTES];
+static uint8_t s_rename_pos = 0;
+
+static bool    s_status_shown = false;
+static uint8_t s_status_row   = 0;
+static char    s_status_text[MENU_VALUE_LEN];
+
+typedef enum {
+    PROJECT_REQUEST_LOAD_SLOT = 0,
+    PROJECT_REQUEST_SAVE_SLOT,
+    PROJECT_REQUEST_LOAD_TEMPLATE
+} project_request_kind_t;
+
 typedef struct {
-    proj_req_kind_t kind;
-    uint8_t         slot;       /* template index for PREQ_LOAD_TPL */
-    uint8_t         idx;        /* acted-on menu row */
-    bool            quiet;      /* no row status: not from the menu */
-    bool            has_name;
-    char            name[PROJECT_NAME_LEN];
-} proj_req_t;
+    project_request_kind_t kind;
+    uint8_t                slot;
+    uint8_t                template_index;
+    uint8_t                status_row;
+    bool                   quiet;
+    bool                   has_name;
+    char                   name[PROJECT_NAME_BYTES];
+} project_request_t;
 
-static QueueHandle_t s_req_q = NULL;
+typedef struct {
+    uint8_t                *heap_image;
+    size_t                  image_len;
+    int                     slot;
+    bool                    overwrite;
+    char                    name[PROJECT_NAME_BYTES];
+    synth_ui_import_done_fn done;
+    void                   *done_ctx;
+} import_request_t;
 
-static void set_status(uint8_t idx, const char *msg)
+static QueueHandle_t s_requests_to_ui_task        = NULL;
+static QueueHandle_t s_import_requests_to_ui_task = NULL;
+
+static uint8_t slot_of_row(uint8_t row)
 {
-    s_status_active = true;
-    s_status_idx    = idx;
-    snprintf(s_status_msg, sizeof(s_status_msg), "%s", msg);
-    ESP_LOGI(TAG, "projects: %s", msg);
+    return (uint8_t)(row - PROJECT_ROW_FIRST_SLOT);
 }
 
-static bool slot_corrupt(const project_slot_info_t *info)
+[[gnu::format(printf, 2, 3)]]
+static void set_status(uint8_t row, const char *format, ...)
 {
-    return info->used && strcmp(info->name, "<corrupt>") == 0;
+    s_status_shown = true;
+    s_status_row   = row;
+    va_list args;
+    va_start(args, format);
+    vsnprintf(s_status_text, sizeof(s_status_text), format, args);
+    va_end(args);
+    ESP_LOGI(TAG, "projects: %s", s_status_text);
 }
 
-static void fmt_label(char *out, size_t outsz, uint8_t slot,
-                      const project_slot_info_t *info)
+static void hide_status_once_cursor_leaves(void)
 {
-    if (info->used && !slot_corrupt(info) && info->name[0] != '\0') {
-        snprintf(out, outsz, "%s", info->name);
+    if (s_status_shown && ui_state.menu_cursor != s_status_row) s_status_shown = false;
+}
+
+static bool is_corrupt(const project_slot_info_t *info)
+{
+    return info->used && strcmp(info->name, PROJECT_NAME_CORRUPT) == 0;
+}
+
+static bool is_loadable(const project_slot_info_t *info)
+{
+    return info->used && !is_corrupt(info);
+}
+
+static unsigned kib_rounded_up(size_t bytes)
+{
+    return (unsigned)((bytes + KIB - 1u) / KIB);
+}
+
+static void format_slot_name(char *out, size_t out_size, uint8_t slot)
+{
+    const project_slot_info_t *info = &s_slot_info[slot];
+    if (is_loadable(info) && info->name[0] != '\0')
+        snprintf(out, out_size, "%s", info->name);
+    else
+        snprintf(out, out_size, "P%02u", (unsigned)(slot + 1));
+}
+
+static void format_slot_size(char *out, size_t out_size, uint8_t slot)
+{
+    const project_slot_info_t *info = &s_slot_info[slot];
+    if (!info->used)
+        snprintf(out, out_size, "--");
+    else if (is_corrupt(info))
+        snprintf(out, out_size, "ERR");
+    else
+        snprintf(out, out_size, "%uK", kib_rounded_up(info->size_bytes));
+}
+
+static void format_bytes(char *out, size_t out_size, size_t bytes)
+{
+    if (bytes < MIB)
+        snprintf(out, out_size, "%uK", kib_rounded_up(bytes));
+    else
+        snprintf(out, out_size, "%.1fM", (double)((float)bytes / (float)MIB));
+}
+
+static void format_storage_usage(char *out, size_t out_size)
+{
+    size_t total = 0, used = 0;
+    if (!project_fs_ok() || !project_fs_stats(&total, &used)) {
+        snprintf(out, out_size, "ERR");
+        return;
+    }
+    char used_text[MENU_VALUE_LEN / 2], total_text[MENU_VALUE_LEN / 2];
+    format_bytes(used_text, sizeof(used_text), used);
+    format_bytes(total_text, sizeof(total_text), total);
+    snprintf(out, out_size, "%s/%s", used_text, total_text);
+}
+
+static const char *slot_action_name(void)
+{
+    switch (s_slot_action) {
+        case SLOT_ACTION_LOAD:   return "Load";
+        case SLOT_ACTION_SAVE:   return s_overwrite_armed ? "Save!" : "Save";
+        case SLOT_ACTION_RENAME: return "Ren";
+        case SLOT_ACTION_DELETE: return "Del";
+        case SLOT_ACTION_EXIT:   return "Exit";
+        default:                 return "?";
+    }
+}
+
+static void format_rename_cursor(char *out, size_t out_size)
+{
+    char c = s_rename_text[s_rename_pos];
+    snprintf(out, out_size, "[%c]%u/%u", c == '\0' ? '_' : c,
+             (unsigned)(s_rename_pos + 1), (unsigned)(PROJECT_NAME_BYTES - 1));
+}
+
+static void begin_rename(uint8_t slot)
+{
+    memset(s_rename_text, 0, sizeof(s_rename_text));
+    snprintf(s_rename_text, sizeof(s_rename_text), "%s", s_slot_info[slot].name);
+    s_rename_pos = 0;
+    s_renaming   = true;
+}
+
+static void commit_rename(uint8_t row)
+{
+    bool ok = project_store_rename(slot_of_row(row), s_rename_text);
+    set_status(row, ok ? "RENAMED" : "REN FAIL");
+    s_renaming        = false;
+    s_slot_info_stale = true;
+}
+
+static int rename_char_index(char c)
+{
+    const char *found = strchr(s_rename_chars, c == '\0' ? ' ' : c);
+    return found ? (int)(found - s_rename_chars) : 0;
+}
+
+static void step_rename_char(int direction)
+{
+    char *c = &s_rename_text[s_rename_pos];
+    *c = s_rename_chars[ui_wrap_index(rename_char_index(*c) + direction, RENAME_CHAR_COUNT)];
+}
+
+static bool accept_rename_char(uint8_t row)
+{
+    bool finished_early = s_rename_text[s_rename_pos] == RENAME_FINISH_MARK[0];
+    if (finished_early) {
+        s_rename_text[s_rename_pos] = '\0';
     } else {
-        snprintf(out, outsz, "P%02u", (unsigned)(slot + 1));
+        s_rename_pos++;
+        if (s_rename_pos < PROJECT_NAME_BYTES - 1) return EDITING_AFTER_CLICK;
     }
+    commit_rename(row);
+    return NOT_EDITING_AFTER_CLICK;
 }
 
-static void fmt_value(char *out, size_t outsz, const project_slot_info_t *info)
-{
-    if (!info->used) {
-        snprintf(out, outsz, "--");
-    } else if (slot_corrupt(info)) {
-        snprintf(out, outsz, "ERR");
-    } else {
-        unsigned kb = (unsigned)((info->size_bytes + 1023u) / 1024u);
-        snprintf(out, outsz, "%uK", kb);
-    }
-}
-
-static void fmt_bytes(char *out, size_t outsz, size_t bytes)
-{
-    if (bytes < 1024u * 1024u) {
-        snprintf(out, outsz, "%uK", (unsigned)((bytes + 1023u) / 1024u));
-    } else {
-        float mb = (float)bytes / (1024.0f * 1024.0f);
-        snprintf(out, outsz, "%.1fM", (double)mb);
-    }
-}
-
-static const char *action_name(proj_action_t a, bool armed)
-{
-    switch (a) {
-        case PA_LOAD: return "Load";
-        case PA_SAVE: return armed ? "Save!" : "Save";
-        case PA_REN:  return "Ren";
-        case PA_DEL:  return "Del";
-        case PA_EXIT: return "Exit";
-        default:      return "?";
-    }
-}
-
-/* Compact rename-editor value: the bracketed char under the cursor plus a
- * 1-based position/length pair. A full name window does not fit
- * MENU_VALUE_LEN, and this beats a scrolling text window for legibility. */
-static void fmt_rename_value(char *out, size_t outsz)
-{
-    char c = s_name_buf[s_name_pos];
-    if (c == '\0') c = '_';
-    snprintf(out, outsz, "[%c]%u/%u", c,
-             (unsigned)(s_name_pos + 1), (unsigned)(PROJECT_NAME_LEN - 1));
-}
-
-static int char_index(char c)
-{
-    if (c == '\0') c = ' ';
-    const char *p = strchr(PROJ_EDIT_CHARS, c);
-    return p ? (int)(p - PROJ_EDIT_CHARS) : 0;
-}
-
-static void enter_rename(uint8_t slot)
-{
-    const project_slot_info_t *info = &s_info[slot];
-    memset(s_name_buf, 0, sizeof(s_name_buf));
-    if (info->used && !slot_corrupt(info)) {
-        snprintf(s_name_buf, sizeof(s_name_buf), "%s", info->name);
-    }
-    s_name_pos = 0;
-    s_renaming = true;
-}
-
-static void commit_rename(uint8_t idx, uint8_t slot)
-{
-    bool ok = project_store_rename(slot, s_name_buf);
-    set_status(idx, ok ? "RENAMED" : "REN FAIL");
-    s_renaming = false;
-    s_armed    = false;
-    s_dirty    = true;
-}
-
-/* Explicit Save/Discard for the rename editor (MY_BUTTON_1 / MY_BUTTON_2).
- * Unlike the click path, whose return value the menu router feeds back into
- * seq_state.menu_editing, these are reached straight from the button handler
- * and so must end the editing sub-state themselves. Both derive the acted-on
- * row from the menu cursor, which stays parked on the slot being renamed. */
 bool projects_menu_is_renaming(void)
 {
     return s_renaming;
@@ -184,417 +244,423 @@ bool projects_menu_is_renaming(void)
 void projects_menu_rename_commit(void)
 {
     if (!s_renaming) return;
-    uint8_t idx  = (uint8_t)seq_state.menu_cursor;
-    uint8_t slot = (uint8_t)(idx - PROJ_ROW_SLOT0);
-    commit_rename(idx, slot);        /* clears s_renaming, sets status + s_dirty */
-    seq_state.menu_editing = false;  /* back to browsing the slot list */
+    commit_rename(ui_state.menu_cursor);
+    ui_state.menu_editing = false;
 }
 
 void projects_menu_rename_cancel(void)
 {
     if (!s_renaming) return;
     s_renaming = false;
-    s_armed    = false;
-    seq_state.menu_editing = false;
-    set_status((uint8_t)seq_state.menu_cursor, "CANCEL");
+    ui_state.menu_editing = false;
+    set_status(ui_state.menu_cursor, "CANCEL");
 }
 
-/* Template rows shown: the table, capped to what s_items can hold. */
-static uint8_t tpl_rows(void)
+static uint8_t shown_template_count(void)
 {
-    size_t n   = project_templates_count();
-    size_t cap = sizeof(s_items) / sizeof(s_items[0]) - 1u;
-    return (uint8_t)(n < cap ? n : cap);
+    size_t count    = project_templates_count();
+    size_t capacity = PROJECT_ROW_COUNT - TEMPLATE_ROW_FIRST;
+    return (uint8_t)(count < capacity ? count : capacity);
 }
 
-/* Leaving the template list (its Back row, or a reset) lands on the
- * Templates row of the project list. */
-static void close_tpl_list(void)
+static uint8_t template_row_count(void)
 {
-    s_tpl_list            = false;
-    s_status_active       = false;
-    seq_state.menu_cursor = PROJ_ROW_TEMPLATES;
+    return (uint8_t)(TEMPLATE_ROW_FIRST + shown_template_count());
+}
+
+static void open_templates(void)
+{
+    s_showing_templates  = true;
+    s_status_shown       = false;
+    ui_state.menu_cursor = TEMPLATE_ROW_BACK;
+}
+
+static void close_templates(void)
+{
+    s_showing_templates  = false;
+    s_status_shown       = false;
+    ui_state.menu_cursor = PROJECT_ROW_TEMPLATES;
+}
+
+static void begin_slot_action(void)
+{
+    s_slot_action     = SLOT_ACTION_LOAD;
+    s_overwrite_armed = false;
+    s_renaming        = false;
 }
 
 void projects_menu_reset(void)
 {
-    if (s_tpl_list) close_tpl_list();
-    s_dirty         = true;
-    s_action        = PA_LOAD;
-    s_armed         = false;
-    s_renaming      = false;
-    s_status_active = false;
+    if (s_showing_templates) close_templates();
+    begin_slot_action();
+    s_slot_info_stale = true;
+    s_status_shown    = false;
 }
 
 uint8_t projects_menu_item_count(void)
 {
-    if (s_tpl_list) return (uint8_t)(1 + tpl_rows());
-    return (uint8_t)(PROJ_ROW_SLOT0 + CONFIG_SYNTH_PROJECT_MAX_SLOTS);
+    return s_showing_templates ? template_row_count() : PROJECT_ROW_COUNT;
 }
 
-/* The template list's Back row returns to the project list, not the main
- * menu, so it goes through projects_menu_handle_click() as a value row. */
-bool projects_menu_item_is_back(uint8_t idx)
+bool projects_menu_item_is_back(uint8_t row)
 {
-    return idx == 0 && !s_tpl_list;
+    return !s_showing_templates && row == PROJECT_ROW_BACK;
 }
 
-bool projects_menu_item_is_value(uint8_t idx)
+static bool row_takes_click(uint8_t row)
 {
-    if (s_tpl_list) return idx < 1 + tpl_rows();
-    return idx >= PROJ_ROW_TEMPLATES
-        && idx < PROJ_ROW_SLOT0 + (uint8_t)CONFIG_SYNTH_PROJECT_MAX_SLOTS;
+    if (s_showing_templates) return row < template_row_count();
+    return row >= PROJECT_ROW_TEMPLATES && row < PROJECT_ROW_COUNT;
 }
 
-static const menu_item_view_t *build_tpl_items(void)
+static bool is_editing_row(uint8_t row)
 {
-    if (s_status_active && seq_state.menu_cursor != s_status_idx) {
-        s_status_active = false;
+    return ui_state.menu_editing && ui_state.menu_cursor == row;
+}
+
+static bool is_status_row(uint8_t row)
+{
+    return s_status_shown && s_status_row == row;
+}
+
+static void build_template_rows(void)
+{
+    hide_status_once_cursor_leaves();
+    menu_row_set_action(&s_rows[TEMPLATE_ROW_BACK], "< Back");
+    uint8_t row_count = template_row_count();
+    for (uint8_t row = TEMPLATE_ROW_FIRST; row < row_count; row++) {
+        const char *value = is_editing_row(row) ? "Load"
+                          : is_status_row(row)  ? s_status_text
+                          : "";
+        menu_row_set(&s_rows[row], project_templates_name(row - TEMPLATE_ROW_FIRST), "%s", value);
     }
+}
 
-    snprintf(s_items[0].label, MENU_LABEL_LEN, "< Back");
-    s_items[0].value[0] = '\0';
-
-    uint8_t n = tpl_rows();
-    for (uint8_t i = 0; i < n; i++) {
-        uint8_t idx = (uint8_t)(1 + i);
-        snprintf(s_items[idx].label, MENU_LABEL_LEN, "%s", project_templates_name(i));
-        if (seq_state.menu_editing && seq_state.menu_cursor == idx) {
-            snprintf(s_items[idx].value, MENU_VALUE_LEN, "%s", action_name(PA_LOAD, false));
-        } else if (s_status_active && s_status_idx == idx) {
-            snprintf(s_items[idx].value, MENU_VALUE_LEN, "%s", s_status_msg);
-        } else {
-            s_items[idx].value[0] = '\0';
-        }
+static void refresh_slot_info(void)
+{
+    for (uint8_t slot = 0; slot < CONFIG_SYNTH_PROJECT_MAX_SLOTS; slot++) {
+        if (!project_store_slot_info(slot, &s_slot_info[slot])) s_slot_info[slot].used = false;
     }
-    return s_items;
+    s_slot_info_stale = false;
+}
+
+static void build_slot_row(uint8_t slot)
+{
+    uint8_t row = (uint8_t)(PROJECT_ROW_FIRST_SLOT + slot);
+    char   *value = s_rows[row].value;
+    bool    is_editing = is_editing_row(row);
+
+    format_slot_name(s_rows[row].label, MENU_LABEL_LEN, slot);
+    if (is_editing && s_renaming)
+        format_rename_cursor(value, MENU_VALUE_LEN);
+    else if (is_editing)
+        snprintf(value, MENU_VALUE_LEN, "%s", slot_action_name());
+    else if (is_status_row(row))
+        snprintf(value, MENU_VALUE_LEN, "%s", s_status_text);
+    else
+        format_slot_size(value, MENU_VALUE_LEN, slot);
+}
+
+static void build_project_rows(void)
+{
+    if (s_slot_info_stale) refresh_slot_info();
+    hide_status_once_cursor_leaves();
+
+    char usage[MENU_VALUE_LEN];
+    format_storage_usage(usage, sizeof(usage));
+    menu_row_set_action(&s_rows[PROJECT_ROW_BACK], "< Back");
+    menu_row_set(&s_rows[PROJECT_ROW_STORAGE], "Storage", "%s", usage);
+    menu_row_set_action(&s_rows[PROJECT_ROW_TEMPLATES], "Templates..");
+    for (uint8_t slot = 0; slot < CONFIG_SYNTH_PROJECT_MAX_SLOTS; slot++) build_slot_row(slot);
 }
 
 const menu_item_view_t *projects_menu_build_items(void)
 {
-    if (s_tpl_list) return build_tpl_items();
-
-    if (s_dirty) {
-        for (uint8_t i = 0; i < CONFIG_SYNTH_PROJECT_MAX_SLOTS; i++) {
-            if (!project_store_slot_info(i, &s_info[i])) {
-                s_info[i].used = false;
-            }
-        }
-        s_dirty = false;
-    }
-
-    /* A status message belongs to the row its action ran on, so moving off
-     * that row clears it and it can never linger on the wrong slot. */
-    if (s_status_active && seq_state.menu_cursor != s_status_idx) {
-        s_status_active = false;
-    }
-
-    snprintf(s_items[0].label, MENU_LABEL_LEN, "< Back");
-    s_items[0].value[0] = '\0';
-
-    snprintf(s_items[1].label, MENU_LABEL_LEN, "Storage");
-    {
-        size_t total = 0, used = 0;
-        if (project_fs_ok() && project_fs_stats(&total, &used)) {
-            /* 6 chars each so "u/t" provably fits the value field, which is
-             * what keeps -Werror=format-truncation satisfied. */
-            char u[7], t[7];
-            fmt_bytes(u, sizeof(u), used);
-            fmt_bytes(t, sizeof(t), total);
-            snprintf(s_items[1].value, MENU_VALUE_LEN, "%s/%s", u, t);
-        } else {
-            snprintf(s_items[1].value, MENU_VALUE_LEN, "ERR");
-        }
-    }
-
-    snprintf(s_items[PROJ_ROW_TEMPLATES].label, MENU_LABEL_LEN, "Templates..");
-    s_items[PROJ_ROW_TEMPLATES].value[0] = '\0';
-
-    for (uint8_t slot = 0; slot < CONFIG_SYNTH_PROJECT_MAX_SLOTS; slot++) {
-        uint8_t idx = (uint8_t)(PROJ_ROW_SLOT0 + slot);
-        const project_slot_info_t *info = &s_info[slot];
-
-        fmt_label(s_items[idx].label, MENU_LABEL_LEN, slot, info);
-
-        bool editing_this = seq_state.menu_editing && seq_state.menu_cursor == idx;
-        if (editing_this && s_renaming) {
-            fmt_rename_value(s_items[idx].value, MENU_VALUE_LEN);
-        } else if (editing_this) {
-            snprintf(s_items[idx].value, MENU_VALUE_LEN, "%s",
-                     action_name(s_action, s_armed));
-        } else if (s_status_active && s_status_idx == idx) {
-            snprintf(s_items[idx].value, MENU_VALUE_LEN, "%s", s_status_msg);
-        } else {
-            fmt_value(s_items[idx].value, MENU_VALUE_LEN, info);
-        }
-    }
-
-    return s_items;
+    if (s_showing_templates) build_template_rows();
+    else                     build_project_rows();
+    return s_rows;
 }
 
-void projects_menu_edit_value(uint8_t idx, int delta)
+void projects_menu_edit_value(uint8_t row, int delta)
 {
-    if (!projects_menu_item_is_value(idx)) return;
-    /* Template rows have Load only; the Templates row has no value. */
-    if (s_tpl_list || idx == PROJ_ROW_TEMPLATES) return;
-    int dir = (delta > 0) ? 1 : (delta < 0 ? -1 : 0);
-    if (dir == 0) return;
+    bool is_slot_row = !s_showing_templates
+                    && row >= PROJECT_ROW_FIRST_SLOT && row < PROJECT_ROW_COUNT;
+    int direction = ui_turn_direction(delta);
+    if (!is_slot_row || direction == 0) return;
 
     if (s_renaming) {
-        int n = (int)(sizeof(PROJ_EDIT_CHARS) - 1);
-        int cur = char_index(s_name_buf[s_name_pos]);
-        cur = ((cur + dir) % n + n) % n;
-        s_name_buf[s_name_pos] = PROJ_EDIT_CHARS[cur];
+        step_rename_char(direction);
         return;
     }
-
-    int a = ((int)s_action + dir) % (int)PA_COUNT;
-    if (a < 0) a += PA_COUNT;
-    s_action = (proj_action_t)a;
-    s_armed  = false;   /* action changed: any pending confirm is void */
+    s_slot_action = (slot_action_t)ui_wrap_index((int)s_slot_action + direction, SLOT_ACTION_COUNT);
+    s_overwrite_armed = false;
 }
 
-/* Click on item idx. Returns the desired seq_state.menu_editing value: true
- * keeps the row's action/rename sub-state open, false executes or aborts and
- * returns to browsing the slot list. */
-bool projects_menu_handle_click(uint8_t idx)
+static bool request_queue_is_empty(void)
 {
-    if (!projects_menu_item_is_value(idx)) return false;
-    /* A queued load/save is still in flight (or the queue does not exist):
-     * ignore clicks, as a second request has nowhere to go. */
-    if (s_req_q == NULL || uxQueueMessagesWaiting(s_req_q) != 0) return seq_state.menu_editing;
+    return s_requests_to_ui_task != NULL && uxQueueMessagesWaiting(s_requests_to_ui_task) == 0;
+}
 
-    if (s_tpl_list) {
-        if (idx == 0) {
-            close_tpl_list();
-            return false;
-        }
-        if (!seq_state.menu_editing) return true;   /* show the Load action */
-        proj_req_t r = { .kind = PREQ_LOAD_TPL, .slot = (uint8_t)(idx - 1), .idx = idx };
-        if (xQueueSend(s_req_q, &r, 0) != pdTRUE) return seq_state.menu_editing;
-        set_status(idx, "LOAD..");
-        return false;
+static bool send_to_ui_task(const project_request_t *request, const char *pending_status)
+{
+    if (xQueueSend(s_requests_to_ui_task, request, 0) != pdTRUE) return false;
+    set_status(request->status_row, "%s", pending_status);
+    return true;
+}
+
+static bool click_template_row(uint8_t row)
+{
+    if (row == TEMPLATE_ROW_BACK) {
+        close_templates();
+        return NOT_EDITING_AFTER_CLICK;
     }
-    if (idx == PROJ_ROW_TEMPLATES) {
-        s_tpl_list            = true;
-        s_status_active       = false;
-        seq_state.menu_cursor = 0;
-        return false;
+    if (!ui_state.menu_editing) return EDITING_AFTER_CLICK;
+    project_request_t request = {
+        .kind           = PROJECT_REQUEST_LOAD_TEMPLATE,
+        .template_index = (uint8_t)(row - TEMPLATE_ROW_FIRST),
+        .status_row     = row,
+    };
+    return send_to_ui_task(&request, "LOAD..") ? NOT_EDITING_AFTER_CLICK : EDITING_AFTER_CLICK;
+}
+
+static bool request_slot_load(uint8_t row)
+{
+    project_request_t request = {
+        .kind       = PROJECT_REQUEST_LOAD_SLOT,
+        .slot       = slot_of_row(row),
+        .status_row = row,
+    };
+    return send_to_ui_task(&request, "LOAD..");
+}
+
+static bool request_slot_save(uint8_t row)
+{
+    const project_slot_info_t *info = &s_slot_info[slot_of_row(row)];
+    project_request_t request = {
+        .kind       = PROJECT_REQUEST_SAVE_SLOT,
+        .slot       = slot_of_row(row),
+        .status_row = row,
+        .has_name   = info->used,
+    };
+    if (info->used) snprintf(request.name, sizeof(request.name), "%s", info->name);
+    return send_to_ui_task(&request, "SAVE..");
+}
+
+static void delete_slot(uint8_t row)
+{
+    set_status(row, project_store_delete(slot_of_row(row)) ? "DELETED" : "DEL FAIL");
+    s_slot_info_stale = true;
+}
+
+static bool slot_action_has_target(const project_slot_info_t *info)
+{
+    switch (s_slot_action) {
+        case SLOT_ACTION_LOAD:
+        case SLOT_ACTION_RENAME: return is_loadable(info);
+        case SLOT_ACTION_DELETE: return info->used;
+        default:                 return true;
     }
+}
 
-    uint8_t slot = (uint8_t)(idx - PROJ_ROW_SLOT0);
-    const project_slot_info_t *info = &s_info[slot];
-    bool corrupt = slot_corrupt(info);
-
-    if (!seq_state.menu_editing) {
-        /* First click: enter the action sub-menu fresh. */
-        s_action   = PA_LOAD;
-        s_armed    = false;
-        s_renaming = false;
-        return true;
+static bool run_slot_action(uint8_t row)
+{
+    const project_slot_info_t *info = &s_slot_info[slot_of_row(row)];
+    if (!slot_action_has_target(info)) {
+        set_status(row, "NO PROJ");
+        return NOT_EDITING_AFTER_CLICK;
     }
-
-    if (s_renaming) {
-        char c = s_name_buf[s_name_pos];
-        if (c == '#') {
-            s_name_buf[s_name_pos] = '\0';
-            commit_rename(idx, slot);
-            return false;
-        }
-        s_name_pos++;
-        if (s_name_pos >= PROJECT_NAME_LEN - 1) {
-            s_name_buf[PROJECT_NAME_LEN - 1] = '\0';
-            commit_rename(idx, slot);
-            return false;
-        }
-        return true;
-    }
-
-    switch (s_action) {
-        case PA_LOAD: {
-            if (!info->used || corrupt) {
-                set_status(idx, "NO PROJ");
-                s_armed = false;
-                return false;
+    switch (s_slot_action) {
+        case SLOT_ACTION_LOAD:
+            return request_slot_load(row) ? NOT_EDITING_AFTER_CLICK : EDITING_AFTER_CLICK;
+        case SLOT_ACTION_SAVE:
+            if (info->used && !s_overwrite_armed) {
+                s_overwrite_armed = true;
+                return EDITING_AFTER_CLICK;
             }
-            proj_req_t r = { .kind = PREQ_LOAD, .slot = slot, .idx = idx };
-            if (xQueueSend(s_req_q, &r, 0) != pdTRUE) return seq_state.menu_editing;
-            set_status(idx, "LOAD..");
-            s_armed = false;
-            return false;
-        }
-
-        case PA_SAVE: {
-            if (info->used && !s_armed) {
-                s_armed = true;
-                return true;   /* second click required to overwrite */
-            }
-            proj_req_t r = { .kind = PREQ_SAVE, .slot = slot, .idx = idx,
-                             .has_name = info->used };
-            if (info->used) {
-                snprintf(r.name, sizeof(r.name), "%s", info->name);
-            }
-            if (xQueueSend(s_req_q, &r, 0) != pdTRUE) return seq_state.menu_editing;
-            set_status(idx, "SAVE..");
-            s_armed = false;
-            return false;
-        }
-
-        case PA_REN:
-            if (!info->used || corrupt) {
-                set_status(idx, "NO PROJ");
-                s_armed = false;
-                return false;
-            }
-            enter_rename(slot);
-            return true;
-
-        case PA_DEL:
-            if (!info->used) {
-                set_status(idx, "NO PROJ");
-                s_armed = false;
-                return false;
-            }
-            set_status(idx, project_store_delete(slot) ? "DELETED" : "DEL FAIL");
-            s_armed = false;
-            s_dirty = true;
-            return false;
-
-        case PA_EXIT:
+            return request_slot_save(row) ? NOT_EDITING_AFTER_CLICK : EDITING_AFTER_CLICK;
+        case SLOT_ACTION_RENAME:
+            begin_rename(slot_of_row(row));
+            return EDITING_AFTER_CLICK;
+        case SLOT_ACTION_DELETE:
+            delete_slot(row);
+            return NOT_EDITING_AFTER_CLICK;
         default:
-            s_armed = false;
-            return false;
+            return NOT_EDITING_AFTER_CLICK;
     }
 }
 
-/* After a load: logs each section that loaded at its defaults because the
- * file holds it at a version this build does not read
- * (project_snapshot_skipped()), then, unless quiet, sets the row status:
- * LOADED, RESET <TAG> for one such section, RESET <n> SECT for more. */
-static void report_load(uint8_t idx, bool ok, bool quiet)
+static bool click_slot_row(uint8_t row)
 {
-    unsigned n = 0;
-    project_sect_t one = PROJECT_SECT_GLOB;
-    for (unsigned i = 0; ok && i < PROJECT_SECT_COUNT; i++) {
-        project_sect_t s = (project_sect_t)i;
-        uint8_t file_ver, build_ver;
-        if (!project_snapshot_skipped_version(s, &file_ver, &build_ver)) continue;
-        ESP_LOGW(TAG, "projects: section %s skipped (file v%u, build v%u)",
-                 project_snapshot_sect_name(s), (unsigned)file_ver, (unsigned)build_ver);
-        one = s;
-        n++;
+    if (!ui_state.menu_editing) {
+        begin_slot_action();
+        return EDITING_AFTER_CLICK;
     }
-    if (quiet) return;
-    char msg[MENU_VALUE_LEN];
-    if (!ok)          snprintf(msg, sizeof msg, "LOAD FAIL");
-    else if (n == 0)  snprintf(msg, sizeof msg, "LOADED");
-    else if (n == 1)  snprintf(msg, sizeof msg, "RESET %s", project_snapshot_sect_name(one));
-    else              snprintf(msg, sizeof msg, "RESET %u SECT",
-                               n < PROJECT_SECT_COUNT ? n : PROJECT_SECT_COUNT);   /* 2 digits */
-    set_status(idx, msg);
+    bool still_editing = s_renaming ? accept_rename_char(row) : run_slot_action(row);
+    if (!still_editing) s_overwrite_armed = false;
+    return still_editing;
 }
 
-/* Runs once per synth_ui_task frame: executes the queued load/save on the
- * layers-applier task, then rewrites the acted-on row's inline status. */
+bool projects_menu_handle_click(uint8_t row)
+{
+    if (!row_takes_click(row) || !request_queue_is_empty())
+        return ui_state.menu_editing;
+
+    if (s_showing_templates) return click_template_row(row);
+    if (row == PROJECT_ROW_TEMPLATES) {
+        open_templates();
+        return NOT_EDITING_AFTER_CLICK;
+    }
+    return click_slot_row(row);
+}
+
+static unsigned log_skipped_sections(project_sect_t *last_skipped)
+{
+    unsigned skipped_count = 0;
+    for (project_sect_t section = 0; section < PROJECT_SECT_COUNT; section++) {
+        uint8_t file_version, build_version;
+        if (!project_snapshot_skipped_versions(section, &file_version, &build_version)) continue;
+        ESP_LOGW(TAG, "projects: section %s skipped (file v%u, build v%u)",
+                 project_snapshot_sect_name(section), (unsigned)file_version,
+                 (unsigned)build_version);
+        *last_skipped = section;
+        skipped_count++;
+    }
+    return skipped_count;
+}
+
+static void report_load(const project_request_t *request, bool loaded)
+{
+    project_sect_t skipped_section = PROJECT_SECT_GLOBAL;
+    unsigned skipped_count = loaded ? log_skipped_sections(&skipped_section) : 0;
+    if (request->quiet) return;
+
+    uint8_t row = request->status_row;
+    if (!loaded)
+        set_status(row, "LOAD FAIL");
+    else if (skipped_count == 0)
+        set_status(row, "LOADED");
+    else if (skipped_count == 1)
+        set_status(row, "RESET %s", project_snapshot_sect_name(skipped_section));
+    else
+        set_status(row, "RESET %u SECT", skipped_count);
+}
+
+static void save_slot(const project_request_t *request)
+{
+    bool ok = project_snapshot_save(request->slot, request->has_name ? request->name : NULL);
+    set_status(request->status_row, ok ? "SAVED" : "SAVE FAIL");
+    s_slot_info_stale = true;
+}
+
 void projects_menu_service(void)
 {
-    proj_req_t r;
-    if (s_req_q == NULL || xQueueReceive(s_req_q, &r, 0) != pdTRUE) return;
+    project_request_t request;
+    if (s_requests_to_ui_task == NULL
+        || xQueueReceive(s_requests_to_ui_task, &request, 0) != pdTRUE) return;
 
-    if (r.kind == PREQ_LOAD) {
-        report_load(r.idx, project_snapshot_load(r.slot), false);
-    } else if (r.kind == PREQ_LOAD_TPL) {
-        report_load(r.idx, project_templates_load(r.slot), r.quiet);
-    } else {
-        bool ok = project_snapshot_save(r.slot, r.has_name ? r.name : NULL);
-        set_status(r.idx, ok ? "SAVED" : "SAVE FAIL");
-        s_dirty = true;
+    switch (request.kind) {
+        case PROJECT_REQUEST_LOAD_SLOT:
+            report_load(&request, project_snapshot_load(request.slot));
+            break;
+        case PROJECT_REQUEST_LOAD_TEMPLATE:
+            report_load(&request, project_templates_load(request.template_index));
+            break;
+        case PROJECT_REQUEST_SAVE_SLOT:
+            save_slot(&request);
+            break;
     }
 }
 
-bool synth_ui_projects_request_template(size_t i)
+bool synth_ui_projects_request_template(size_t template_index)
 {
-    if (i >= project_templates_count() || s_req_q == NULL) return false;
-    proj_req_t r = { .kind = PREQ_LOAD_TPL, .slot = (uint8_t)i, .quiet = true };
-    return xQueueSend(s_req_q, &r, 0) == pdTRUE;
-}
-
-/* File imports (synth_ui_projects_request_import, synth_ui.h): one request
- * by value in a depth-1 queue, separate from the menu's s_req_q. */
-typedef struct {
-    uint8_t                *img;
-    size_t                  len;
-    int                     slot;
-    bool                    force;
-    char                    name[PROJECT_NAME_LEN];
-    synth_ui_import_done_fn done;
-    void                   *ctx;
-} proj_import_req_t;
-
-static QueueHandle_t s_import_q = NULL;
-
-void projects_import_init(void)
-{
-    if (s_req_q == NULL) {
-        s_req_q = xQueueCreate(1, sizeof(proj_req_t));
-        if (s_req_q == NULL) ESP_LOGW(TAG, "request queue alloc failed");
-    }
-    if (s_import_q != NULL) return;
-    s_import_q = xQueueCreate(1, sizeof(proj_import_req_t));
-    if (s_import_q == NULL) ESP_LOGW(TAG, "import queue alloc failed");
-}
-
-bool synth_ui_projects_request_import(uint8_t *img, size_t len, int slot,
-                                      bool force, const char *name,
-                                      synth_ui_import_done_fn done, void *ctx)
-{
-    if (s_import_q == NULL) return false;
-    proj_import_req_t r = {
-        .img = img, .len = len, .slot = slot, .force = force,
-        .done = done, .ctx = ctx,
+    if (template_index >= project_templates_count() || s_requests_to_ui_task == NULL) return false;
+    project_request_t request = {
+        .kind           = PROJECT_REQUEST_LOAD_TEMPLATE,
+        .template_index = (uint8_t)template_index,
+        .quiet          = true,
     };
-    snprintf(r.name, sizeof(r.name), "%s", name ? name : "");
-    return xQueueSend(s_import_q, &r, 0) == pdTRUE;
+    return xQueueSend(s_requests_to_ui_task, &request, 0) == pdTRUE;
 }
 
-/* Runs once per synth_ui_task frame, after projects_menu_service(): picks the
- * slot, writes the imported file, and reports through the request's done. */
+void projects_create_request_queues(void)
+{
+    if (s_requests_to_ui_task == NULL) {
+        s_requests_to_ui_task = xQueueCreate(1, sizeof(project_request_t));
+        if (s_requests_to_ui_task == NULL) ESP_LOGW(TAG, "request queue alloc failed");
+    }
+    if (s_import_requests_to_ui_task == NULL) {
+        s_import_requests_to_ui_task = xQueueCreate(1, sizeof(import_request_t));
+        if (s_import_requests_to_ui_task == NULL) ESP_LOGW(TAG, "import queue alloc failed");
+    }
+}
+
+bool synth_ui_projects_request_import(uint8_t *heap_image, size_t image_len, int slot,
+                                      bool overwrite, const char *name,
+                                      synth_ui_import_done_fn done, void *done_ctx)
+{
+    if (s_import_requests_to_ui_task == NULL) return false;
+    import_request_t request = {
+        .heap_image = heap_image,
+        .image_len  = image_len,
+        .slot       = slot,
+        .overwrite  = overwrite,
+        .done       = done,
+        .done_ctx   = done_ctx,
+    };
+    snprintf(request.name, sizeof(request.name), "%s", name ? name : "");
+    return xQueueSend(s_import_requests_to_ui_task, &request, 0) == pdTRUE;
+}
+
+static bool find_free_slot(uint8_t *free_slot)
+{
+    project_slot_info_t info;
+    for (uint8_t slot = 0; slot < CONFIG_SYNTH_PROJECT_MAX_SLOTS; slot++) {
+        if (project_store_slot_info(slot, &info) && !info.used) {
+            *free_slot = slot;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool is_slot_used(uint8_t slot)
+{
+    project_slot_info_t info;
+    return project_store_slot_info(slot, &info) && info.used;
+}
+
+static synth_ui_import_result_t import_project(const import_request_t *request, uint8_t *slot)
+{
+    const uint8_t *payload = NULL;
+    size_t payload_len = 0;
+    bool image_ok = project_store_check_image(request->heap_image, request->image_len,
+                                              &payload, &payload_len, NULL);
+
+    bool any_free_slot = request->slot == SYNTH_UI_IMPORT_FIRST_FREE_SLOT;
+    if (any_free_slot) {
+        *slot = 0;
+        if (!find_free_slot(slot)) return SYNTH_UI_IMPORT_NO_FREE_SLOT;
+    } else {
+        *slot = (uint8_t)request->slot;
+        if (is_slot_used(*slot) && !request->overwrite) return SYNTH_UI_IMPORT_SLOT_USED;
+    }
+
+    bool written = image_ok && project_store_write(*slot, request->name, payload, payload_len);
+    return written ? SYNTH_UI_IMPORT_OK : SYNTH_UI_IMPORT_WRITE_FAILED;
+}
+
 void projects_import_service(void)
 {
-    proj_import_req_t r;
-    if (s_import_q == NULL || xQueueReceive(s_import_q, &r, 0) != pdTRUE) return;
+    import_request_t request;
+    if (s_import_requests_to_ui_task == NULL
+        || xQueueReceive(s_import_requests_to_ui_task, &request, 0) != pdTRUE) return;
 
-    const uint8_t *payload = NULL;
-    size_t plen = 0;
-    bool image_ok = project_store_check_image(r.img, r.len, &payload, &plen, NULL);
-
-    synth_ui_import_result_t res = SYNTH_UI_IMPORT_OK;
-    uint8_t slot = 0;
-    project_slot_info_t info;
-    if (r.slot < 0) {
-        res = SYNTH_UI_IMPORT_NO_FREE_SLOT;
-        for (uint8_t i = 0; i < CONFIG_SYNTH_PROJECT_MAX_SLOTS; i++) {
-            if (project_store_slot_info(i, &info) && !info.used) {
-                slot = i;
-                res  = SYNTH_UI_IMPORT_OK;
-                break;
-            }
-        }
-    } else {
-        slot = (uint8_t)r.slot;
-        if (project_store_slot_info(slot, &info) && info.used && !r.force) {
-            res = SYNTH_UI_IMPORT_SLOT_USED;
-        }
-    }
-    if (res == SYNTH_UI_IMPORT_OK
-        && !(image_ok && project_store_write(slot, r.name, payload, plen))) {
-        res = SYNTH_UI_IMPORT_WRITE_FAILED;
-    }
-
-    heap_caps_free(r.img);
-    s_dirty = true;
-    s_force_redraw = true;   /* an open Projects page shows the new slot now */
-    r.done(res, slot, r.name, r.ctx);
+    uint8_t slot;
+    synth_ui_import_result_t result = import_project(&request, &slot);
+    heap_caps_free(request.heap_image);
+    s_slot_info_stale = true;
+    ui_force_redraw   = true;
+    request.done(result, slot, request.name, request.done_ctx);
 }
 
-#endif /* CONFIG_SYNTH_PROJECT_STORE */
+#endif

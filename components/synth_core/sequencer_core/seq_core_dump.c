@@ -1,252 +1,296 @@
-/* ── Sequencer state dump (DEV menu one-shot) ──
- * Prints every layer's track config and step exceptions to the console, so
- * runtime-tuned values (drum pitches/presets above all) can be read back in one
- * block. Scoped to sequencer layer/track/step state; FX, arp and drone have
- * their own screens.
- *
- * Plain printf, BEGIN/END markers with the firmware version and a printed-line
- * count (a truncated copy is detectable). Step state and voice params print
- * lazily: one line per step only where it differs from the plain-step neutral
- * values, eg1/flt/dist only when authored, trim only when off unity; eg0
- * always, since raw-wave rows get it pushed regardless. */
-
-#include "seq_core_internal.h"
-#include "sequencer_core.h"
-#include "esp_app_desc.h"
-#include "sequencer.h"          /* sequencer_tag_count (AMY) */
+#include "sequencer_core/seq_core_internal.h"
 #include "drop_core.h"
+#include "esp_app_desc.h"
+#include <stdarg.h>
 #include <stdio.h>
 
-/* One printed line per call site, counted for the END marker. */
-#define DP(...) do { printf(__VA_ARGS__); printf("\n"); n_lines++; } while (0)
+#define ARRAY_LEN(a) (sizeof(a) / sizeof(a)[0])
 
-static const char *const PCM_MODE_NAMES[] =
-    { "DFLT", "PLAY", "LOOP", "LOOPST", "FRVR" };
-static const char *const XFORM_NAMES[] =
-    { "NONE", "RAND", "RAMPUP", "RAMPDN" };
+static const char *const PCM_MODE_NAMES[] = {
+    [0]                = "DFLT",
+    [PCM_PLAY]         = "PLAY",
+    [PCM_LOOP]         = "LOOP",
+    [PCM_LOOP_STOP]    = "LOOPST",
+    [PCM_LOOP_FOREVER] = "FRVR",
+};
 
-static const char *pcm_mode_name(uint8_t m)
+static const char *const TRANSFORM_NAMES[SEQ_STEP_TRANSFORM_COUNT] = {
+    [SEQ_STEP_TRANSFORM_NONE]      = "NONE",
+    [SEQ_STEP_TRANSFORM_RANDOM]    = "RAND",
+    [SEQ_STEP_TRANSFORM_RAMP_UP]   = "RAMPUP",
+    [SEQ_STEP_TRANSFORM_RAMP_DOWN] = "RAMPDN",
+};
+
+static const char *pcm_mode_name(uint8_t mode)
 {
-    return (m < sizeof PCM_MODE_NAMES / sizeof *PCM_MODE_NAMES)
-               ? PCM_MODE_NAMES[m] : "?";
+    return (mode < ARRAY_LEN(PCM_MODE_NAMES)) ? PCM_MODE_NAMES[mode] : "?";
 }
 
-static const char *xform_name(uint8_t x)
+static const char *transform_name(uint8_t transform)
 {
-    return (x < sizeof XFORM_NAMES / sizeof *XFORM_NAMES)
-               ? XFORM_NAMES[x] : "?";
+    return (transform < ARRAY_LEN(TRANSFORM_NAMES)) ? TRANSFORM_NAMES[transform] : "?";
 }
 
-/* One voice block (a row's own, or the layer's shared one). The eg0 line
- * prints authored or not: a raw-wave row gets its stored env pushed either
- * way (sequencer_configure_melodic_envelope). Returns the lines printed. */
-static unsigned dump_vp(const char *tag, const voice_params_t *vp)
+__attribute__((format(printf, 2, 3)))
+static void print_line(unsigned *line_count, const char *format, ...)
 {
-    unsigned n_lines = 0;
-    DP("  %s eg0 a=%lu d=%lu s=%u r=%lu type=%u auth=%u",
-       tag, (unsigned long)vp->env.attack_ms,
-       (unsigned long)vp->env.decay_ms, vp->env.sustain_pct,
-       (unsigned long)vp->env.release_ms, vp->env.eg_type,
-       (unsigned)vp->env_authored);
-    if (vp->env1_authored) {
-        DP("  %s eg1 a=%lu d=%lu s=%u r=%lu type=%u",
-           tag, (unsigned long)vp->env1.attack_ms,
-           (unsigned long)vp->env1.decay_ms, vp->env1.sustain_pct,
-           (unsigned long)vp->env1.release_ms, vp->env1.eg_type);
+    va_list args;
+    va_start(args, format);
+    vprintf(format, args);
+    va_end(args);
+    printf("\n");
+    (*line_count)++;
+}
+
+static void dump_filter(unsigned *line_count, const char *owner, const seq_filter_t *filter)
+{
+    const float *eg0 = filter->eg_depth[SEQ_EG0];
+    const float *eg1 = filter->eg_depth[SEQ_EG1];
+    print_line(line_count,
+               "  %s flt type=%u en=%u cut=%.0f res=%.2f fb=%.2f dto=%.2f "
+               "eg0=%.2f/%.2f/%.2f/%.2f/%.2f eg1=%.2f/%.2f/%.2f/%.2f/%.2f",
+               owner, filter->filter_type, (unsigned)filter->enabled,
+               (double)filter->cutoff_hz, (double)filter->resonance,
+               (double)filter->ks_feedback, (double)filter->ks_pluck_duty_offset,
+               (double)eg0[SEQ_EG_TARGET_PITCH], (double)eg0[SEQ_EG_TARGET_CUTOFF],
+               (double)eg0[SEQ_EG_TARGET_DRIVE], (double)eg0[SEQ_EG_TARGET_MIX],
+               (double)eg0[SEQ_EG_TARGET_SCAN],
+               (double)eg1[SEQ_EG_TARGET_PITCH], (double)eg1[SEQ_EG_TARGET_CUTOFF],
+               (double)eg1[SEQ_EG_TARGET_DRIVE], (double)eg1[SEQ_EG_TARGET_MIX],
+               (double)eg1[SEQ_EG_TARGET_SCAN]);
+}
+
+static void dump_voice(unsigned *line_count, const char *owner, const voice_params_t *vp)
+{
+    print_line(line_count, "  %s eg0 a=%lu d=%lu s=%u r=%lu type=%u auth=%u",
+               owner, (unsigned long)vp->eg0.attack_ms, (unsigned long)vp->eg0.decay_ms,
+               vp->eg0.sustain_pct, (unsigned long)vp->eg0.release_ms, vp->eg0.eg_type,
+               (unsigned)vp->eg0_authored);
+    if (vp->eg1_authored) {
+        print_line(line_count, "  %s eg1 a=%lu d=%lu s=%u r=%lu type=%u",
+                   owner, (unsigned long)vp->eg1.attack_ms, (unsigned long)vp->eg1.decay_ms,
+                   vp->eg1.sustain_pct, (unsigned long)vp->eg1.release_ms, vp->eg1.eg_type);
     }
-    if (vp->filter_authored) {
-        DP("  %s flt type=%u en=%u cut=%.0f res=%.2f fb=%.2f dto=%.2f "
-           "eg0=%.2f/%.2f/%.2f/%.2f/%.2f eg1=%.2f/%.2f/%.2f/%.2f/%.2f",
-           tag, vp->filter.filter_type,
-           (unsigned)vp->filter.enabled, (double)vp->filter.cutoff_hz,
-           (double)vp->filter.resonance,
-           (double)vp->filter.feedback,
-           (double)vp->filter.ks_duty_ofs,
-           (double)vp->filter.eg_depth[0][SEQ_EGT_PITCH],
-           (double)vp->filter.eg_depth[0][SEQ_EGT_CUTOFF],
-           (double)vp->filter.eg_depth[0][SEQ_EGT_DRIVE],
-           (double)vp->filter.eg_depth[0][SEQ_EGT_MIX],
-           (double)vp->filter.eg_depth[0][SEQ_EGT_SCAN],
-           (double)vp->filter.eg_depth[1][SEQ_EGT_PITCH],
-           (double)vp->filter.eg_depth[1][SEQ_EGT_CUTOFF],
-           (double)vp->filter.eg_depth[1][SEQ_EGT_DRIVE],
-           (double)vp->filter.eg_depth[1][SEQ_EGT_MIX],
-           (double)vp->filter.eg_depth[1][SEQ_EGT_SCAN]);
-    }
+    if (vp->filter_authored) dump_filter(line_count, owner, &vp->filter);
     if (vp->dist_authored || vp->lfo_authored) {
-        DP("  %s dist auth=%u type=%u drive=%u bits=%u rate=%u mix=%u lfo auth=%u",
-           tag, (unsigned)vp->dist_authored, vp->dist.type,
-           vp->dist.drive, vp->dist.bits, vp->dist.rate, vp->dist.mix,
-           (unsigned)vp->lfo_authored);
+        print_line(line_count,
+                   "  %s dist auth=%u type=%u drive=%u bits=%u rate=%u mix=%u lfo auth=%u",
+                   owner, (unsigned)vp->dist_authored, vp->dist.stages, vp->dist.drive,
+                   vp->dist.bits, vp->dist.rate, vp->dist.mix, (unsigned)vp->lfo_authored);
     }
     if (vp->lfo2_authored) {
-        DP("  %s lfo2 en=%u wave=%u rate=%u depth=%u tgt=0x%02x",
-           tag, (unsigned)vp->lfo2.enabled, (unsigned)vp->lfo2.wave,
-           (unsigned)vp->lfo2.rate, vp->lfo2.depth, vp->lfo2.targets);
+        print_line(line_count, "  %s lfo2 en=%u wave=%u rate=%u depth=%u tgt=0x%02x",
+                   owner, (unsigned)vp->lfo2.enabled, (unsigned)vp->lfo2.wave,
+                   (unsigned)vp->lfo2.rate, vp->lfo2.depth, vp->lfo2.targets);
     }
     if (vp->amp_trim != 1.0f) {
-        DP("  %s trim=%.2f", tag, (double)vp->amp_trim);
+        print_line(line_count, "  %s trim=%.2f", owner, (double)vp->amp_trim);
     }
-    return n_lines;
+}
+
+static void dump_layer_header(unsigned *line_count, uint8_t layer_idx)
+{
+    const seq_layer_t *layer = &s_layers[layer_idx];
+    if (layer->type == SEQ_LAYER_DRUM) {
+        print_line(line_count, "L%u DRUM steps=%u swing=%u groove=%u",
+                   layer_idx + 1u, layer->num_steps, layer->swing_pct, layer->groove_pct);
+        return;
+    }
+    print_line(line_count,
+               "L%u MELODIC steps=%u patch=%u scope=%s rows=%u/%u/%u/%u"
+               " voices=%u swing=%u gate=%u"
+               " porta=%u groove=%u chord=%s root=%u type=%u",
+               layer_idx + 1u, layer->num_steps, layer->patch,
+               layer->patch_scope == SEQ_PATCH_SCOPE_TRACK ? "TRACK" : "LAYER",
+               layer->track_patch[0], layer->track_patch[1],
+               layer->track_patch[2], layer->track_patch[3],
+               layer->num_voices, layer->swing_pct,
+               layer->gate_pct, layer->portamento_ms, layer->groove_pct,
+               layer->chord_mode ? "on" : "off", layer->chord_root,
+               (unsigned)layer->chord_type);
+}
+
+static void dump_track_header(unsigned *line_count, uint8_t layer_idx, uint8_t track)
+{
+    const seq_layer_t *layer = &s_layers[layer_idx];
+    if (layer->type == SEQ_LAYER_DRUM) {
+        uint8_t pcm_mode = sequencer_core_get_drum_pcm_mode(layer_idx, track);
+        print_line(line_count,
+                   "  T%u note=%u patch=%u pcm=%u mode=%u(%s) rep=%u mute=%u solo=%u",
+                   track + 1u, layer->track_base_note[track], layer->track_patch[track],
+                   sequencer_core_get_drum_pcm_preset(layer_idx, track),
+                   pcm_mode, pcm_mode_name(pcm_mode), layer->loops_per_play[track],
+                   (unsigned)layer->mute[track], (unsigned)layer->solo[track]);
+    } else {
+        print_line(line_count, "  T%u note=%u rep=%u mute=%u solo=%u",
+                   track + 1u, layer->track_base_note[track], layer->loops_per_play[track],
+                   (unsigned)layer->mute[track], (unsigned)layer->solo[track]);
+    }
+}
+
+static void dump_track_own_voice(unsigned *line_count, const seq_layer_t *layer, uint8_t track)
+{
+    if (layer->vp_source[track] == SEQ_VP_SRC_LAYER) {
+        print_line(line_count, "  T%u src=LAYER", track + 1u);
+    }
+    char owner[4];
+    snprintf(owner, sizeof owner, "T%u", track + 1u);
+    dump_voice(line_count, owner, &layer->track_vp[track]);
+}
+
+static void dump_track_grid(unsigned *line_count, const seq_layer_t *layer, uint8_t track)
+{
+    char grid[SEQ_MAX_STEPS + 1];
+    for (uint8_t step = 0; step < layer->num_steps; step++)
+        grid[step] = layer->grid[track][step] ? 'X' : '.';
+    grid[layer->num_steps] = '\0';
+    print_line(line_count, "  T%u |%s|", track + 1u, grid);
+}
+
+typedef struct {
+    char text[192];
+    int  length;
+} text_line_t;
+
+__attribute__((format(printf, 2, 3)))
+static void append(text_line_t *line, const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    line->length += vsnprintf(line->text + line->length,
+                              sizeof line->text - (size_t)line->length, format, args);
+    va_end(args);
+}
+
+static void append_ratchet_hits(text_line_t *line, const seq_ratchet_hit_t hits[SEQ_MAX_RATCHET])
+{
+    if (!(hits[0] & SEQ_RATCHET_HIT_USED)) return;
+    append(line, " rh=");
+    for (uint8_t i = 0; i < SEQ_MAX_RATCHET && (hits[i] & SEQ_RATCHET_HIT_USED); i++) {
+        append(line, "%s%u:%d", i ? "," : "",
+               SEQ_RATCHET_HIT_TICK(hits[i]), SEQ_RATCHET_HIT_PITCH(hits[i]));
+    }
+}
+
+static void append_non_default_step_params(text_line_t *line, const seq_layer_t *layer,
+                                           uint8_t track, uint8_t step)
+{
+    uint8_t note           = layer->step_note[track][step];
+    int8_t  pitch_ofs      = layer->step_pitch_ofs[track][step];
+    uint8_t prob_pct       = layer->step_prob[track][step];
+    uint8_t ratchet        = layer->step_ratchet[track][step];
+    int8_t  ratchet_taper  = layer->step_ratchet_taper[track][step];
+    uint8_t every          = layer->step_every_n_loops[track][step];
+    uint8_t transform      = layer->step_transform[track][step];
+    int8_t  nudge          = layer->step_nudge[track][step];
+    int8_t  velocity_adj   = layer->step_velocity_adj[track][step];
+    uint8_t wt_frame       = layer->step_wt_frame[track][step];
+
+    if (note != layer->track_base_note[track])      append(line, " note=%u", note);
+    if (pitch_ofs != 0)                             append(line, " pofs=%+d", pitch_ofs);
+    if (prob_pct != SEQ_STEP_PROB_ALWAYS_PCT)       append(line, " prob=%u", prob_pct);
+    if (ratchet != SEQ_STEP_SINGLE_HIT)             append(line, " rat=%u", ratchet);
+    if (ratchet_taper != 0)                         append(line, " taper=%d", ratchet_taper);
+    if (every > SEQ_STEP_EVERY_LOOP)                append(line, " every=%u", every);
+    if (layer->step_needs_prev_passed[track][step]) append(line, " prev");
+    if (transform != SEQ_STEP_TRANSFORM_NONE)       append(line, " xform=%s", transform_name(transform));
+    if (layer->step_quant_bypass[track][step])      append(line, " qbyp");
+    if (nudge != 0)                                 append(line, " nudge=%d", nudge);
+    if (velocity_adj != 0)                          append(line, " vel=%d", velocity_adj);
+    if (wt_frame != SEQ_WT_FRAME_UNSET)             append(line, " frm=%u", wt_frame - SEQ_WT_FRAME_FIRST);
+    append_ratchet_hits(line, layer->step_ratchet_hit[track][step]);
+}
+
+static void dump_track_non_default_steps(unsigned *line_count, const seq_layer_t *layer,
+                                         uint8_t track)
+{
+    for (uint8_t step = 0; step < layer->num_steps; step++) {
+        if (!layer->grid[track][step]) continue;
+        text_line_t line = { .length = 0 };
+        append(&line, "  T%u s%u", track + 1u, step + 1u);
+        int label_length = line.length;
+        append_non_default_step_params(&line, layer, track, step);
+        if (line.length > label_length) print_line(line_count, "%s", line.text);
+    }
+}
+
+static void dump_layer_voice(unsigned *line_count, const voice_params_t *vp)
+{
+    print_line(line_count, "  LAYER-BLK eg0=%u eg1=%u flt=%u lfo=%u lfo2=%u dist=%u",
+               (unsigned)vp->eg0_authored, (unsigned)vp->eg1_authored,
+               (unsigned)vp->filter_authored, (unsigned)vp->lfo_authored,
+               (unsigned)vp->lfo2_authored, (unsigned)vp->dist_authored);
+    dump_voice(line_count, "LB", vp);
+}
+
+static void dump_layer(unsigned *line_count, uint8_t layer_idx)
+{
+    const seq_layer_t *layer = &s_layers[layer_idx];
+    dump_layer_header(line_count, layer_idx);
+    for (uint8_t track = 0; track < SEQ_MAX_TRACKS; track++) {
+        dump_track_header(line_count, layer_idx, track);
+        dump_track_own_voice(line_count, layer, track);
+        dump_track_grid(line_count, layer, track);
+        dump_track_non_default_steps(line_count, layer, track);
+    }
+    if (layer->type != SEQ_LAYER_DRUM) dump_layer_voice(line_count, &layer->layer_vp);
+}
+
+static void dump_drop_tags(unsigned *line_count)
+{
+    const uint16_t notes_emitted[DROP_VOICE_COUNT] = {
+        [DROP_VOICE_MAIN] = drop_scheduled_impact_count(),
+        [DROP_VOICE_SUB]  = drop_scheduled_jackpot_count(),
+    };
+    unsigned mismatches = 0;
+    for (uint32_t i = 0; i < SEQ_DROP_TAG_COUNT; i++) {
+        uint32_t tag     = SEQ_DROP_TAG_BASE + i;
+        uint16_t stored  = sequencer_tag_count(tag);
+        uint16_t emitted = notes_emitted[i / SEQ_TAGS_PER_NOTE];
+        if (stored != emitted) mismatches++;
+        print_line(line_count, "DROP-TAG tag=%u events=%u emitted=%u",
+                   (unsigned)tag, (unsigned)stored, (unsigned)emitted);
+    }
+    print_line(line_count, "drop tags off their emitted count: %u", mismatches);
+}
+
+static bool tag_may_hold_many_events(uint32_t tag)
+{
+    return (tag >= SEQ_DROP_TAG_BASE && tag <= SEQ_DROP_TAG_MAX)
+        || (tag >= SEQ_TRIG_TAG_BASE && tag <= SEQ_TRIG_TAG_MAX)
+        || (tag >= SEQ_CHORD_TAG_BASE && tag <= SEQ_CHORD_TAG_MAX);
+}
+
+static void dump_tags_resent_without_clear(unsigned *line_count)
+{
+    unsigned stacked_tags = 0;
+    for (uint32_t tag = 0; tag < SEQ_TAG_COUNT; tag++) {
+        if (tag_may_hold_many_events(tag)) continue;
+        uint16_t events = sequencer_tag_count(tag);
+        if (events > 1) {
+            print_line(line_count, "STACKED tag=%u events=%u", (unsigned)tag, (unsigned)events);
+            stacked_tags++;
+        }
+    }
+    print_line(line_count, "tags holding more than one event: %u", stacked_tags);
 }
 
 void sequencer_core_dump_state(void)
 {
-    unsigned n_lines = 0;
+    unsigned line_count = 0;
 
-    DP("==== SEQDUMP BEGIN fw=%s layers=%u engine=%s ====",
-       esp_app_get_description()->version, (unsigned)s_num_layers,
-       sequencer_core_get_drum_engine() == SEQ_DRUM_PCM ? "PCM" : "SYNTH");
+    print_line(&line_count, "==== SEQDUMP BEGIN fw=%s layers=%u engine=%s ====",
+               esp_app_get_description()->version, (unsigned)s_num_layers,
+               sequencer_core_get_drum_engine() == SEQ_DRUM_PCM ? "PCM" : "SYNTH");
 
-    for (uint8_t li = 0; li < s_num_layers; li++) {
-        const seq_layer_t *L = &s_layers[li];
-        bool drum = (L->type == SEQ_LAYER_DRUM);
-
-        if (drum) {
-            DP("L%u DRUM steps=%u swing=%u groove=%u",
-               li + 1u, L->num_steps, L->swing_pct, L->groove_pct);
-        } else {
-            DP("L%u MELODIC steps=%u patch=%u scope=%s rows=%u/%u/%u/%u"
-               " voices=%u swing=%u gate=%u"
-               " porta=%u groove=%u chord=%s root=%u type=%u",
-               li + 1u, L->num_steps, L->patch,
-               L->patch_scope == SEQ_PATCH_SCOPE_TRACK ? "TRACK" : "LAYER",
-               L->track_patch[0], L->track_patch[1],
-               L->track_patch[2], L->track_patch[3],
-               L->num_voices, L->swing_pct,
-               L->gate_pct, L->portamento_ms, L->groove_pct,
-               L->chord_mode ? "on" : "off", L->chord_root,
-               (unsigned)L->chord_type);
-        }
-
-        for (uint8_t t = 0; t < SEQ_TRACKS; t++) {
-            /* Track line: pitch and timbre first (the harvest columns). */
-            if (drum) {
-                /* PCM preset/mode via the core getters; the seq_layer_t
-                 * fields are stale on this side (seq_model.h). */
-                uint16_t pcm = sequencer_core_get_drum_pcm_preset(li, t);
-                uint8_t pcm_mode = sequencer_core_get_drum_pcm_mode(li, t);
-                DP("  T%u note=%u patch=%u pcm=%u mode=%u(%s) rep=%u"
-                   " mute=%u solo=%u",
-                   t + 1u, L->track_base_note[t], L->track_patch[t],
-                   pcm, pcm_mode, pcm_mode_name(pcm_mode),
-                   L->repeat_rate[t],
-                   (unsigned)L->mute[t], (unsigned)L->solo[t]);
-            } else {
-                DP("  T%u note=%u rep=%u mute=%u solo=%u",
-                   t + 1u, L->track_base_note[t], L->repeat_rate[t],
-                   (unsigned)L->mute[t], (unsigned)L->solo[t]);
-            }
-
-            /* The row's OWN block, whichever one it currently reads; the
-             * shared layer block follows the track lines. */
-            const voice_params_t *vp = &L->vp[t];
-            if (L->vp_src[t] == SEQ_VP_SRC_LAYER) {
-                DP("  T%u src=LAYER", t + 1u);
-            }
-            char tag[4];
-            snprintf(tag, sizeof tag, "T%u", t + 1u);
-            n_lines += dump_vp(tag, vp);
-
-            char grid[SEQ_MAX_STEPS + 1];
-            for (uint8_t s = 0; s < L->num_steps; s++)
-                grid[s] = L->grid[t][s] ? 'X' : '.';
-            grid[L->num_steps] = '\0';
-            DP("  T%u |%s|", t + 1u, grid);
-
-            /* Step exceptions: only active steps, only non-neutral fields. */
-            for (uint8_t s = 0; s < L->num_steps; s++) {
-                if (!L->grid[t][s]) continue;
-                bool off_note = (L->step_note[t][s] != L->track_base_note[t]);
-                bool dec = off_note ||
-                           L->step_pitch_ofs[t][s] ||
-                           L->step_prob[t][s] != 100 ||
-                           L->step_ratchet[t][s] != 1 ||
-                           L->step_every[t][s] > 1 ||
-                           L->step_prev[t][s] ||
-                           L->step_transform[t][s] ||
-                           L->step_quant_bypass[t][s] ||
-                           L->step_nudge[t][s] ||
-                           L->step_velocity_adj[t][s] ||
-                           L->step_ratchet_taper[t][s] ||
-                           L->step_frame[t][s] ||
-                           (L->step_ratchet_hit[t][s][0] & SEQ_RHIT_USED);
-                if (!dec) continue;
-
-                char line[192];
-                int n = snprintf(line, sizeof line, "  T%u s%u",
-                                 t + 1u, s + 1u);
-                #define AP(...) \
-                    n += snprintf(line + n, sizeof line - (size_t)n, __VA_ARGS__)
-                if (off_note)                    AP(" note=%u", L->step_note[t][s]);
-                if (L->step_pitch_ofs[t][s])     AP(" pofs=%+d", L->step_pitch_ofs[t][s]);
-                if (L->step_prob[t][s] != 100)   AP(" prob=%u", L->step_prob[t][s]);
-                if (L->step_ratchet[t][s] != 1)  AP(" rat=%u", L->step_ratchet[t][s]);
-                if (L->step_ratchet_taper[t][s]) AP(" taper=%d", L->step_ratchet_taper[t][s]);
-                if (L->step_every[t][s] > 1)     AP(" every=%u", L->step_every[t][s]);
-                if (L->step_prev[t][s])          AP(" prev");
-                if (L->step_transform[t][s])     AP(" xform=%s", xform_name(L->step_transform[t][s]));
-                if (L->step_quant_bypass[t][s])  AP(" qbyp");
-                if (L->step_nudge[t][s])         AP(" nudge=%d", L->step_nudge[t][s]);
-                if (L->step_velocity_adj[t][s])  AP(" vel=%d", L->step_velocity_adj[t][s]);
-                if (L->step_frame[t][s])         AP(" frm=%u", L->step_frame[t][s] - 1u);
-                if (L->step_ratchet_hit[t][s][0] & SEQ_RHIT_USED) {
-                    AP(" rh=");
-                    for (uint8_t k = 0; k < SEQ_MAX_RATCHET &&
-                                        (L->step_ratchet_hit[t][s][k] & SEQ_RHIT_USED); k++)
-                        AP("%s%u:%d", k ? "," : "",
-                           SEQ_RHIT_COL(L->step_ratchet_hit[t][s][k]),
-                           SEQ_RHIT_PITCH(L->step_ratchet_hit[t][s][k]));
-                }
-                #undef AP
-                DP("%s", line);
-            }
-        }
-
-        /* The layer's shared voice block: which groups it has authority over
-         * (rows with src=LAYER read these; unauthored groups fall through to
-         * the patch). */
-        if (!drum) {
-            const voice_params_t *lv = &L->vp_layer;
-            DP("  LAYER-BLK eg0=%u eg1=%u flt=%u lfo=%u lfo2=%u dist=%u",
-               (unsigned)lv->env_authored, (unsigned)lv->env1_authored,
-               (unsigned)lv->filter_authored, (unsigned)lv->lfo_authored,
-               (unsigned)lv->lfo2_authored, (unsigned)lv->dist_authored);
-            n_lines += dump_vp("LB", lv);
-        }
+    for (uint8_t layer_idx = 0; layer_idx < s_num_layers; layer_idx++) {
+        dump_layer(&line_count, layer_idx);
     }
+    line_count += drop_core_dump();
+    dump_drop_tags(&line_count);
+    dump_tags_resent_without_clear(&line_count);
 
-    n_lines += drop_core_dump();
-
-    /* A send to an AMY tag adds to it, so every app tag outside the drop's
-     * holds at most one event; a tag holding more names a re-send path that
-     * skips the clear. Each drop tag holds one event per note its synth's
-     * loop emitted. */
-    uint32_t db = sequencer_core_drop_tag_base();
-    uint16_t want[SEQ_DROP_TAG_COUNT] = { drop_last_impact_count(), drop_last_impact_count(),
-                                          drop_last_jackpot_count(), drop_last_jackpot_count() };
-    unsigned drop_bad = 0;
-    for (uint32_t i = 0; i < SEQ_DROP_TAG_COUNT; i++) {
-        uint16_t n = sequencer_tag_count(db + i);
-        if (n != want[i]) drop_bad++;
-        DP("DROP-TAG tag=%u events=%u emitted=%u", (unsigned)(db + i), (unsigned)n,
-           (unsigned)want[i]);
-    }
-    DP("drop tags off their emitted count: %u", drop_bad);
-    unsigned stacked = 0;
-    for (uint32_t tag = 0; tag <= SEQ_CLIP_TAG_MAX; tag++) {
-        if (tag >= SEQ_DROP_TAG_BASE && tag <= SEQ_DROP_TAG_MAX) continue;
-        /* Decorated one-shots stack by design: one pair per track. */
-        if (tag >= SEQ_RATCHET_TAG_BASE && tag <= SEQ_CHORD_TAG_MAX) continue;
-        uint16_t n = sequencer_tag_count(tag);
-        if (n > 1) {
-            DP("STACKED tag=%u events=%u", (unsigned)tag, (unsigned)n);
-            stacked++;
-        }
-    }
-    DP("tags holding more than one event: %u", stacked);
-
-    DP("==== SEQDUMP END layers=%u lines=%u ====",
-       (unsigned)s_num_layers, n_lines + 1u);
+    print_line(&line_count, "==== SEQDUMP END layers=%u lines=%u ====",
+               (unsigned)s_num_layers, line_count + 1u);
     fflush(stdout);
 }

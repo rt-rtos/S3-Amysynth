@@ -2,7 +2,8 @@
 #include "synth_ui/ui_voice_target.h"
 #include "synth_ui/synth_ui_internal.h"
 #include "sequencer_core.h"
-#include "seq_core_config.h"   /* SEQ_MELODIC_PORTAMENTO_MAX_MS */
+#include "seq_core_config.h"
+#include "voice_config.h"
 #include "arp_core.h"
 #include "drop_core.h"
 #include "custompatches/drone_core.h"
@@ -10,56 +11,78 @@
 #include "live_play.h"
 #endif
 
-/* Active layer index if it is melodic, else 0xFF. The filter and glide live
- * on melodic layers only. */
-static uint8_t vt_melodic_layer(void)
+#define NO_PATCH UINT16_MAX
+
+uint8_t vt_active_melodic_layer(void)
 {
-    uint8_t li = seq_state.active_layer_idx;
-    if (li >= seq_state.num_layers) return 0xFF;
-    if (seq_state.layers[li].type != SEQ_LAYER_MELODIC) return 0xFF;
-    return li;
+    uint8_t layer = ui_state.active_layer_idx;
+    if (layer >= ui_state.num_layers) return NO_MELODIC_LAYER;
+    if (ui_state.layers[layer].type != SEQ_LAYER_MELODIC) return NO_MELODIC_LAYER;
+    return layer;
+}
+
+static bool has_editable_synth(voice_target_kind_t kind)
+{
+    switch (kind) {
+    case VT_SELECTED_TRACK:
+        return vt_active_melodic_layer() != NO_MELODIC_LAYER;
+    case VT_ARP:
+    case VT_DROP:
+    case VT_DRONE:
+#if CONFIG_SYNTH_WIRELESS
+    case VT_LIVE:
+#endif
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool is_sequenced(voice_target_kind_t kind)
+{
+    return kind == VT_SELECTED_TRACK || kind == VT_ARP || kind == VT_DROP;
 }
 
 float vt_get_level(voice_target_kind_t kind)
 {
     switch (kind) {
-    case VT_MELODIC:
-        return sequencer_core_get_melodic_amp_scale(seq_state.active_layer_idx,
-                                                    seq_state.selected_track);
+    case VT_SELECTED_TRACK:
+        return sequencer_core_get_melodic_amp_trim(ui_state.active_layer_idx,
+                                                   ui_state.selected_track);
     case VT_ARP:
-        return arp_get_amp_scale();
+        return arp_get_amp_trim();
     case VT_DROP:
-        return drop_get_amp_scale(drop_get_focus());
+        return drop_get_amp_trim(drop_get_focus());
     case VT_DRONE:
         return drone_get_amp_trim();
 #if CONFIG_SYNTH_WIRELESS
     case VT_LIVE:
-        return live_play_get_amp_scale();
+        return live_play_get_amp_trim();
 #endif
     default:
         return 1.0f;
     }
 }
 
-void vt_set_level(voice_target_kind_t kind, float v)
+void vt_set_level(voice_target_kind_t kind, float level)
 {
     switch (kind) {
-    case VT_MELODIC:
-        sequencer_core_set_melodic_amp_scale(seq_state.active_layer_idx,
-                                             seq_state.selected_track, v);
+    case VT_SELECTED_TRACK:
+        sequencer_core_set_melodic_amp_trim(ui_state.active_layer_idx,
+                                            ui_state.selected_track, level);
         break;
     case VT_ARP:
-        arp_set_amp_scale(v);
+        arp_set_amp_trim(level);
         break;
     case VT_DROP:
-        drop_set_amp_scale(drop_get_focus(), v);
+        drop_set_amp_trim(drop_get_focus(), level);
         break;
     case VT_DRONE:
-        drone_set_amp_trim(v);
+        drone_set_amp_trim(level);
         break;
 #if CONFIG_SYNTH_WIRELESS
     case VT_LIVE:
-        live_play_set_amp_scale(v);
+        live_play_set_amp_trim(level);
         break;
 #endif
     default:
@@ -67,13 +90,18 @@ void vt_set_level(voice_target_kind_t kind, float v)
     }
 }
 
+bool vt_has_filter(voice_target_kind_t kind)
+{
+    return has_editable_synth(kind);
+}
+
 bool vt_get_filter(voice_target_kind_t kind, seq_filter_t *out)
 {
     switch (kind) {
-    case VT_MELODIC: {
-        uint8_t mel = vt_melodic_layer();
-        if (mel == 0xFF) return false;
-        return sequencer_core_get_melodic_filter(mel, seq_state.selected_track, out);
+    case VT_SELECTED_TRACK: {
+        uint8_t layer = vt_active_melodic_layer();
+        if (layer == NO_MELODIC_LAYER) return false;
+        return sequencer_core_get_melodic_filter(layer, ui_state.selected_track, out);
     }
     case VT_ARP:
         arp_get_filter(out);
@@ -94,27 +122,27 @@ bool vt_get_filter(voice_target_kind_t kind, seq_filter_t *out)
     }
 }
 
-void vt_set_filter(voice_target_kind_t kind, const seq_filter_t *f)
+void vt_set_filter(voice_target_kind_t kind, const seq_filter_t *filter)
 {
     switch (kind) {
-    case VT_MELODIC: {
-        uint8_t mel = vt_melodic_layer();
-        if (mel == 0xFF) return;
-        sequencer_core_set_melodic_filter(mel, seq_state.selected_track, f);
+    case VT_SELECTED_TRACK: {
+        uint8_t layer = vt_active_melodic_layer();
+        if (layer == NO_MELODIC_LAYER) return;
+        sequencer_core_set_melodic_filter(layer, ui_state.selected_track, filter);
         break;
     }
     case VT_ARP:
-        arp_set_filter(f);
+        arp_set_filter(filter);
         break;
     case VT_DROP:
-        drop_set_filter(drop_get_focus(), f);
+        drop_set_filter(drop_get_focus(), filter);
         break;
     case VT_DRONE:
-        drone_set_filter(f);
+        drone_set_filter(filter);
         break;
 #if CONFIG_SYNTH_WIRELESS
     case VT_LIVE:
-        live_play_set_filter(f);
+        live_play_set_filter(filter);
         break;
 #endif
     default:
@@ -124,15 +152,15 @@ void vt_set_filter(voice_target_kind_t kind, const seq_filter_t *f)
 
 bool vt_has_mute(voice_target_kind_t kind)
 {
-    return kind == VT_MELODIC || kind == VT_ARP || kind == VT_DROP;
+    return is_sequenced(kind);
 }
 
 bool vt_get_mute(voice_target_kind_t kind)
 {
     switch (kind) {
-    case VT_MELODIC:
-        return sequencer_core_get_track_mute(seq_state.active_layer_idx,
-                                             seq_state.selected_track);
+    case VT_SELECTED_TRACK:
+        return sequencer_core_get_track_mute(ui_state.active_layer_idx,
+                                             ui_state.selected_track);
     case VT_ARP:
         return arp_get_muted();
     case VT_DROP:
@@ -145,9 +173,9 @@ bool vt_get_mute(voice_target_kind_t kind)
 void vt_set_mute(voice_target_kind_t kind, bool muted)
 {
     switch (kind) {
-    case VT_MELODIC:
-        sequencer_core_set_track_mute(seq_state.active_layer_idx,
-                                      seq_state.selected_track, muted);
+    case VT_SELECTED_TRACK:
+        sequencer_core_set_track_mute(ui_state.active_layer_idx,
+                                      ui_state.selected_track, muted);
         break;
     case VT_ARP:
         arp_set_muted(muted);
@@ -162,15 +190,15 @@ void vt_set_mute(voice_target_kind_t kind, bool muted)
 
 bool vt_has_solo(voice_target_kind_t kind)
 {
-    return kind == VT_MELODIC || kind == VT_ARP || kind == VT_DROP;
+    return is_sequenced(kind);
 }
 
 bool vt_get_solo(voice_target_kind_t kind)
 {
     switch (kind) {
-    case VT_MELODIC:
-        return sequencer_core_get_track_solo(seq_state.active_layer_idx,
-                                             seq_state.selected_track);
+    case VT_SELECTED_TRACK:
+        return sequencer_core_get_track_solo(ui_state.active_layer_idx,
+                                             ui_state.selected_track);
     case VT_ARP:
         return sequencer_core_get_arp_solo();
     case VT_DROP:
@@ -183,9 +211,9 @@ bool vt_get_solo(voice_target_kind_t kind)
 void vt_set_solo(voice_target_kind_t kind, bool solo)
 {
     switch (kind) {
-    case VT_MELODIC:
-        sequencer_core_set_track_solo(seq_state.active_layer_idx,
-                                      seq_state.selected_track, solo);
+    case VT_SELECTED_TRACK:
+        sequencer_core_set_track_solo(ui_state.active_layer_idx,
+                                      ui_state.selected_track, solo);
         break;
     case VT_ARP:
         sequencer_core_set_arp_solo(solo);
@@ -200,14 +228,14 @@ void vt_set_solo(voice_target_kind_t kind, bool solo)
 
 bool vt_has_gate(voice_target_kind_t kind)
 {
-    return kind == VT_MELODIC || kind == VT_ARP || kind == VT_DROP;
+    return is_sequenced(kind);
 }
 
 uint16_t vt_get_gate_pct(voice_target_kind_t kind)
 {
     switch (kind) {
-    case VT_MELODIC:
-        return sequencer_core_get_layer_gate_pct(seq_state.active_layer_idx);
+    case VT_SELECTED_TRACK:
+        return sequencer_core_get_layer_gate_pct(ui_state.active_layer_idx);
     case VT_ARP:
         return arp_get_gate_pct();
     case VT_DROP:
@@ -217,17 +245,22 @@ uint16_t vt_get_gate_pct(voice_target_kind_t kind)
     }
 }
 
-void vt_set_gate_pct(voice_target_kind_t kind, uint16_t pct)
+static uint8_t gate_pct_up_to_one_step(uint16_t gate_pct)
+{
+    return (uint8_t)(gate_pct > GATE_FULL_STEP_PCT ? GATE_FULL_STEP_PCT : gate_pct);
+}
+
+void vt_set_gate_pct(voice_target_kind_t kind, uint16_t gate_pct)
 {
     switch (kind) {
-    case VT_MELODIC:
-        sequencer_core_set_layer_gate_pct(seq_state.active_layer_idx, pct);
+    case VT_SELECTED_TRACK:
+        sequencer_core_set_layer_gate_pct(ui_state.active_layer_idx, gate_pct);
         break;
     case VT_ARP:
-        arp_set_gate_pct((uint8_t)(pct > 100u ? 100u : pct));
+        arp_set_gate_pct(gate_pct_up_to_one_step(gate_pct));
         break;
     case VT_DROP:
-        drop_set_gate_pct(drop_get_focus(), (uint8_t)(pct > 100u ? 100u : pct));
+        drop_set_gate_pct(drop_get_focus(), gate_pct_up_to_one_step(gate_pct));
         break;
     default:
         break;
@@ -236,20 +269,25 @@ void vt_set_gate_pct(voice_target_kind_t kind, uint16_t pct)
 
 bool vt_has_glide(voice_target_kind_t kind)
 {
-    if (kind == VT_DRONE) return false;
+    switch (kind) {
+    case VT_SELECTED_TRACK:
+    case VT_ARP:
+    case VT_DROP:
 #if CONFIG_SYNTH_WIRELESS
-    return true;
-#else
-    return kind != VT_LIVE;
+    case VT_LIVE:
 #endif
+        return true;
+    default:
+        return false;
+    }
 }
 
 uint16_t vt_get_glide_ms(voice_target_kind_t kind)
 {
     switch (kind) {
-    case VT_MELODIC: {
-        uint8_t mel = vt_melodic_layer();
-        return (mel == 0xFF) ? 0u : sequencer_core_get_melodic_portamento_ms(mel);
+    case VT_SELECTED_TRACK: {
+        uint8_t layer = vt_active_melodic_layer();
+        return (layer == NO_MELODIC_LAYER) ? 0u : sequencer_core_get_melodic_portamento_ms(layer);
     }
     case VT_ARP:
         return arp_get_portamento_ms();
@@ -264,28 +302,28 @@ uint16_t vt_get_glide_ms(voice_target_kind_t kind)
     }
 }
 
-void vt_set_glide_ms(voice_target_kind_t kind, uint16_t ms)
+void vt_set_glide_ms(voice_target_kind_t kind, uint16_t glide_ms)
 {
     switch (kind) {
-    case VT_MELODIC: {
-        uint8_t mel = vt_melodic_layer();
-        if (mel == 0xFF) return;
-        if (ms > SEQ_MELODIC_PORTAMENTO_MAX_MS) ms = SEQ_MELODIC_PORTAMENTO_MAX_MS;
-        sequencer_core_set_melodic_portamento_ms(mel, ms);
+    case VT_SELECTED_TRACK: {
+        uint8_t layer = vt_active_melodic_layer();
+        if (layer == NO_MELODIC_LAYER) return;
+        if (glide_ms > SEQ_MELODIC_PORTAMENTO_MAX_MS) glide_ms = SEQ_MELODIC_PORTAMENTO_MAX_MS;
+        sequencer_core_set_melodic_portamento_ms(layer, glide_ms);
         break;
     }
     case VT_ARP:
-        if (ms > ARP_PORTAMENTO_MAX_MS) ms = ARP_PORTAMENTO_MAX_MS;
-        arp_set_portamento_ms(ms);
+        if (glide_ms > ARP_PORTAMENTO_MAX_MS) glide_ms = ARP_PORTAMENTO_MAX_MS;
+        arp_set_portamento_ms(glide_ms);
         break;
     case VT_DROP:
-        if (ms > DROP_PORTAMENTO_MAX_MS) ms = DROP_PORTAMENTO_MAX_MS;
-        drop_set_portamento_ms(drop_get_focus(), ms);
+        if (glide_ms > DROP_PORTAMENTO_MAX_MS) glide_ms = DROP_PORTAMENTO_MAX_MS;
+        drop_set_portamento_ms(drop_get_focus(), glide_ms);
         break;
 #if CONFIG_SYNTH_WIRELESS
     case VT_LIVE:
-        if (ms > LIVE_PLAY_GLIDE_MAX_MS) ms = LIVE_PLAY_GLIDE_MAX_MS;
-        live_play_set_glide_ms(ms);
+        if (glide_ms > LIVE_PLAY_GLIDE_MAX_MS) glide_ms = LIVE_PLAY_GLIDE_MAX_MS;
+        live_play_set_glide_ms(glide_ms);
         break;
 #endif
     default:
@@ -295,24 +333,15 @@ void vt_set_glide_ms(voice_target_kind_t kind, uint16_t ms)
 
 bool vt_has_unison(voice_target_kind_t kind)
 {
-    switch (kind) {
-    case VT_MELODIC:   return vt_melodic_layer() != 0xFF;
-    case VT_ARP:       return true;
-    case VT_DROP:      return true;
-    case VT_DRONE:     return true;
-#if CONFIG_SYNTH_WIRELESS
-    case VT_LIVE:      return true;
-#endif
-    default:           return false;
-    }
+    return has_editable_synth(kind);
 }
 
 void vt_get_unison(voice_target_kind_t kind, voice_unison_t *out)
 {
     switch (kind) {
-    case VT_MELODIC:
-        *out = sequencer_core_get_track_unison(vt_melodic_layer(),
-                                               layermenu_menu_track());
+    case VT_SELECTED_TRACK:
+        *out = sequencer_core_get_track_unison(vt_active_melodic_layer(),
+                                               ui_state.selected_track);
         break;
     case VT_ARP:
         arp_get_unison(out);
@@ -329,17 +358,17 @@ void vt_get_unison(voice_target_kind_t kind, voice_unison_t *out)
         break;
 #endif
     default:
-        *out = sequencer_core_get_track_unison(0xFF, 0);   /* the defaults */
+        *out = voice_unison_defaults();
         break;
     }
 }
 
-uint8_t vt_unison_max(voice_target_kind_t kind)
+uint8_t vt_unison_max_copies(voice_target_kind_t kind)
 {
     switch (kind) {
-    case VT_MELODIC:
-        return sequencer_core_track_unison_max(vt_melodic_layer(),
-                                               layermenu_menu_track());
+    case VT_SELECTED_TRACK:
+        return sequencer_core_track_unison_max(vt_active_melodic_layer(),
+                                               ui_state.selected_track);
     case VT_ARP:
         return arp_unison_max();
     case VT_DROP:
@@ -355,14 +384,12 @@ uint8_t vt_unison_max(voice_target_kind_t kind)
     }
 }
 
-/* The patch the unison spec of `kind` plays on. A kind without one gets
- * UINT16_MAX, which is neither a Juno nor a wavetable patch. */
-static uint16_t vt_unison_patch(voice_target_kind_t kind)
+static uint16_t current_patch(voice_target_kind_t kind)
 {
     switch (kind) {
-    case VT_MELODIC:
-        return sequencer_core_get_melodic_track_patch(vt_melodic_layer(),
-                                                      layermenu_menu_track());
+    case VT_SELECTED_TRACK:
+        return sequencer_core_get_melodic_track_patch(vt_active_melodic_layer(),
+                                                      ui_state.selected_track);
     case VT_ARP:
         return arp_get_patch();
     case VT_DROP:
@@ -374,44 +401,44 @@ static uint16_t vt_unison_patch(voice_target_kind_t kind)
         return live_play_get_patch();
 #endif
     default:
-        return UINT16_MAX;
+        return NO_PATCH;
     }
 }
 
 bool vt_unison_mono_only(voice_target_kind_t kind)
 {
-    return sequencer_core_is_juno_patch(vt_unison_patch(kind));
+    return sequencer_core_is_juno_patch(current_patch(kind));
 }
 
 bool vt_unison_frame_applies(voice_target_kind_t kind)
 {
-    return sequencer_core_is_wavetable_patch(vt_unison_patch(kind));
+    return sequencer_core_is_wavetable_patch(current_patch(kind));
 }
 
-void vt_set_unison(voice_target_kind_t kind, const voice_unison_t *u)
+void vt_set_unison(voice_target_kind_t kind, const voice_unison_t *unison)
 {
     switch (kind) {
-    case VT_MELODIC: {
-        uint8_t li = vt_melodic_layer();
-        if (li == 0xFF) return;
-        if (sequencer_core_get_patch_scope(li) == SEQ_PATCH_SCOPE_TRACK)
-            sequencer_core_set_track_unison(li, layermenu_menu_track(), u);
+    case VT_SELECTED_TRACK: {
+        uint8_t layer = vt_active_melodic_layer();
+        if (layer == NO_MELODIC_LAYER) return;
+        if (sequencer_core_get_patch_scope(layer) == SEQ_PATCH_SCOPE_TRACK)
+            sequencer_core_set_track_unison(layer, ui_state.selected_track, unison);
         else
-            sequencer_core_set_layer_unison(li, u);
+            sequencer_core_set_layer_unison(layer, unison);
         break;
     }
     case VT_ARP:
-        arp_set_unison(u);
+        arp_set_unison(unison);
         break;
     case VT_DROP:
-        drop_set_unison(drop_get_focus(), u);
+        drop_set_unison(drop_get_focus(), unison);
         break;
     case VT_DRONE:
-        drone_set_unison(u);
+        drone_set_unison(unison);
         break;
 #if CONFIG_SYNTH_WIRELESS
     case VT_LIVE:
-        live_play_set_unison(u);
+        live_play_set_unison(unison);
         break;
 #endif
     default:

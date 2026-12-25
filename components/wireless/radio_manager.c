@@ -16,40 +16,36 @@
 
 static const char *TAG = "radio_mgr";
 
-/* Pre-flight thresholds: a trimmed NimBLE session costs ~20-25 KB of internal
- * heap; refuse below these so a session can never OOM the synth. Retune once
- * the real on-target numbers are measured. */
-#define RADIO_MIN_FREE_INTERNAL   (40 * 1024)
-#define RADIO_MIN_LARGEST_BLOCK   (16 * 1024)
+#define INTERNAL_HEAP_CAPS            (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
+#define MIN_FREE_INTERNAL_BYTES       (40 * 1024)
+#define MIN_LARGEST_FREE_BLOCK_BYTES  (16 * 1024)
 
-/* Controller bring-up + host sync normally lands within tens of ms; a host
- * that has not synced by now never will (bad config, controller fault). */
-#define RADIO_SYNC_TIMEOUT_MS     5000
+#define SYNC_TIMEOUT_MS               5000
 
-enum { REQ_NONE = 0, REQ_START, REQ_STOP };
+typedef enum { REQUEST_NONE = 0, REQUEST_START, REQUEST_STOP } radio_request_t;
 
-static volatile uint8_t     s_req   = REQ_NONE;
+static volatile uint8_t     s_pending_request = REQUEST_NONE;
 static radio_state_t        s_state = RADIO_OFF;
 static const radio_hooks_t *s_hooks = 0;
 static bool                 s_nvs_ready = false;
-static TickType_t           s_start_tick = 0;
+static TickType_t           s_sync_wait_start_tick = 0;
 
 void radio_manager_init(const radio_hooks_t *hooks)
 {
     s_hooks = hooks;
-    if (hooks && hooks->peer_disconnect) {
-        ble_midi_set_disconnect_cb(hooks->peer_disconnect);
+    if (hooks && hooks->peer_disconnect_on_ble_host_task) {
+        ble_midi_set_disconnect_cb(hooks->peer_disconnect_on_ble_host_task);
     }
 }
 
 void radio_manager_request_start(void)
 {
-    s_req = REQ_START;
+    s_pending_request = REQUEST_START;
 }
 
 void radio_manager_request_stop(void)
 {
-    s_req = REQ_STOP;
+    s_pending_request = REQUEST_STOP;
 }
 
 radio_state_t radio_manager_state(void)
@@ -62,11 +58,12 @@ bool radio_manager_connected(void)
     return s_state == RADIO_ACTIVE && ble_midi_connected();
 }
 
-/* NVS backs both the PHY calibration cache and BLE bond persistence. Mounted
- * lazily on the first session and left mounted. Failure is non-fatal: the
- * session still runs, bonds just do not persist - never auto-erase the
- * partition to "fix" it. */
-static void radio_nvs_ensure(void)
+static unsigned free_internal_bytes(void)
+{
+    return (unsigned)heap_caps_get_free_size(INTERNAL_HEAP_CAPS);
+}
+
+static void init_nvs_for_bonds(void)
 {
     if (s_nvs_ready) return;
     esp_err_t err = nvs_flash_init();
@@ -78,25 +75,25 @@ static void radio_nvs_ensure(void)
     }
 }
 
-static bool radio_preflight_ok(void)
+static bool enough_internal_ram_for_session(void)
 {
-    size_t free_int = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    size_t largest  = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    size_t free_bytes    = heap_caps_get_free_size(INTERNAL_HEAP_CAPS);
+    size_t largest_block = heap_caps_get_largest_free_block(INTERNAL_HEAP_CAPS);
     ESP_LOGI(TAG, "pre-flight: internal free=%u largest=%u",
-             (unsigned)free_int, (unsigned)largest);
-    return free_int >= RADIO_MIN_FREE_INTERNAL &&
-           largest  >= RADIO_MIN_LARGEST_BLOCK;
+             (unsigned)free_bytes, (unsigned)largest_block);
+    return free_bytes >= MIN_FREE_INTERNAL_BYTES &&
+           largest_block >= MIN_LARGEST_FREE_BLOCK_BYTES;
 }
 
-static void radio_session_start(void)
+static void start_session(void)
 {
-    if (!radio_preflight_ok()) {
+    if (!enough_internal_ram_for_session()) {
         ESP_LOGW(TAG, "refused: not enough internal RAM for a BLE session");
         s_state = RADIO_FAILED_RAM;
         return;
     }
     s_state = RADIO_STARTING;
-    radio_nvs_ensure();
+    init_nvs_for_bonds();
     midi_core_reset();
 
     esp_err_t err = nimble_port_init();
@@ -113,78 +110,83 @@ static void radio_session_start(void)
         return;
     }
     nimble_port_freertos_init(ble_midi_host_task);
-
-    /* The stack is allocated but the host has not synced with the controller
-     * yet; the session is confirmed ACTIVE from service() once ble_midi
-     * reports sync (or torn down if it never arrives). */
-    s_start_tick = xTaskGetTickCount();
-    s_state = RADIO_STARTING;
+    s_sync_wait_start_tick = xTaskGetTickCount();
 }
 
-static void radio_session_stop(void)
+static void leak_stack_still_in_use(const char *failed_call, int rc)
+{
+    ESP_LOGE(TAG, "%s rc=%d - stack left allocated", failed_call, rc);
+    s_state = RADIO_FAILED_ERR;
+}
+
+static void stop_session(void)
 {
     s_state = RADIO_STOPPING;
-    ble_midi_prepare_stop();          /* no re-advertising under teardown */
-    /* Release held live notes while the ingest path is still coherent. */
+    ble_midi_block_advertising();
     if (s_hooks && s_hooks->session_stop) s_hooks->session_stop();
 
-    int rc = nimble_port_stop();      /* blocks until the host quiesces; the
-                                       * host task then self-deletes */
+    int rc = nimble_port_stop();
     if (rc != 0) {
-        /* Deinit over a host that refused to stop dereferences freed or
-         * never-built stack state (ble_att_svr ctx). Leaking the session's
-         * heap is the safe failure; a power cycle reclaims it. */
-        ESP_LOGE(TAG, "nimble_port_stop rc=%d - stack left allocated", rc);
-        s_state = RADIO_FAILED_ERR;
+        leak_stack_still_in_use("nimble_port_stop", rc);
         return;
     }
-    /* ble_hs_deinit() unregisters the ATT server's entry pool before
-     * ble_gatts_stop() returns the registered attributes to it, and with
-     * BT_NIMBLE_MEMPOOL_RUNTIME_ALLOC the unregister asserts that no block
-     * is still out. Return them first; esp-nimble 1a714b03d moves this reset
-     * into ble_att_svr_deinit(), after which the call here is a no-op. */
+    /* nimble_port_deinit() asserts while GATT attributes are still registered. */
     rc = ble_gatts_reset();
     if (rc != 0) {
-        ESP_LOGE(TAG, "ble_gatts_reset rc=%d - stack left allocated", rc);
-        s_state = RADIO_FAILED_ERR;
+        leak_stack_still_in_use("ble_gatts_reset", rc);
         return;
     }
-    nimble_port_deinit();             /* disables + deinits the controller,
-                                       * returning the stack's heap */
+    nimble_port_deinit();
     s_state = RADIO_OFF;
-    ESP_LOGI(TAG, "BLE MIDI session down (internal free=%u)",
-             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    ESP_LOGI(TAG, "BLE MIDI session down (internal free=%u)", free_internal_bytes());
+}
+
+static void activate_session(void)
+{
+    if (s_hooks && s_hooks->session_start) s_hooks->session_start();
+    s_state = RADIO_ACTIVE;
+    ESP_LOGI(TAG, "BLE MIDI session up (internal free=%u)", free_internal_bytes());
+}
+
+static void abort_unsynced_session(void)
+{
+    ESP_LOGE(TAG, "host did not sync within %d ms - tearing down", SYNC_TIMEOUT_MS);
+    stop_session();
+    if (s_state == RADIO_OFF) s_state = RADIO_FAILED_ERR;
+}
+
+static void await_sync(void)
+{
+    if (ble_midi_synced_with_controller()) {
+        activate_session();
+    } else if ((xTaskGetTickCount() - s_sync_wait_start_tick) > pdMS_TO_TICKS(SYNC_TIMEOUT_MS)) {
+        abort_unsynced_session();
+    }
+}
+
+static bool session_exists(void)
+{
+    return s_state == RADIO_STARTING || s_state == RADIO_ACTIVE;
+}
+
+static bool session_can_start(void)
+{
+    return s_state == RADIO_OFF || s_state == RADIO_FAILED_RAM || s_state == RADIO_FAILED_ERR;
 }
 
 void radio_manager_service(void)
 {
-    if (s_state == RADIO_STARTING) {
-        if (ble_midi_synced()) {
-            if (s_hooks && s_hooks->session_start) s_hooks->session_start();
-            s_state = RADIO_ACTIVE;
-            ESP_LOGI(TAG, "BLE MIDI session up (internal free=%u)",
-                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-        } else if ((xTaskGetTickCount() - s_start_tick) >
-                   pdMS_TO_TICKS(RADIO_SYNC_TIMEOUT_MS)) {
-            ESP_LOGE(TAG, "host did not sync within %d ms - tearing down",
-                     RADIO_SYNC_TIMEOUT_MS);
-            radio_session_stop();
-            if (s_state == RADIO_OFF) s_state = RADIO_FAILED_ERR;
-        }
-    }
+    if (s_state == RADIO_STARTING) await_sync();
 
-    uint8_t req = s_req;
-    if (req == REQ_NONE) return;
-    s_req = REQ_NONE;
+    radio_request_t request = s_pending_request;
+    if (request == REQUEST_NONE) return;
+    s_pending_request = REQUEST_NONE;
 
-    if (req == REQ_START &&
-        (s_state == RADIO_OFF || s_state == RADIO_FAILED_RAM ||
-         s_state == RADIO_FAILED_ERR)) {
-        radio_session_start();
-    } else if (req == REQ_STOP &&
-               (s_state == RADIO_ACTIVE || s_state == RADIO_STARTING)) {
-        radio_session_stop();
+    if (request == REQUEST_START && session_can_start()) {
+        start_session();
+    } else if (request == REQUEST_STOP && session_exists()) {
+        stop_session();
     }
 }
 
-#endif /* CONFIG_SYNTH_WIRELESS */
+#endif

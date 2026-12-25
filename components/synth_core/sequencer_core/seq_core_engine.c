@@ -4,488 +4,233 @@
 #include "custompatches/drone_core.h"
 #include "drop_core.h"
 
-/* ── State definitions — owns step cache, source notes, bar baseline ── */
-uint8_t  s_cached_step[MAX_LAYERS];
-uint8_t  s_track_source_note[MAX_LAYERS][SEQ_TRACKS];
-uint32_t s_bar_baseline = 0;
-/* Last plain source note per track - chord-slot-delete fallback (see
- * seq_core_internal.h). */
-uint8_t  s_track_prev_plain[MAX_LAYERS][SEQ_TRACKS];
+uint8_t  s_last_playhead_step[SEQ_MAX_LAYERS];
+uint8_t  s_track_source_note[SEQ_MAX_LAYERS][SEQ_MAX_TRACKS];
+uint32_t s_first_bar_tick = 0;
+uint8_t  s_track_last_plain_note[SEQ_MAX_LAYERS][SEQ_MAX_TRACKS];
 
-/* ── Bar counter ─────────────────────────────────────────────────────────
- * sequencer_ticks() is monotonic (never resets on play/stop in normal use).
- * Capture a baseline at play-start; compute bars elapsed from the delta. */
-uint32_t sequencer_bars_elapsed_ahead(uint32_t ahead_ticks)
+#define FULL_STEP_GATE_PCT   100u
+#define OFFBEAT_DETACH_TICKS 2u
+
+#define DOWNBEAT_ACCENT           0.30f
+#define HALF_BEAT_ACCENT          0.16f
+#define GHOST_STEP_CUT            0.04f
+#define UNACCENTED_VELOCITY       0.62f
+#define VELOCITY_SPREAD_PER_TRACK 0.02f
+#define MIN_ACCENTED_VELOCITY     0.45f
+
+enum { WITHOUT_AUDITION = false, WITH_AUDITION = true };
+
+static uint32_t bar_line_after(uint32_t tick)
 {
-    uint32_t t = sequencer_ticks() + ahead_ticks;
-    if (t < s_bar_baseline) return 0;
-    return (t - s_bar_baseline) / SEQ_TICKS_PER_BAR;
+    return (tick / SEQ_TICKS_PER_BAR + 1u) * SEQ_TICKS_PER_BAR;
 }
 
-uint32_t sequencer_bars_elapsed(void)
+static uint32_t bar_line_at_or_after(uint32_t tick)
 {
-    return sequencer_bars_elapsed_ahead(0);
+    return ((tick + SEQ_TICKS_PER_BAR - 1) / SEQ_TICKS_PER_BAR) * SEQ_TICKS_PER_BAR;
+}
+
+uint32_t seq_bars_elapsed_ahead(uint32_t ahead_ticks)
+{
+    uint32_t tick = sequencer_ticks() + ahead_ticks;
+    if (tick < s_first_bar_tick) return 0;
+    return (tick - s_first_bar_tick) / SEQ_TICKS_PER_BAR;
+}
+
+uint32_t seq_bars_elapsed(void)
+{
+    return seq_bars_elapsed_ahead(0);
 }
 
 uint32_t sequencer_core_next_bar_tick(void)
 {
-    if (!s_playing) return 0;
-    uint32_t t = sequencer_ticks();
-    return (t / SEQ_TICKS_PER_BAR + 1u) * SEQ_TICKS_PER_BAR;
+    if (!s_playing) return SEQ_TICK_NOW;
+    return bar_line_after(sequencer_ticks());
 }
 
-uint32_t sequencer_core_next_period_tick(uint32_t period)
+uint32_t sequencer_core_next_period_tick(uint32_t period_ticks)
 {
-    if (!s_playing || period == 0) return 0;
-    uint32_t t = sequencer_ticks();
-    return t + period - sequencer_core_loop_pos(t, period);
+    if (!s_playing || period_ticks == 0) return SEQ_TICK_NOW;
+    uint32_t now = sequencer_ticks();
+    return now + period_ticks - sequencer_core_loop_pos(now, period_ticks);
 }
 
 uint32_t sequencer_core_tick_to_amy_ms(uint32_t tick)
 {
-    uint32_t now = amy_sysclock();
-    if (tick == 0) return now;
-    int32_t ahead = (int32_t)(tick - sequencer_ticks());
-    if (ahead <= 0) return now;
-    return now + (uint32_t)((uint64_t)ahead * amy_global.us_per_tick / 1000u);
+    uint32_t now_ms = amy_sysclock();
+    if (tick == SEQ_TICK_NOW) return now_ms;
+    int32_t ticks_ahead = (int32_t)(tick - sequencer_ticks());
+    if (ticks_ahead <= 0) return now_ms;
+    return now_ms + (uint32_t)((uint64_t)ticks_ahead * amy_global.us_per_tick / 1000u);
 }
 
-uint32_t sequencer_core_bar_baseline_tick(void)
+uint32_t sequencer_core_first_bar_tick(void)
 {
-    return s_bar_baseline;
+    return s_first_bar_tick;
 }
 
-int32_t sequencer_core_play_ticks(void)
+int32_t sequencer_core_ticks_since_first_bar(void)
 {
-    return (int32_t)(sequencer_ticks() - s_bar_baseline);
+    return (int32_t)(sequencer_ticks() - s_first_bar_tick);
 }
 
-uint32_t sequencer_core_loop_pos(uint32_t tick, uint32_t period)
+uint32_t sequencer_core_loop_pos(uint32_t tick, uint32_t period_ticks)
 {
-    if (period == 0) return 0;
-    /* Reduce both terms first: in the pre-roll tick - baseline wraps by 2^32,
-     * which is not a multiple of period. */
-    return (tick % period + period - s_bar_baseline % period) % period;
+    if (period_ticks == 0) return 0;
+    /* tick can lie before s_first_bar_tick: subtracting first would wrap. */
+    return (tick % period_ticks + period_ticks - s_first_bar_tick % period_ticks) % period_ticks;
 }
 
-_Atomic uint32_t s_freeze_tick = 0;
-_Atomic bool     s_freeze_set  = false;
+_Atomic uint32_t s_event_block_tick = 0;
+_Atomic bool     s_event_block_set  = false;
 
-void sequencer_core_freeze_set(uint32_t end_tick)
+void sequencer_core_block_events_from(uint32_t first_blocked_tick)
 {
-    atomic_store_explicit(&s_freeze_tick, end_tick, memory_order_relaxed);
-    atomic_store_explicit(&s_freeze_set, true, memory_order_release);
-    sequencer_set_periodic_horizon(end_tick);
+    atomic_store_explicit(&s_event_block_tick, first_blocked_tick, memory_order_relaxed);
+    atomic_store_explicit(&s_event_block_set, true, memory_order_release);
+    sequencer_set_periodic_horizon(first_blocked_tick);
 }
 
-void sequencer_core_freeze_clear(void)
+void sequencer_core_unblock_events(void)
 {
     sequencer_clear_periodic_horizon();
-    atomic_store_explicit(&s_freeze_set, false, memory_order_release);
+    atomic_store_explicit(&s_event_block_set, false, memory_order_release);
 }
 
-/* Pump task. The note-offs apply at the next block start, one block after
- * the horizon: notes sounding across the bar line release there, the same
- * cut a mute makes. Drone slots are included on purpose (unlike the
- * transport stop): the bounce's commit disables them right after. */
-void sequencer_core_freeze_release_apply(void)
+static void kill_layer_voices(const seq_layer_t *layer)
+{
+    for (uint8_t track = 0; track < layer->num_tracks; track++) {
+        seq_kill_synth_voices(layer->synth_id[track]);
+    }
+}
+
+static void kill_layers_arp_and_drop_voices(void)
 {
     for (uint8_t i = 0; i < s_num_layers; i++) {
-        seq_layer_t *layer = &s_layers[i];
-        for (uint8_t t = 0; t < layer->num_tracks; t++) {
-            sequencer_kill_synth_voices(layer->synth_id[t]);
-        }
+        kill_layer_voices(&s_layers[i]);
     }
-    sequencer_kill_synth_voices(SEQ_ARP_SYNTH);
-    sequencer_kill_synth_voices(DROP_SYNTH);
-    sequencer_kill_synth_voices(DROP_SUB_SYNTH);
-    sequencer_kill_synth_voices(DRONE_SYNTH_MAIN);
-    sequencer_kill_synth_voices(DRONE_SYNTH_SUB);
+    seq_kill_synth_voices(SEQ_ARP_SYNTH);
+    seq_kill_synth_voices(DROP_SYNTH);
+    seq_kill_synth_voices(DROP_SUB_SYNTH);
+}
+
+void sequencer_core_kill_sequenced_voices(void)
+{
+    kill_layers_arp_and_drop_voices();
+    seq_kill_synth_voices(DRONE_SYNTH_MAIN);
+    seq_kill_synth_voices(DRONE_SYNTH_SUB);
 }
 
 void sequencer_core_mute_all_tracks(void)
 {
     for (uint8_t i = 0; i < s_num_layers; i++) {
-        uint8_t n = s_layers[i].num_tracks;
-        for (uint8_t t = 0; t < n; t++) {
-            sequencer_core_set_track_mute(i, t, true);
+        uint8_t num_tracks = s_layers[i].num_tracks;
+        for (uint8_t track = 0; track < num_tracks; track++) {
+            sequencer_core_set_track_mute(i, track, true);
         }
     }
 }
 
-void sequencer_core_get_mute_masks(uint8_t out[MAX_LAYERS])
+_Static_assert(SEQ_MAX_TRACKS <= 8, "a layer's mute mask is one byte, one bit per track");
+
+static uint8_t layer_mute_mask(const seq_layer_t *layer)
 {
-    for (uint8_t i = 0; i < MAX_LAYERS; i++) {
-        uint8_t m = 0;
-        if (i < s_num_layers) {
-            for (uint8_t t = 0; t < s_layers[i].num_tracks && t < 8; t++) {
-                if (s_layers[i].mute[t]) m |= (uint8_t)(1u << t);
-            }
-        }
-        out[i] = m;
+    uint8_t mask = 0;
+    for (uint8_t track = 0; track < layer->num_tracks; track++) {
+        if (layer->mute[track]) mask |= (uint8_t)(1u << track);
+    }
+    return mask;
+}
+
+void sequencer_core_get_mute_masks(uint8_t muted_tracks_by_layer[SEQ_MAX_LAYERS])
+{
+    for (uint8_t i = 0; i < SEQ_MAX_LAYERS; i++) {
+        muted_tracks_by_layer[i] = (i < s_num_layers) ? layer_mute_mask(&s_layers[i]) : 0;
     }
 }
 
-void sequencer_core_set_mute_masks(const uint8_t in[MAX_LAYERS])
+void sequencer_core_set_mute_masks(const uint8_t muted_tracks_by_layer[SEQ_MAX_LAYERS])
 {
-    for (uint8_t i = 0; i < s_num_layers && i < MAX_LAYERS; i++) {
-        for (uint8_t t = 0; t < s_layers[i].num_tracks && t < 8; t++) {
-            sequencer_core_set_track_mute(i, t, (in[i] & (1u << t)) != 0);
+    for (uint8_t i = 0; i < s_num_layers; i++) {
+        for (uint8_t track = 0; track < s_layers[i].num_tracks; track++) {
+            bool muted = (muted_tracks_by_layer[i] & (1u << track)) != 0;
+            sequencer_core_set_track_mute(i, track, muted);
         }
     }
+}
+
+static uint32_t enabled_progression_bars(void)
+{
+    if (!sequencer_core_progression_get_enabled()) return 0;
+    uint32_t bars = 0;
+    uint8_t entry_count = sequencer_core_progression_get_count();
+    for (uint8_t i = 0; i < entry_count; i++) {
+        uint8_t duration_bars;
+        sequencer_core_progression_get_entry(i, NULL, NULL, &duration_bars);
+        bars += duration_bars;
+    }
+    return bars;
+}
+
+static uint32_t longest_track_bars(void)
+{
+    uint32_t longest = 0;
+    for (uint8_t i = 0; i < s_num_layers; i++) {
+        const seq_layer_t *layer = &s_layers[i];
+        uint32_t loop_bars = (layer->num_steps + SEQ_STEPS_PER_BAR - 1u) / SEQ_STEPS_PER_BAR;
+        if (loop_bars == 0) loop_bars = 1;
+        for (uint8_t track = 0; track < layer->num_tracks; track++) {
+            uint32_t track_bars = loop_bars * seq_track_loops_per_play(layer, track);
+            if (track_bars > longest) longest = track_bars;
+        }
+    }
+    return longest;
 }
 
 uint8_t sequencer_core_pattern_period_bars(void)
 {
-    uint32_t bars = 0;
-    if (sequencer_core_progression_get_enabled()) {
-        uint8_t n = sequencer_core_progression_get_count();
-        for (uint8_t i = 0; i < n; i++) {
-            uint8_t root, dur;
-            chord_type_t ct;
-            sequencer_core_progression_get_entry(i, &root, &ct, &dur);
-            bars += dur;
-        }
+    uint32_t bars = enabled_progression_bars();
+    if (bars == 0) bars = longest_track_bars();
+    return SEQ_CLAMP_U8(bars, 1, UINT8_MAX);
+}
+
+typedef struct {
+    uint32_t on;
+    uint32_t off;
+} note_tags_t;
+
+#define STEP_CELLS_PER_LAYER  (SEQ_MAX_TRACKS * SEQ_MAX_STEPS)
+#define FIRST_EXTRA_TONE      1
+
+static inline note_tags_t step_tags(uint8_t layer_idx, uint8_t track, uint8_t step)
+{
+    uint32_t on = SEQ_STEP_TAG_BASE
+                + (uint32_t)layer_idx * (STEP_CELLS_PER_LAYER * SEQ_TAGS_PER_NOTE)
+                + (uint32_t)track * SEQ_MAX_STEPS
+                + step;
+    return (note_tags_t){ .on = on, .off = on + STEP_CELLS_PER_LAYER };
+}
+
+static inline note_tags_t audition_tags(uint8_t layer_idx, uint8_t track, uint8_t tone)
+{
+    uint32_t track_in_all_layers = (uint32_t)layer_idx * SEQ_MAX_TRACKS + track;
+    if (tone < FIRST_EXTRA_TONE) {
+        uint32_t on = SEQ_AUDITION_TAG_BASE + track_in_all_layers;
+        return (note_tags_t){ .on = on, .off = on + SEQ_TRACKS_IN_ALL_LAYERS };
     }
-    if (bars == 0) {
-        for (uint8_t i = 0; i < s_num_layers; i++) {
-            const seq_layer_t *layer = &s_layers[i];
-            uint32_t step_bars = ((uint32_t)layer->num_steps + 15u) / 16u;
-            if (step_bars == 0) step_bars = 1;
-            for (uint8_t t = 0; t < layer->num_tracks; t++) {
-                uint32_t rr = (layer->repeat_rate[t] >= SEQ_REPEAT_2)
-                              ? (uint32_t)layer->repeat_rate[t] : 1u;
-                if (step_bars * rr > bars) bars = step_bars * rr;
-            }
-        }
-    }
-    if (bars == 0) bars = 1;
-    if (bars > 255) bars = 255;
-    return (uint8_t)bars;
+    uint32_t extra_tone = track_in_all_layers * SEQ_CHORD_EXTRA_NOTES
+                        + (tone - FIRST_EXTRA_TONE);
+    uint32_t on = SEQ_CHORD_AUDITION_TAG_BASE + extra_tone * SEQ_TAGS_PER_NOTE;
+    return (note_tags_t){ .on = on, .off = on + 1u };
 }
 
-/* ── Tag helpers ─────────────────────────────────────────────────────── */
-/*
- * Tag layout (uint32_t, so tag space is effectively unlimited):
- *
- *   ON  tag = layer * (SEQ_TRACKS * SEQ_MAX_STEPS * 2)
- *             + track * SEQ_MAX_STEPS + step
- *
- *   OFF tag = ON tag + (SEQ_TRACKS * SEQ_MAX_STEPS)
- *
- *   Preview = MAX_LAYERS * (SEQ_TRACKS * SEQ_MAX_STEPS * 2)
- *             + layer * SEQ_TRACKS + track
- *
- * The layers' ON/OFF tags come first, then the preview tags, which the
- * _Static_assert below keeps under the arp's tag space. Whole-space layout:
- * seq_core_config.h.
- */
-static inline uint32_t seq_tag_on(uint8_t layer, uint8_t track, uint8_t step)
-{
-    return (uint32_t)layer * (SEQ_TRACKS * SEQ_MAX_STEPS * 2)
-         + (uint32_t)track * SEQ_MAX_STEPS
-         + step;
-}
+_Static_assert(SEQ_TRIG_EVENT_SLOTS >= SEQ_TRIG_TAG_COUNT + SEQ_CHORD_TAG_COUNT,
+               "the one-shot event budget holds one event per one-shot tag");
+_Static_assert(SEQ_MAX_RATCHET * 3 * SEQ_TAGS_PER_NOTE <= SEQ_TRIG_MAX_EVENTS_PER_STEP,
+               "the one-shot event budget holds every ratchet hit of a 3-tone chord");
 
-static inline uint32_t seq_tag_off(uint8_t layer, uint8_t track, uint8_t step)
-{
-    return seq_tag_on(layer, track, step)
-         + (uint32_t)(SEQ_TRACKS * SEQ_MAX_STEPS);
-}
-
-static inline uint32_t seq_preview_tag(uint8_t layer, uint8_t track)
-{
-    return (uint32_t)MAX_LAYERS * (SEQ_TRACKS * SEQ_MAX_STEPS * 2)
-         + (uint32_t)layer * SEQ_TRACKS
-         + track;
-}
-
-/* OFF tag for the preview note: the block immediately after the ON tags. */
-static inline uint32_t seq_preview_off_tag(uint8_t layer, uint8_t track)
-{
-    return seq_preview_tag(layer, track) + (uint32_t)(MAX_LAYERS * SEQ_TRACKS);
-}
-
-/* The highest preview OFF tag, seq_preview_off_tag(MAX_LAYERS-1, SEQ_TRACKS-1),
- * must stay below the arp's tag space. */
-_Static_assert(MAX_LAYERS * (SEQ_TRACKS * SEQ_MAX_STEPS * 2)
-               + (MAX_LAYERS - 1) * SEQ_TRACKS + (SEQ_TRACKS - 1)
-               + MAX_LAYERS * SEQ_TRACKS < SEQ_ARP_TAG_BASE,
-               "sequencer preview tags overlap the arp tag space");
-_Static_assert(SEQ_DROP_TAG_BASE > SEQ_ARP_TAG_MAX && SEQ_DROP_TAG_MAX < SEQ_RATCHET_TAG_BASE,
-               "drop tag space overlaps its neighbours");
-_Static_assert(SEQ_TRIG_EVENT_SLOTS >= SEQ_RATCHET_TAG_COUNT + SEQ_CHORD_TAG_COUNT,
-               "decorated event budget smaller than its own tags");
-_Static_assert(SEQ_MAX_RATCHET * 3 * 2 <= SEQ_TRIG_FIRE_EVENTS,
-               "decorated event budget cuts ratchets of chords up to 3 tones");
-
-/* Chord edit-preview tags: extra-tone (1..SEQ_CHORD_MAX_NOTES-1) on/off pairs
- * for the one-shot preview path; tone 0 stays on the preview pair above.
- * Layout: seq_core_config.h chord tag space. */
-static inline uint32_t seq_chord_preview_on_tag(uint8_t layer, uint8_t track,
-                                                uint8_t tone /* 1.. */)
-{
-    return SEQ_CHORD_PREVIEW_TAG_BASE
-         + (((uint32_t)layer * SEQ_TRACKS + track) * (SEQ_CHORD_MAX_NOTES - 1)
-            + (uint32_t)(tone - 1)) * 2u;
-}
-
-static inline uint32_t seq_chord_preview_off_tag(uint8_t layer, uint8_t track,
-                                                 uint8_t tone /* 1.. */)
-{
-    return seq_chord_preview_on_tag(layer, track, tone) + 1u;
-}
-
-/* Clear the extra-tone preview pairs from `first_tone` up. Run on every chord
- * preview - a shrink between two previews must not let a pending higher-tone
- * pair fire - and when a track's resolved note leaves the chord zone. */
-static void seq_chord_preview_clear_from(uint8_t layer, uint8_t track,
-                                         uint8_t first_tone)
-{
-    for (uint8_t tone = first_tone ? first_tone : 1; tone < SEQ_CHORD_MAX_NOTES; tone++) {
-        sequencer_emit_clear_tag(seq_chord_preview_on_tag(layer, track, tone));
-        sequencer_emit_clear_tag(seq_chord_preview_off_tag(layer, track, tone));
-    }
-}
-
-/* ── Chord expansion (shared with seq_core_trig.c) ─────────────────────── */
-
-/* Progression transpose for chord presets. Presets are authored as the "I"
- * voicing (progression entry 0); each advance moves them by the delta between
- * the live chord root and entry 0's root - a rigid transpose, never per-tone
- * re-quantization. With the progression off, chords play exactly as entered.
- * Computed at fire time, so an advance re-pitches with no re-emit plumbing. */
-int sequencer_chord_transpose_root(const seq_layer_t *layer, uint8_t root)
-{
-    if (!s_prog.enabled || s_prog.count == 0) return 0;
-    if (!layer->chord_mode) return 0;
-    return (int)root - (int)s_prog.entries[0].root;
-}
-
-/* Per-row transpose under the row's follow mode. CHORD keeps the raw delta
- * above (plain CHORD rows are voiced by seq_resolve_layer_rows instead and never
- * take it); ROOT folds it to the nearest interval, -6..+5, so a line moves by
- * the smallest step to the live root; OFF ignores the progression. */
-int sequencer_row_transpose(const seq_layer_t *layer, uint8_t track, uint8_t root)
-{
-    switch ((seq_follow_t)layer->follow[track]) {
-        case SEQ_FOLLOW_ROOT: {
-            int d = sequencer_chord_transpose_root(layer, root);
-            return ((d % 12) + 12 + 6) % 12 - 6;
-        }
-        case SEQ_FOLLOW_OFF:
-            return 0;
-        case SEQ_FOLLOW_CHORD:
-        default:
-            return sequencer_chord_transpose_root(layer, root);
-    }
-}
-
-uint8_t seq_track_fire_notes_root(const seq_layer_t *layer, uint8_t track,
-                                  uint8_t stored_note, uint8_t root,
-                                  uint8_t out[SEQ_CHORD_MAX_NOTES])
-{
-    if (!SEQ_NOTE_IS_CHORD(stored_note)) {
-        if (layer->follow[track] == SEQ_FOLLOW_ROOT) {
-            int n = (int)stored_note + sequencer_row_transpose(layer, track, root);
-            out[0] = sequencer_clamp_layer_note(layer,
-                                                (uint8_t)SEQ_CLAMP_INT(n, 0, 127));
-        } else {
-            out[0] = stored_note;
-        }
-        return 1;
-    }
-    return seq_chords_resolve(SEQ_CHORD_INDEX(stored_note),
-                              sequencer_row_transpose(layer, track, root), out);
-}
-
-uint8_t seq_track_fire_notes(const seq_layer_t *layer, uint8_t track,
-                             uint8_t stored_note, uint8_t out[SEQ_CHORD_MAX_NOTES])
-{
-    return seq_track_fire_notes_root(layer, track, stored_note, layer->chord_root, out);
-}
-
-float sequencer_step_velocity(const seq_layer_t *layer,
-                              uint8_t track, uint8_t step)
-{
-    /* Drums share the melodic accent+jitter curve rather than a flat 1.0. */
-    (void)layer;
-
-#if !CONFIG_SEQ_MELODIC_EXPRESSIVE_DEFAULTS
-    (void)track;
-    (void)step;
-    return 1.0f;
-#else
-
-    /* Base level sits mid-range so accents have room to push up and ghost notes
-     * to drop down; tracks are spread slightly so stacked voices don't hit
-     * identically. */
-    float velocity = 0.62f + (0.02f * (float)track);
-
-    /* Metric accents: strong downbeat, lighter backbeat, weak off-beats. */
-    if ((step % 4) == 0) {
-        velocity += 0.30f; /* downbeat of each quarter-note */
-    } else if ((step % 4) == 2) {
-        velocity += 0.16f; /* backbeat emphasis */
-    } else {
-        velocity -= 0.04f; /* in-between 8ths sit back as ghost notes */
-    }
-
-    /* Deterministic per-step jitter (light humanization) so repeated bars are
-     * not bit-identical. Cycles every 4 steps. */
-    static const float jitter[4] = { 0.015f, -0.02f, 0.01f, -0.015f };
-    velocity += jitter[step & 3];
-
-    velocity = SEQ_CLAMP_F32(velocity, 0.45f, 1.0f);
-
-    /* Layer page Groove: blend the accent curve (100%) against flat 1.0 (0%).
-     * After the clamp, so 0% is exactly 1.0. */
-    velocity = 1.0f - ((float)layer->groove_pct * 0.01f) * (1.0f - velocity);
-    return velocity;
-#endif
-}
-
-/* Set once at init by the app layer; NULL until then, so the core stays usable
- * (and testable) with no arp/drone modules linked in at all. */
-static seq_solo_change_cb_t s_solo_change_cb = NULL;
-static seq_transport_change_cb_t s_transport_change_cb = NULL;   /* likewise */
-
-/* The arp's membership in the solo set (sequencer_core_set_arp_solo). */
-static bool s_arp_solo = false;
-/* The ball drop synths' (sequencer_core_set_drop_solo). */
-static bool s_drop_solo[DROP_VOICE_COUNT];
-
-/* True when the arp or any track of any layer has solo engaged (solo is
- * global: sequencer_core.h). Scans only the rows each layer has (num_tracks):
- * a row dropped by a shrink keeps its stored flag, which must not gate the
- * rows still in use. */
-bool sequencer_core_any_solo(void)
-{
-    if (s_arp_solo || s_drop_solo[DROP_VOICE_MAIN] || s_drop_solo[DROP_VOICE_SUB]) return true;
-    for (uint8_t li = 0; li < s_num_layers; li++) {
-        for (uint8_t t = 0; t < s_layers[li].num_tracks; t++) {
-            if (s_layers[li].solo[t]) return true;
-        }
-    }
-    return false;
-}
-
-/* Whether `track` will sound: solo overrides mute (even on the same track)
- * whenever anything anywhere is soloed, otherwise mute alone gates. Not static:
- * also used by seq_core_trig.c's decorated-step ratchet path. */
-bool sequencer_track_audible(const seq_layer_t *layer, uint8_t track)
-{
-    if (sequencer_core_any_solo()) {
-        return layer->solo[track];
-    }
-    return !layer->mute[track];
-}
-
-uint8_t sequencer_clamp_layer_note(const seq_layer_t *layer, uint8_t note)
-{
-    if (layer->type == SEQ_LAYER_DRUM) {
-        return SEQ_CLAMP_U8(note, SEQ_MIDI_NOTE_MIN, SEQ_MIDI_NOTE_MAX);
-    } else {
-        return SEQ_CLAMP_U8(note, SEQ_MEL_NOTE_MIN, SEQ_MEL_NOTE_MAX);
-    }
-}
-
-uint8_t sequencer_resolve_track_note(const seq_layer_t *layer,
-                                     uint8_t source_note)
-{
-    return sequencer_resolve_track_note_chord(layer, source_note,
-                                              layer->chord_root,
-                                              layer->chord_type);
-}
-
-uint8_t sequencer_resolve_track_note_chord(const seq_layer_t *layer,
-                                           uint8_t source_note, uint8_t root,
-                                           chord_type_t chord_type)
-{
-    if (layer->type != SEQ_LAYER_MELODIC) {
-        return sequencer_clamp_layer_note(layer, source_note);
-    }
-
-    /* Chord preset sentinel passes through untouched: the clamp would smash it
-     * to SEQ_MEL_NOTE_MAX. Expansion happens at fire time
-     * (seq_track_fire_notes); quantize/chord snap never apply to chord tones. */
-    if (SEQ_NOTE_IS_CHORD(source_note)) {
-        return source_note;
-    }
-
-    /* Chord mode overrides the global scale quantizer for this layer. */
-    if (layer->chord_mode) {
-        uint8_t snapped = quantizer_snap_to_chord(source_note, root, chord_type);
-        return sequencer_clamp_layer_note(layer, snapped);
-    }
-
-    return seq_resolve_scale_note(layer, source_note);
-}
-
-uint8_t seq_resolve_scale_note(const seq_layer_t *layer, uint8_t note)
-{
-    if (!s_quantizer.enabled) {
-        return sequencer_clamp_layer_note(layer, note);
-    }
-
-    const musical_scale_t *scale = quantizer_get_scale(s_quantizer.scale_index);
-    uint8_t snapped = quantizer_snap_midi_note(note, s_quantizer.root_note, scale);
-    return sequencer_clamp_layer_note(layer, snapped);
-}
-
-_Static_assert(SEQ_TRACKS <= QUANTIZER_VOICE_MAX,
-               "a layer's rows must fit one quantizer_voice_chord call");
-
-void seq_resolve_layer_rows(uint8_t layer_idx, uint8_t root,
-                            chord_type_t type, uint8_t out[SEQ_TRACKS])
-{
-    const seq_layer_t *layer = &s_layers[layer_idx];
-    const uint8_t *src = s_track_source_note[layer_idx];
-    uint8_t n = layer->num_tracks;
-    if (n > SEQ_TRACKS) n = SEQ_TRACKS;
-
-    if (layer->type != SEQ_LAYER_MELODIC || !layer->chord_mode) {
-        for (uint8_t t = 0; t < n; t++) {
-            out[t] = sequencer_resolve_track_note(layer, src[t]);
-        }
-        return;
-    }
-
-    /* Chord mode: the plain CHORD-follow rows are voiced together, so they
-     * share the chord's tones instead of each snapping to its own nearest one.
-     * Chord preset rows pass through and take no part; ROOT and OFF rows keep
-     * the scale resolution (ROOT transposes it at fire time). */
-    uint8_t refs[SEQ_TRACKS] = {0};
-    uint8_t voiced[SEQ_TRACKS];
-    uint8_t rows[SEQ_TRACKS];
-    uint8_t nplain = 0;
-    for (uint8_t t = 0; t < n; t++) {
-        if (SEQ_NOTE_IS_CHORD(src[t])) {
-            out[t] = src[t];
-        } else if (layer->follow[t] != SEQ_FOLLOW_CHORD) {
-            out[t] = seq_resolve_scale_note(layer, src[t]);
-        } else {
-            rows[nplain] = t;
-            refs[nplain++] = src[t];
-        }
-    }
-    quantizer_voice_chord(refs, nplain, root, type, voiced);
-    for (uint8_t i = 0; i < nplain; i++) {
-        out[rows[i]] = sequencer_clamp_layer_note(layer, voiced[i]);
-    }
-}
-
-/* ── Low-level AMY helpers ───────────────────────────────────────────── */
-
-/* Inverse of sequencer_core_loop_pos: the AMY tick for a periodic entry that
- * fires at loop position `pos`. One-shots (period 0) pass through. */
-static inline uint32_t seq_loop_tick(uint32_t pos, uint32_t period)
-{
-    if (period == 0) return pos;
-    return (pos + s_bar_baseline % period) % period;
-}
-
-void sequencer_emit_clear_tag(uint32_t tag)
+void seq_emit_clear_tag(uint32_t tag)
 {
     amy_event *e = amy_helpers_event_begin();
     e->ticks[TICKS_TAG]    = tag;
@@ -494,315 +239,526 @@ void sequencer_emit_clear_tag(uint32_t tag)
     amy_helpers_event_send(e);
 }
 
+static void clear_note_tags(note_tags_t tags)
+{
+    seq_emit_clear_tag(tags.on);
+    seq_emit_clear_tag(tags.off);
+}
+
+static void clear_audition_tones_from(uint8_t layer_idx, uint8_t track, uint8_t first_tone)
+{
+    for (uint8_t tone = first_tone; tone < SEQ_CHORD_MAX_NOTES; tone++) {
+        clear_note_tags(audition_tags(layer_idx, track, tone));
+    }
+}
+
+static void clear_pending_chord_tones(uint8_t layer_idx, uint8_t track)
+{
+    sequencer_core_trig_cancel_track_chord_tones(layer_idx, track);
+    clear_audition_tones_from(layer_idx, track, FIRST_EXTRA_TONE);
+}
+
+static int fold_within_half_octave(int semitones)
+{
+    const int half = SEMITONES_PER_OCTAVE / 2;
+    return ((semitones % SEMITONES_PER_OCTAVE) + SEMITONES_PER_OCTAVE + half)
+           % SEMITONES_PER_OCTAVE - half;
+}
+
+static int semitones_from_first_chord(const seq_layer_t *layer, uint8_t root)
+{
+    if (!s_prog.enabled || s_prog.count == 0) return 0;
+    if (!layer->chord_mode) return 0;
+    return (int)root - (int)s_prog.entries[0].root;
+}
+
+int seq_track_transpose_semitones(const seq_layer_t *layer, uint8_t track, uint8_t root)
+{
+    switch ((seq_follow_t)layer->follow[track]) {
+        case SEQ_FOLLOW_ROOT:
+            return fold_within_half_octave(semitones_from_first_chord(layer, root));
+        case SEQ_FOLLOW_OFF:
+            return 0;
+        case SEQ_FOLLOW_CHORD:
+        default:
+            return semitones_from_first_chord(layer, root);
+    }
+}
+
+uint8_t seq_track_fire_notes_for_root(const seq_layer_t *layer, uint8_t track,
+                                      uint8_t stored_note, uint8_t root,
+                                      uint8_t out[SEQ_CHORD_MAX_NOTES])
+{
+    if (!SEQ_NOTE_IS_CHORD_SLOT(stored_note)) {
+        if (layer->follow[track] == SEQ_FOLLOW_ROOT) {
+            int note = (int)stored_note + seq_track_transpose_semitones(layer, track, root);
+            out[0] = seq_clamp_layer_note(layer,
+                                          (uint8_t)SEQ_CLAMP_INT(note, 0, SEQ_MIDI_NOTE_MAX));
+        } else {
+            out[0] = stored_note;
+        }
+        return 1;
+    }
+    return seq_chords_resolve(SEQ_CHORD_SLOT_OF_NOTE(stored_note),
+                              seq_track_transpose_semitones(layer, track, root), out);
+}
+
+uint8_t seq_track_fire_notes(const seq_layer_t *layer, uint8_t track,
+                             uint8_t stored_note, uint8_t out[SEQ_CHORD_MAX_NOTES])
+{
+    return seq_track_fire_notes_for_root(layer, track, stored_note, layer->chord_root, out);
+}
+
+static float with_metric_accent(float velocity, uint8_t step)
+{
+    uint8_t step_in_beat = step % SEQ_STEPS_PER_QUARTER;
+    if (step_in_beat == 0) return velocity + DOWNBEAT_ACCENT;
+    if (step_in_beat == SEQ_STEPS_PER_QUARTER / 2) return velocity + HALF_BEAT_ACCENT;
+    return velocity - GHOST_STEP_CUT;
+}
+
+static float humanizing_offset(uint8_t step)
+{
+    static const float offsets[SEQ_STEPS_PER_QUARTER] = { 0.015f, -0.02f, 0.01f, -0.015f };
+    return offsets[step % SEQ_STEPS_PER_QUARTER];
+}
+
+float seq_step_velocity(const seq_layer_t *layer, uint8_t track, uint8_t step)
+{
+    if (!CONFIG_SEQ_MELODIC_EXPRESSIVE_DEFAULTS) return 1.0f;
+
+    float track_level = UNACCENTED_VELOCITY + VELOCITY_SPREAD_PER_TRACK * (float)track;
+    float accented = with_metric_accent(track_level, step) + humanizing_offset(step);
+    accented = SEQ_CLAMP_F32(accented, MIN_ACCENTED_VELOCITY, 1.0f);
+
+    float accent_depth = (float)layer->groove_pct * 0.01f;
+    return 1.0f - accent_depth * (1.0f - accented);
+}
+
+static seq_solo_change_cb_t s_solo_change_cb = NULL;
+static seq_transport_change_cb_t s_transport_change_cb = NULL;
+
+static bool s_arp_solo = false;
+static bool s_drop_solo[DROP_VOICE_COUNT];
+
+bool sequencer_core_any_solo(void)
+{
+    if (s_arp_solo || s_drop_solo[DROP_VOICE_MAIN] || s_drop_solo[DROP_VOICE_SUB]) return true;
+    for (uint8_t i = 0; i < s_num_layers; i++) {
+        for (uint8_t track = 0; track < s_layers[i].num_tracks; track++) {
+            if (s_layers[i].solo[track]) return true;
+        }
+    }
+    return false;
+}
+
+bool seq_track_audible(const seq_layer_t *layer, uint8_t track)
+{
+    if (sequencer_core_any_solo()) {
+        return layer->solo[track];
+    }
+    return !layer->mute[track];
+}
+
+uint8_t seq_clamp_layer_note(const seq_layer_t *layer, uint8_t note)
+{
+    if (layer->type == SEQ_LAYER_DRUM) {
+        return SEQ_CLAMP_U8(note, SEQ_DRUM_NOTE_MIN, SEQ_DRUM_NOTE_MAX);
+    }
+    return SEQ_CLAMP_U8(note, SEQ_MELODIC_NOTE_MIN, SEQ_MELODIC_NOTE_MAX);
+}
+
+static uint8_t resolve_track_note(const seq_layer_t *layer, uint8_t source_note)
+{
+    return seq_resolve_track_note_for_chord(layer, source_note,
+                                            layer->chord_root,
+                                            layer->chord_type);
+}
+
+uint8_t seq_resolve_track_note_for_chord(const seq_layer_t *layer,
+                                         uint8_t source_note, uint8_t root,
+                                         chord_type_t chord_type)
+{
+    if (layer->type != SEQ_LAYER_MELODIC) {
+        return seq_clamp_layer_note(layer, source_note);
+    }
+
+    if (SEQ_NOTE_IS_CHORD_SLOT(source_note)) {
+        return source_note;
+    }
+
+    if (layer->chord_mode) {
+        uint8_t snapped = quantizer_snap_to_chord(source_note, root, chord_type);
+        return seq_clamp_layer_note(layer, snapped);
+    }
+
+    return seq_resolve_scale_note(layer, source_note);
+}
+
+uint8_t seq_resolve_scale_note(const seq_layer_t *layer, uint8_t note)
+{
+    if (!s_quantizer.enabled) {
+        return seq_clamp_layer_note(layer, note);
+    }
+
+    const quantizer_scale_t *scale = quantizer_get_scale(s_quantizer.scale_index);
+    uint8_t snapped = quantizer_snap_to_scale(note, s_quantizer.root_note, scale);
+    return seq_clamp_layer_note(layer, snapped);
+}
+
+_Static_assert(SEQ_MAX_TRACKS <= QUANTIZER_VOICE_MAX_ROWS,
+               "one quantizer_voice_chord() call voices every track of a layer");
+
+void seq_resolve_layer_notes_off_render_task(uint8_t layer_idx, uint8_t root,
+                                             chord_type_t type, uint8_t out_notes[SEQ_MAX_TRACKS])
+{
+    const seq_layer_t *layer = &s_layers[layer_idx];
+    const uint8_t *source_note = s_track_source_note[layer_idx];
+    uint8_t num_tracks = layer->num_tracks;
+    if (num_tracks > SEQ_MAX_TRACKS) num_tracks = SEQ_MAX_TRACKS;
+
+    if (layer->type != SEQ_LAYER_MELODIC || !layer->chord_mode) {
+        for (uint8_t track = 0; track < num_tracks; track++) {
+            out_notes[track] = resolve_track_note(layer, source_note[track]);
+        }
+        return;
+    }
+
+    uint8_t voiced_source[SEQ_MAX_TRACKS] = {0};
+    uint8_t voiced_note[SEQ_MAX_TRACKS];
+    uint8_t voiced_track[SEQ_MAX_TRACKS];
+    uint8_t voiced_count = 0;
+    for (uint8_t track = 0; track < num_tracks; track++) {
+        if (SEQ_NOTE_IS_CHORD_SLOT(source_note[track])) {
+            out_notes[track] = source_note[track];
+        } else if (layer->follow[track] != SEQ_FOLLOW_CHORD) {
+            out_notes[track] = seq_resolve_scale_note(layer, source_note[track]);
+        } else {
+            voiced_track[voiced_count] = track;
+            voiced_source[voiced_count++] = source_note[track];
+        }
+    }
+    quantizer_voice_chord(voiced_source, voiced_count, root, type, voiced_note);
+    for (uint8_t i = 0; i < voiced_count; i++) {
+        out_notes[voiced_track[i]] = seq_clamp_layer_note(layer, voiced_note[i]);
+    }
+}
+
+static inline uint32_t loop_pos_to_amy_phase(uint32_t loop_pos, uint32_t period)
+{
+    return (loop_pos + s_first_bar_tick % period) % period;
+}
+
+static inline uint32_t track_period(const seq_layer_t *layer, uint8_t track)
+{
+    return seq_layer_loop_ticks(layer) * seq_track_loops_per_play(layer, track);
+}
+
+static inline uint32_t step_on_pos(const seq_layer_t *layer, uint8_t track,
+                                   uint8_t step, uint32_t period)
+{
+    int32_t on_pos = (int32_t)(SEQ_LOOP_POS_OF_STEP_0 + step * SEQ_TICKS_PER_STEP)
+                    + (int32_t)seq_step_swing_ticks(layer, step)
+                    + (int32_t)layer->step_nudge[track][step];
+    while (on_pos < SEQ_LOOP_POS_OF_STEP_0) on_pos += (int32_t)period;
+    uint32_t on_pos_in_period = (uint32_t)on_pos % period;
+    if (on_pos_in_period == 0) on_pos_in_period = SEQ_LOOP_POS_OF_STEP_0;
+    return on_pos_in_period;
+}
+
+static inline uint32_t step_gate_ticks(const seq_layer_t *layer, uint8_t step)
+{
+    if (layer->gate_pct == SEQ_GATE_HOLD) return UINT32_MAX;
+    uint32_t gate_ticks = ((uint32_t)SEQ_TICKS_PER_STEP * layer->gate_pct + 50u) / 100u;
+    if (layer->gate_pct <= FULL_STEP_GATE_PCT && layer->type != SEQ_LAYER_DRUM &&
+        SEQ_STEP_IS_OFFBEAT(step) && gate_ticks > OFFBEAT_DETACH_TICKS) {
+        gate_ticks -= OFFBEAT_DETACH_TICKS;
+    }
+    if (gate_ticks < 1) gate_ticks = 1;
+    return gate_ticks;
+}
+
+static uint32_t ticks_to_next_trig(const seq_layer_t *layer, uint8_t track, uint8_t step,
+                                   uint32_t period)
+{
+    uint32_t on_pos = step_on_pos(layer, track, step, period);
+    uint32_t nearest = period;
+    for (uint8_t other = 0; other < layer->num_steps; other++) {
+        if (other == step || !layer->grid[track][other]) continue;
+        uint32_t distance = (step_on_pos(layer, track, other, period) + period - on_pos) % period;
+        if (distance == 0) distance = period;
+        if (distance < nearest) nearest = distance;
+    }
+    return nearest;
+}
+
 uint32_t seq_step_hold_ticks(const seq_layer_t *layer, uint8_t track, uint8_t step)
 {
-    uint32_t period = seq_track_period(layer, track);
-    uint32_t on     = seq_step_tick_on(layer, track, step, period);
-    uint32_t dist   = period;
-    for (uint8_t s = 0; s < layer->num_steps; s++) {
-        if (s == step || !layer->grid[track][s]) continue;
-        uint32_t d = (seq_step_tick_on(layer, track, s, period) + period - on) % period;
-        if (d == 0) d = period;
-        if (d < dist) dist = d;
-    }
-    uint32_t hold = seq_step_gate(layer, step);
-    if (hold > dist - 1) hold = dist - 1;
+    uint32_t period   = track_period(layer, track);
+    uint32_t distance = ticks_to_next_trig(layer, track, step, period);
+    uint32_t hold     = step_gate_ticks(layer, step);
+    uint32_t max_hold = distance - 1;
+    if (hold > max_hold) hold = max_hold;
     if (hold < 1) hold = 1;
     return hold;
 }
 
-/* Schedule (or cancel) one grid step as a pair of repeating AMY events: note-on
- * at the step's position in the bar, note-off seq_step_hold_ticks later, both
- * repeating every `period`. A send to an AMY tag adds to what the tag holds,
- * so each tag is cleared before it is re-sent. Clear and add are two lock
- * sections: a tick between them misses that step once if it is due in that
- * block. */
-void sequencer_emit_step(uint8_t layer_idx, uint8_t track, uint8_t step)
+static bool step_plays_every_period(const seq_layer_t *layer, uint8_t track, uint8_t step)
 {
-    seq_layer_t *layer  = &s_layers[layer_idx];
-    /* The note-off must wrap against the row's full period (repeat rate
-     * included) to land in the correct half of the extended window. */
-    uint32_t period     = seq_track_period(layer, track);
-    uint32_t hold       = seq_step_hold_ticks(layer, track, step);
-    uint32_t tag_on     = seq_tag_on(layer_idx, track, step);
-    uint32_t tag_off    = seq_tag_off(layer_idx, track, step);
-    /* Swing and nudge apply to tick_on only - tick_off derives from it below. */
-    uint32_t tick_on    = seq_step_tick_on(layer, track, step, period);
-    /* Wrap within the full period, not bar_ticks, so a repeat_rate=2 note whose
-     * gate spills past bar_ticks still fires correctly. */
-    uint32_t tick_off   = (tick_on + hold) % period;
-    float note_velocity = sequencer_step_velocity(layer, track, step);
-    /* Per-track amplitude trim (default 1.0, set on the Layer menu Level row). */
-    note_velocity *= layer->vp[track].amp_trim;
-    /* Per-step velocity offset in signed percentage points. */
-    note_velocity += (float)layer->step_velocity_adj[track][step] * 0.01f;
-    note_velocity = SEQ_CLAMP_F32(note_velocity, 0.0f, 1.0f);
-    /* Avoid the reserved tick 0; stepping back keeps the off before a next
-     * step that fires at tick 1. */
-    if (tick_off == 0) tick_off = (hold > 1) ? period - 1 : 1;
+    return s_playing && layer->grid[track][step]
+        && seq_track_audible(layer, track)
+        && !sequencer_core_step_needs_one_shots(layer, track, step);
+}
 
-    /* Stopped, step off, track inaudible, or decorated (seq_core_trig.c):
-     * cancel the plain periodic tag pair instead of emitting. */
-    if (!s_playing || !layer->grid[track][step] ||
-        !sequencer_track_audible(layer, track) ||
-        sequencer_core_step_is_decorated(layer, track, step)) {
-        sequencer_emit_clear_tag(tag_on);
-        sequencer_emit_clear_tag(tag_off);
+static uint8_t offset_step_note(const seq_layer_t *layer, uint8_t track, uint8_t step)
+{
+    uint8_t note     = layer->step_note[track][step];
+    int8_t semitones = layer->step_pitch_ofs[track][step];
+    if (semitones == 0) return note;
+    return (uint8_t)SEQ_CLAMP_INT((int)note + semitones, 0, SEQ_MIDI_NOTE_MAX);
+}
+
+static uint32_t step_note_off_pos(uint32_t on_pos, uint32_t hold, uint32_t period)
+{
+    uint32_t off_pos = (on_pos + hold) % period;
+    if (off_pos >= SEQ_LOOP_POS_OF_STEP_0) return off_pos;
+
+    uint32_t last_pos_before_first_step = period - 1;
+    bool note_starts_before_last_pos = hold > 1;
+    return note_starts_before_last_pos ? last_pos_before_first_step : SEQ_LOOP_POS_OF_STEP_0;
+}
+
+static void empty_accumulating_tag(uint32_t tag)
+{
+    seq_emit_clear_tag(tag);
+}
+
+void seq_emit_step_leaving_previous_note_off(uint8_t layer_idx, uint8_t track, uint8_t step)
+{
+    const seq_layer_t *layer = &s_layers[layer_idx];
+    note_tags_t tags = step_tags(layer_idx, track, step);
+
+    if (!step_plays_every_period(layer, track, step)) {
+        clear_note_tags(tags);
         return;
     }
 
-    /* Drum and melodic layers alike have one synth slot per track. */
-    uint8_t synth = layer->synth_id[track];
+    uint32_t period   = track_period(layer, track);
+    uint32_t hold     = seq_step_hold_ticks(layer, track, step);
+    uint32_t on_pos   = step_on_pos(layer, track, step, period);
+    uint32_t off_pos  = step_note_off_pos(on_pos, hold, period);
+    float    velocity = seq_trimmed_step_velocity(layer, track, step);
+    uint8_t  synth    = layer->synth_id[track];
+    uint8_t  note     = offset_step_note(layer, track, step);
 
-    /* Per-step pitch offset, chromatic on top of the resolved step pitch, not
-     * re-quantized. The plain path never carries a chord sentinel (chords force
-     * the decorated path), so plain arithmetic is safe. On and off use the same
-     * value (note-off matching: seq_apply_track_note). */
-    uint8_t note = layer->step_note[track][step];
-    int8_t pofs = layer->step_pitch_ofs[track][step];
-    if (pofs != 0)
-        note = (uint8_t)SEQ_CLAMP_INT((int)note + (int)pofs, 0, 127);
-
-    sequencer_emit_clear_tag(tag_on);
-    /* The wavetable frame rides the note-on only (seq_track_frame_duty). */
-    amy_helpers_note_send_duty(synth, note, note_velocity,
-                               tag_on, seq_loop_tick(tick_on, period), period,
-                               seq_track_frame_duty(layer, track, step));
-    /* PCM drums get no scheduled note-off: pcm_note_off() is a hard phase-jump
-     * to the sample end, so the gate would truncate even the natural tail. The
-     * hit rings to the sample's own end under EG0 (sustain 0 - the decay the
-     * user authors is what shapes the audible length), and non-looping PCM
-     * self-terminates, so nothing is left held. Suppressing only the emit
-     * keeps every velocity-0 kill path (stop/mute/solo) fully effective -
-     * unlike SYNTH_FLAGS_IGNORE_NOTE_OFFS, which swallows those too. SYNTH
-     * mode keeps its note-offs: patch releases shape those tails on purpose. */
-    sequencer_emit_clear_tag(tag_off);
-    if (layer->type != SEQ_LAYER_DRUM || s_drum_engine != SEQ_DRUM_PCM) {
+    empty_accumulating_tag(tags.on);
+    amy_helpers_note_send_duty(synth, note, velocity,
+                               tags.on, loop_pos_to_amy_phase(on_pos, period), period,
+                               seq_step_wavetable_duty(layer, track, step));
+    empty_accumulating_tag(tags.off);
+    if (!seq_note_off_cuts_sample(layer)) {
         amy_helpers_note_send(synth, note, 0.0f,
-                            tag_off, seq_loop_tick(tick_off, period), period);
+                              tags.off, loop_pos_to_amy_phase(off_pos, period), period);
     }
 }
 
-void sequencer_emit_track(uint8_t layer_idx, uint8_t track)
+void seq_emit_track(uint8_t layer_idx, uint8_t track)
 {
-    seq_layer_t *layer = &s_layers[layer_idx];
-    for (uint8_t s = 0; s < layer->num_steps; s++) {
-        sequencer_emit_step(layer_idx, track, s);
+    const seq_layer_t *layer = &s_layers[layer_idx];
+    for (uint8_t step = 0; step < layer->num_steps; step++) {
+        seq_emit_step_leaving_previous_note_off(layer_idx, track, step);
     }
 }
 
-/* Re-emit all steps for a layer (used on play-resume). */
-void sequencer_resync_layer(uint8_t layer_idx)
+void seq_resync_layer(uint8_t layer_idx)
 {
-    seq_layer_t *layer = &s_layers[layer_idx];
-    for (uint8_t t = 0; t < layer->num_tracks; t++) {
-        for (uint8_t s = 0; s < layer->num_steps; s++) {
-            sequencer_emit_step(layer_idx, t, s);
+    const seq_layer_t *layer = &s_layers[layer_idx];
+    for (uint8_t track = 0; track < layer->num_tracks; track++) {
+        seq_emit_track(layer_idx, track);
+    }
+}
+
+static void clear_track_step_tags(uint8_t layer_idx, uint8_t track)
+{
+    const seq_layer_t *layer = &s_layers[layer_idx];
+    for (uint8_t step = 0; step < layer->num_steps; step++) {
+        clear_note_tags(step_tags(layer_idx, track, step));
+    }
+}
+
+void seq_clear_layer_step_tags(uint8_t layer_idx)
+{
+    const seq_layer_t *layer = &s_layers[layer_idx];
+    for (uint8_t track = 0; track < layer->num_tracks; track++) {
+        clear_track_step_tags(layer_idx, track);
+    }
+}
+
+void seq_clear_layer_schedule(uint8_t layer_idx)
+{
+    seq_clear_layer_step_tags(layer_idx);
+    sequencer_core_trig_cancel_layer(layer_idx);
+}
+
+void seq_clear_track_tags(uint8_t layer_idx, uint8_t track)
+{
+    clear_track_step_tags(layer_idx, track);
+    clear_audition_tones_from(layer_idx, track, 0);
+}
+
+static void kill_notes_that_lost_their_note_off(const seq_layer_t *layer, uint8_t track)
+{
+    seq_kill_synth_voices(layer->synth_id[track]);
+}
+
+static uint32_t schedule_audition(uint8_t layer_idx, uint8_t track,
+                                  const uint8_t *notes, uint8_t note_count)
+{
+    const seq_layer_t *layer = &s_layers[layer_idx];
+    const uint8_t like_step = 0;
+
+    float velocity = seq_step_velocity(layer, track, like_step)
+                     * seq_track_amp_trim(layer, track);
+    if (velocity > 1.0f) velocity = 1.0f;
+
+    uint32_t tick_on = sequencer_ticks() + SEQ_AUDITION_DELAY_TICKS;
+    uint32_t hold    = step_gate_ticks(layer, like_step);
+    if (hold > SEQ_TICKS_PER_STEP) hold = SEQ_TICKS_PER_STEP;
+    uint32_t tick_off = tick_on + hold;
+    float duty = seq_step_wavetable_duty(layer, track, like_step);
+
+    uint8_t synth = layer->synth_id[track];
+    bool send_note_offs = !seq_note_off_cuts_sample(layer);
+    for (uint8_t tone = 0; tone < note_count; tone++) {
+        note_tags_t tags = audition_tags(layer_idx, track, tone);
+        amy_helpers_note_send_duty(synth, notes[tone], velocity,
+                                   tags.on, tick_on, SEQ_ONE_SHOT, duty);
+        if (send_note_offs) {
+            amy_helpers_note_send(synth, notes[tone], 0.0f, tags.off, tick_off, SEQ_ONE_SHOT);
         }
     }
+    return tick_on;
 }
 
-/* Cancel all scheduled tags for a layer (used on pause). */
-void sequencer_clear_layer_tags(uint8_t layer_idx)
+static void audition_track_note(uint8_t layer_idx, uint8_t track, uint8_t resolved_note)
 {
-    seq_layer_t *layer = &s_layers[layer_idx];
-    for (uint8_t t = 0; t < layer->num_tracks; t++) {
-        for (uint8_t s = 0; s < layer->num_steps; s++) {
-            sequencer_emit_clear_tag(seq_tag_on(layer_idx, t, s));
-            sequencer_emit_clear_tag(seq_tag_off(layer_idx, t, s));
-        }
-    }
-}
-
-void sequencer_clear_track_tags(uint8_t layer_idx, uint8_t track)
-{
-    seq_layer_t *layer = &s_layers[layer_idx];
-    for (uint8_t s = 0; s < layer->num_steps; s++) {
-        sequencer_emit_clear_tag(seq_tag_on(layer_idx, track, s));
-        sequencer_emit_clear_tag(seq_tag_off(layer_idx, track, s));
-    }
-    sequencer_emit_clear_tag(seq_preview_tag(layer_idx, track));
-    sequencer_emit_clear_tag(seq_preview_off_tag(layer_idx, track));
-    seq_chord_preview_clear_from(layer_idx, track, 1);
-}
-
-/* Apply a track's resolved note: write it to every step and re-emit. With
- * `preview` set, also fire a short one-shot so the note is audible even when
- * quantization left it unchanged. */
-static void seq_apply_track_note(uint8_t layer_idx, uint8_t track,
-                                 uint8_t resolved_note, bool preview)
-{
-    seq_layer_t *layer = &s_layers[layer_idx];
-
-    /* No change: skip the grid rewrite, but still preview so scrolling within
-     * one scale degree remains audible. */
-    if (layer->track_base_note[track] == resolved_note) {
-        if (preview) {
-            /* fall through to the preview below */
-        } else {
-            return;
-        }
-    } else if (SEQ_NOTE_IS_CHORD(layer->track_base_note[track])) {
-        /* Leaving or switching a chord: kill this track's pending chord-tone
-         * one-shots and preview pairs so no tone from the old voicing survives
-         * the transition (clear -> rebuild, every time). */
-        sequencer_core_trig_clear_track_chord(layer_idx, track);
-        seq_chord_preview_clear_from(layer_idx, track, 1);
-    }
-
-    /* All steps on a track play one pitch. */
-    layer->track_base_note[track] = resolved_note;
-    for (uint8_t s = 0; s < layer->num_steps; s++) {
-        layer->step_note[track][s] = resolved_note;
-    }
-
-    for (uint8_t s = 0; s < layer->num_steps; s++) {
-        sequencer_emit_step(layer_idx, track, s);
-    }
-
-    /* Kill anything this track is CURRENTLY sounding at the old pitch. Since
-     * AMY v1.2.121 note-offs match by note number (instrument.c
-     * _instrument_voice_for_note): the re-emits above and the preview
-     * reschedule below rewrite the pending off tags with the NEW pitch, so a
-     * note whose on already fired would never receive a matching off and ring
-     * indefinitely (nearly every preview during a pitch scroll, since preview
-     * spacing < gate). A velocity-0 event with NO midi_note is AMY's
-     * synth-scoped all-notes-off (patches.c) - matched by voice, silent no-op
-     * on an idle instrument. Melodic-only: the 1-voice drum-PCM instruments
-     * take the single-voice path where a no-note event means note 0, and PCM
-     * drums schedule no offs anyway. */
-    if (layer->type == SEQ_LAYER_MELODIC) {
-        amy_event *kill = amy_helpers_event_begin();
-        kill->synth    = layer->synth_id[track];
-        kill->velocity = 0.0f;
-        amy_helpers_event_send(kill);
-    }
-
-    if (!preview) {
-        return;
-    }
-
-    /* One-shot preview a few ticks out, reusing the same tag slot so rapid
-     * scrolling only sounds the last change. Velocity matches a real downbeat
-     * step (groove velocity x amp trim) so the level is honest. A chord
-     * sentinel previews the full voicing: tone 0 on the plain preview pair,
-     * extra tones on the chord pairs, pairs past the tone count cleared so a
-     * shrink cannot leave a stale higher tone pending. */
     uint8_t tones[SEQ_CHORD_MAX_NOTES];
-    uint8_t ntones = seq_track_fire_notes(layer, track, resolved_note, tones);
-    if (ntones == 0) return;   /* undefined chord slot: nothing to audition */
+    uint8_t tone_count = seq_track_fire_notes(&s_layers[layer_idx], track, resolved_note, tones);
+    if (tone_count == 0) return;
 
-    float preview_vel = sequencer_step_velocity(layer, track, 0)
-                        * layer->vp[track].amp_trim;
-    if (preview_vel > 1.0f) preview_vel = 1.0f;
-    uint32_t fire_tick = sequencer_ticks() + SEQ_PREVIEW_DELAY_TICKS;
-    uint32_t gate      = seq_step_gate(layer, 0);
-    if (gate > SEQ_TICKS_PER_STEP) gate = SEQ_TICKS_PER_STEP;   /* one-step audition */
-    uint32_t off_tick  = fire_tick + gate;
-    /* PCM drums get no note-off, same rule as sequencer_emit_step(): a preview
-     * while tuning a drum's pitch should sound like the real hit. */
-    bool send_offs = !(layer->type == SEQ_LAYER_DRUM &&
-                       s_drum_engine == SEQ_DRUM_PCM);
-    /* Previews take step 0's frame, as they take its velocity. */
-    float duty = seq_track_frame_duty(layer, track, 0);
-    amy_helpers_note_send_duty(layer->synth_id[track], tones[0], preview_vel,
-                               seq_preview_tag(layer_idx, track), fire_tick, 0, duty);
-    if (send_offs)
-        amy_helpers_note_send(layer->synth_id[track], tones[0], 0.0f,
-                            seq_preview_off_tag(layer_idx, track), off_tick, 0);
-    for (uint8_t i = 1; i < ntones; i++) {
-        amy_helpers_note_send_duty(layer->synth_id[track], tones[i], preview_vel,
-                                   seq_chord_preview_on_tag(layer_idx, track, i),
-                                   fire_tick, 0, duty);
-        if (send_offs)
-            amy_helpers_note_send(layer->synth_id[track], tones[i], 0.0f,
-                                seq_chord_preview_off_tag(layer_idx, track, i),
-                                off_tick, 0);
+    uint32_t tick_on = schedule_audition(layer_idx, track, tones, tone_count);
+    if (SEQ_NOTE_IS_CHORD_SLOT(resolved_note)) {
+        clear_audition_tones_from(layer_idx, track, tone_count);
     }
-    if (SEQ_NOTE_IS_CHORD(resolved_note)) {
-        seq_chord_preview_clear_from(layer_idx, track, ntones);
-    }
-
     ESP_LOGI(TAG, "L%d T%d note -> %d (preview @ tick %lu)",
-             layer_idx + 1, track + 1, resolved_note, (unsigned long)fire_tick);
+             layer_idx + 1, track + 1, resolved_note, (unsigned long)tick_on);
 }
 
-/* Re-resolve a track's note (clamp + optional quantization or chord voicing)
- * and apply it. In a chord-mode melodic layer the rows are voiced together, so
- * one row's source change can move the others: they take the new voicing too,
- * without a preview (the preview stays on the requested row). */
-static void sequencer_refresh_track_note(uint8_t layer_idx, uint8_t track,
-                                        bool preview)
+static void apply_track_note(uint8_t layer_idx, uint8_t track,
+                             uint8_t resolved_note, bool audition)
+{
+    seq_layer_t *layer = &s_layers[layer_idx];
+    uint8_t previous_note = layer->track_base_note[track];
+    bool changed = previous_note != resolved_note;
+    if (!changed && !audition) return;
+
+    if (changed && SEQ_NOTE_IS_CHORD_SLOT(previous_note)) {
+        clear_pending_chord_tones(layer_idx, track);
+    }
+
+    layer->track_base_note[track] = resolved_note;
+    for (uint8_t step = 0; step < layer->num_steps; step++) {
+        layer->step_note[track][step] = resolved_note;
+    }
+    seq_emit_track(layer_idx, track);
+    if (layer->type == SEQ_LAYER_MELODIC) {
+        kill_notes_that_lost_their_note_off(layer, track);
+    }
+
+    if (audition) audition_track_note(layer_idx, track, resolved_note);
+}
+
+static void refresh_track_note(uint8_t layer_idx, uint8_t track, bool audition)
 {
     if (layer_idx >= s_num_layers) return;
-    seq_layer_t *layer = &s_layers[layer_idx];
+    const seq_layer_t *layer = &s_layers[layer_idx];
     if (track >= layer->num_tracks) return;
 
-    uint8_t rows[SEQ_TRACKS];
-    seq_resolve_layer_rows(layer_idx, layer->chord_root, layer->chord_type, rows);
-    seq_apply_track_note(layer_idx, track, rows[track], preview);
+    uint8_t resolved[SEQ_MAX_TRACKS];
+    seq_resolve_layer_notes_off_render_task(layer_idx, layer->chord_root, layer->chord_type,
+                                            resolved);
+    apply_track_note(layer_idx, track, resolved[track], audition);
 
     if (layer->type == SEQ_LAYER_MELODIC && layer->chord_mode) {
-        for (uint8_t t = 0; t < layer->num_tracks; t++) {
-            if (t != track) seq_apply_track_note(layer_idx, t, rows[t], false);
+        for (uint8_t other = 0; other < layer->num_tracks; other++) {
+            if (other == track) continue;
+            apply_track_note(layer_idx, other, resolved[other], WITHOUT_AUDITION);
         }
     }
 }
 
-void sequencer_refresh_melodic_layers(bool preview)
+void seq_refresh_melodic_layers(void)
 {
     for (uint8_t layer_idx = 0; layer_idx < s_num_layers; layer_idx++) {
-        seq_layer_t *layer = &s_layers[layer_idx];
-        if (layer->type != SEQ_LAYER_MELODIC) {
-            continue;
-        }
+        const seq_layer_t *layer = &s_layers[layer_idx];
+        if (layer->type != SEQ_LAYER_MELODIC) continue;
         for (uint8_t track = 0; track < layer->num_tracks; track++) {
-            sequencer_refresh_track_note(layer_idx, track, preview);
+            refresh_track_note(layer_idx, track, WITHOUT_AUDITION);
         }
+    }
+}
+
+static bool gate_outlasts_step(uint16_t gate_pct)
+{
+    return gate_pct > FULL_STEP_GATE_PCT;
+}
+
+static void cut_long_note_of_removed_step(const seq_layer_t *layer, uint8_t track)
+{
+    if (gate_outlasts_step(layer->gate_pct)) {
+        seq_kill_synth_voices(layer->synth_id[track]);
     }
 }
 
 void sequencer_core_set_step(uint8_t layer_idx, uint8_t track,
-                              uint8_t step, bool state)
+                             uint8_t step, bool state)
 {
     if (layer_idx >= s_num_layers) return;
     seq_layer_t *layer = &s_layers[layer_idx];
     if (track >= layer->num_tracks || step >= layer->num_steps) return;
     if (layer->grid[track][step] == state) return;
     layer->grid[track][step] = state;
-    sequencer_emit_track(layer_idx, track);
-    /* Above one step the removed step's note may still be sounding, and its
-     * off tag is gone. */
-    if (!state && layer->gate_pct > 100u)
-        sequencer_kill_synth_voices(layer->synth_id[track]);
+    seq_emit_track(layer_idx, track);
+    if (!state) cut_long_note_of_removed_step(layer, track);
+}
+
+static void unschedule_second_half(uint8_t layer_idx, uint8_t track)
+{
+    const seq_layer_t *layer = &s_layers[layer_idx];
+    bool had_steps = false;
+    for (uint8_t step = SEQ_STEPS_DEFAULT; step < SEQ_MAX_STEPS; step++) {
+        had_steps |= layer->grid[track][step];
+        clear_note_tags(step_tags(layer_idx, track, step));
+    }
+    if (had_steps) kill_notes_that_lost_their_note_off(layer, track);
 }
 
 bool sequencer_core_set_layer_steps(uint8_t layer_idx, uint8_t num_steps)
 {
     if (layer_idx >= s_num_layers) return false;
-    if (num_steps != SEQ_STEPS && num_steps != SEQ_MAX_STEPS) return false;
+    if (num_steps != SEQ_STEPS_DEFAULT && num_steps != SEQ_MAX_STEPS) return false;
     seq_layer_t *layer = &s_layers[layer_idx];
     if (layer->num_steps == num_steps) return true;
 
-    if (num_steps == SEQ_MAX_STEPS) {
-        for (uint8_t t = 0; t < layer->num_tracks; t++) {
-            seq_layer_copy_first_half(layer, t);
-        }
-    } else {
-        for (uint8_t t = 0; t < layer->num_tracks; t++) {
-            bool sounding = false;
-            for (uint8_t s = SEQ_STEPS; s < SEQ_MAX_STEPS; s++) {
-                sounding |= layer->grid[t][s];
-                sequencer_emit_clear_tag(seq_tag_on(layer_idx, t, s));
-                sequencer_emit_clear_tag(seq_tag_off(layer_idx, t, s));
-            }
-            /* A note held by an upper-half step loses its off tag with it. */
-            if (sounding) sequencer_kill_synth_voices(layer->synth_id[t]);
+    for (uint8_t track = 0; track < layer->num_tracks; track++) {
+        if (num_steps == SEQ_MAX_STEPS) {
+            seq_layer_copy_first_half(layer, track);
+        } else {
+            unschedule_second_half(layer_idx, track);
         }
     }
     layer->num_steps = num_steps;
-    /* The loop period is part of every step's schedule: re-emit them all. */
-    sequencer_resync_layer(layer_idx);
+    seq_resync_layer(layer_idx);
     return true;
 }
 
@@ -811,176 +767,124 @@ void sequencer_core_clear_track_pattern(uint8_t layer_idx, uint8_t track)
     if (layer_idx >= s_num_layers) return;
     seq_layer_t *layer = &s_layers[layer_idx];
     if (track >= layer->num_tracks) return;
-    /* The full width, not num_steps: a later 16 -> 32 resize must not
-     * uncover stale decorations. Neutral values as add_layer sets them. */
-    for (uint8_t s = 0; s < SEQ_MAX_STEPS; s++) {
-        layer->grid[track][s]               = false;
-        layer->step_pitch_ofs[track][s]     = 0;
-        layer->step_prob[track][s]          = 100;
-        layer->step_ratchet[track][s]       = 1;
-        layer->step_every[track][s]         = 1;
-        layer->step_prev[track][s]          = 0;
-        layer->step_transform[track][s]     = SEQ_STEP_TRANSFORM_NONE;
-        layer->step_quant_bypass[track][s]  = 0;
-        layer->step_nudge[track][s]         = 0;
-        layer->step_velocity_adj[track][s]  = 0;
-        layer->step_ratchet_taper[track][s] = 0;
-        layer->step_frame[track][s]         = 0;
-        memset(layer->step_ratchet_hit[track][s], 0, sizeof layer->step_ratchet_hit[track][s]);
-    }
-    for (uint8_t s = 0; s < layer->num_steps; s++) {
-        sequencer_emit_step(layer_idx, track, s);
-    }
-    sequencer_kill_synth_voices(layer->synth_id[track]);
+    seq_layer_clear_track_steps_except_notes(layer, track);
+    seq_emit_track(layer_idx, track);
+    seq_kill_synth_voices(layer->synth_id[track]);
 }
 
-/* Derive the playing step from AMY's free-running tick counter. When paused,
- * return the value captured at pause time so the UI playhead stops in place. */
 uint8_t sequencer_core_get_current_step(uint8_t layer_idx)
 {
     if (layer_idx >= s_num_layers) return 0;
-    if (!s_playing) return s_cached_step[layer_idx];
-    seq_layer_t *layer = &s_layers[layer_idx];
-    s_cached_step[layer_idx] = seq_playhead_step(layer, sequencer_ticks());
-    return s_cached_step[layer_idx];
+    if (s_playing) {
+        s_last_playhead_step[layer_idx] = seq_playhead_step(&s_layers[layer_idx], sequencer_ticks());
+    }
+    return s_last_playhead_step[layer_idx];
 }
 
-/* Start/stop playback. Start re-emits every step so AMY repopulates its
- * schedule; stop captures each layer's playhead (frozen UI) and cancels all
- * scheduled events so nothing keeps triggering. */
 #if CONFIG_SEQ_OOM_RESYNC
-/* Self-heal after an AMY OOM burst. While internal heap is exhausted (e.g. an
- * oversized patch load), scheduled events and tag cancels are dropped
- * silently - only the FIRST failure prints (AMY's print-once policy), so
- * tracks stay mute until something happens to re-emit them. Poll the OOM
- * counter from the UI task; when a burst STOPS growing (one quiet service
- * tick, 50 ms), re-emit everything once. Waiting for quiet avoids resyncing
- * into the middle of the pressure that caused the drops. */
 void sequencer_core_oom_service(void)
 {
-    static uint32_t s_last_oom = 0;
-    static bool     s_resync_owed = false;
-    uint32_t count = amy_get_oom_count();
-    if (count != s_last_oom) {
-        s_last_oom = count;
-        s_resync_owed = true;   /* still growing - wait for a quiet tick */
+    static uint32_t s_seen_oom_count = 0;
+    static bool     s_resync_pending = false;
+    uint32_t oom_count = amy_get_oom_count();
+    if (oom_count != s_seen_oom_count) {
+        s_seen_oom_count = oom_count;
+        s_resync_pending = true;
         return;
     }
-    if (!s_resync_owed) return;
-    s_resync_owed = false;
+    if (!s_resync_pending) return;
+    s_resync_pending = false;
     ESP_LOGW(TAG, "AMY oom count %lu settled - resyncing all layers",
-             (unsigned long)count);
+             (unsigned long)oom_count);
     for (uint8_t i = 0; i < s_num_layers; i++) {
-        sequencer_resync_layer(i);
+        seq_resync_layer(i);
     }
-    arp_core_mark_dirty();
-    drop_core_mark_dirty();
+    arp_core_request_reschedule();
+    drop_core_request_reschedule();
 }
 #endif
 
-/* True only while sequencer_core_set_playing() is applying a transport
- * transition; sequencer_core_service_tick() (Core-1 render task) skips its
- * per-tick work while set, to avoid racing the transition's writes to the trig
- * bookkeeping arrays. Sole writer is sequencer_core_set_playing(). */
 volatile bool s_transport_mutating = false;
 
-static bool s_silent_start = false;
-/* s_silent_start as latched by the last Play, so a settings change applies
- * from the next Play and never to the run in progress. */
-bool s_silent_run = false;
+static bool s_silent_preroll_setting = false;
+bool s_preroll_is_silent = false;
 
-void sequencer_core_set_silent_start(bool silent)
+void sequencer_core_set_silent_preroll(bool silent_preroll)
 {
-    s_silent_start = silent;
+    s_silent_preroll_setting = silent_preroll;
 }
 
-bool sequencer_core_get_silent_start(void)
+bool sequencer_core_get_silent_preroll(void)
 {
-    return s_silent_start;
+    return s_silent_preroll_setting;
 }
 
 bool sequencer_core_in_silent_preroll(void)
 {
-    return s_playing && s_silent_run
-        && (int32_t)(sequencer_ticks() - s_bar_baseline) < 0;
+    return s_playing && s_preroll_is_silent
+        && sequencer_core_ticks_since_first_bar() < 0;
 }
 
-void sequencer_core_set_playing(bool p)
+static void restart_progression(void)
 {
-    if (s_playing == p) return;
-    /* Cover the whole transition (not just the trig_reset below): the tick's
-     * guard cannot tell "reset done, resync not yet" from "fully consistent". */
-    s_transport_mutating = true;
-    s_playing = p;
-    if (s_playing) {
-        /* The baseline is the NEXT absolute bar line, not the play-press tick.
-         * Every periodic source counts its loop from it (sequencer_core_loop_pos
-         * / seq_loop_tick), so step 0 of every layer, the arp cycle start and
-         * the drop loop start land on progression bar 0. Before the bar line
-         * the progression counts bar 0 (bars_elapsed clamps), so the first
-         * chord keeps its full duration, and each source plays the tail of
-         * its loop. */
-        uint32_t t = sequencer_ticks();
-        s_bar_baseline = ((t + SEQ_TICKS_PER_BAR - 1) / SEQ_TICKS_PER_BAR)
-                         * SEQ_TICKS_PER_BAR;
-        /* Silent start: AMY holds every periodic entry until the baseline
-         * (set before the resync below re-emits them); the trig service holds
-         * decorated fires the same way. */
-        s_silent_run = s_silent_start;
-        if (s_silent_run) sequencer_set_periodic_start(s_bar_baseline);
-        else              sequencer_clear_periodic_start();
-        s_prog.entry_start_bar = 0;
-        s_prog.current = 0;
-        /* The progression restarts from entry 0, but the layers/arp may still
-         * hold the chord that was live at stop time - request a re-apply so
-         * what is shown active is what sounds. Drained by the progression
-         * service on synth_ui_task (single-applier). Immediate, because a
-         * correction must bypass the BAR launch-quantize hold. */
-        if (s_prog.enabled) {
-            s_prog_apply_immediate = true;
-            s_prog_apply_pending = true;
-        }
-        for (uint8_t i = 0; i < s_num_layers; i++) {
-            sequencer_core_trig_reset(i);
-            sequencer_resync_layer(i);
-        }
-        /* The pause path cleared the arp schedule and emission is
-         * s_playing-gated, so nothing re-armed it while stopped - request a
-         * coalesced re-emit (drained by arp_core_service() on the UI task). */
-        arp_core_mark_dirty();
-        drop_core_mark_dirty();
-        clip_player_on_transport(true);
+    s_prog.entry_start_bar = 0;
+    s_prog.current = 0;
+    if (s_prog.enabled) {
+        s_chord_apply_skips_bar_wait = true;
+        s_chord_apply_requested = true;
+    }
+}
+
+static void align_first_bar_to_bar_line(void)
+{
+    s_first_bar_tick = bar_line_at_or_after(sequencer_ticks());
+}
+
+static void apply_silent_preroll_setting(void)
+{
+    s_preroll_is_silent = s_silent_preroll_setting;
+    if (s_preroll_is_silent) {
+        sequencer_set_periodic_start(s_first_bar_tick);
     } else {
-        /* Clear arp scheduled events FIRST so repeating arp tags don't keep
-         * firing while the sequencer is paused. The drop's loop is cleared
-         * the same way. */
-        arp_core_clear_all();
-        drop_core_clear_all();
+        sequencer_clear_periodic_start();
+    }
+}
 
-        /* Freeze display positions before clearing scheduled events. */
-        for (uint8_t i = 0; i < s_num_layers; i++) {
-            seq_layer_t *layer = &s_layers[i];
-            s_cached_step[i] = seq_playhead_step(layer, sequencer_ticks());
-            sequencer_clear_layer_tags(i);
-            /* Decorated steps' one-shot ratchet tags live in a different tag
-             * space and survive sequencer_clear_layer_tags(), so clear them
-             * explicitly or a pending sub-hit fires after stop. */
-            sequencer_core_trig_clear_all(i);
-        }
+static void start_transport(void)
+{
+    align_first_bar_to_bar_line();
+    apply_silent_preroll_setting();
+    restart_progression();
+    for (uint8_t i = 0; i < s_num_layers; i++) {
+        sequencer_core_trig_forget_layer_history(i);
+        seq_resync_layer(i);
+    }
+    arp_core_request_reschedule();
+    drop_core_request_reschedule();
+    clip_player_on_transport(true);
+}
 
-        /* Silence only the sequencer's own synth slots (per-layer melodic/drum
-         * plus the arp). The drone slots are left to the transport hook: a
-         * notes-off here would desync each drone's sounding-set bookkeeping. */
-        for (uint8_t i = 0; i < s_num_layers; i++) {
-            seq_layer_t *layer = &s_layers[i];
-            for (uint8_t t = 0; t < layer->num_tracks; t++) {
-                sequencer_kill_synth_voices(layer->synth_id[t]);
-            }
-        }
-        sequencer_kill_synth_voices(SEQ_ARP_SYNTH);
-        sequencer_kill_synth_voices(DROP_SYNTH);
-        sequencer_kill_synth_voices(DROP_SUB_SYNTH);
-        clip_player_on_transport(false);
+static void stop_and_silence(void)
+{
+    arp_core_cancel_schedule();
+    drop_core_cancel_schedule();
+    for (uint8_t i = 0; i < s_num_layers; i++) {
+        s_last_playhead_step[i] = seq_playhead_step(&s_layers[i], sequencer_ticks());
+        seq_clear_layer_schedule(i);
+    }
+    kill_layers_arp_and_drop_voices();
+    clip_player_on_transport(false);
+}
+
+void sequencer_core_set_playing(bool playing)
+{
+    if (s_playing == playing) return;
+    s_transport_mutating = true;
+    s_playing = playing;
+    if (playing) {
+        start_transport();
+    } else {
+        stop_and_silence();
     }
     s_transport_mutating = false;
     if (s_transport_change_cb) s_transport_change_cb(s_playing);
@@ -996,266 +900,228 @@ void sequencer_core_set_transport_change_cb(seq_transport_change_cb_t cb)
     s_transport_change_cb = cb;
 }
 
-void sequencer_core_set_track_midi_note(uint8_t layer_idx, uint8_t track,
-                                         uint8_t midi_note)
+static bool is_defined_chord(uint8_t note)
 {
-    if (layer_idx >= s_num_layers || track >= SEQ_TRACKS) return;
-    seq_layer_t *layer = &s_layers[layer_idx];
+    return SEQ_NOTE_IS_CHORD_SLOT(note) && seq_chords_is_defined(SEQ_CHORD_SLOT_OF_NOTE(note));
+}
 
-    /* A defined chord sentinel is a valid melodic assignment and must not be
-     * range-clamped (that would smash it to SEQ_MEL_NOTE_MAX). Everything else
-     * takes the normal clamp. */
-    bool chord_ok = layer->type == SEQ_LAYER_MELODIC &&
-                    SEQ_NOTE_IS_CHORD(midi_note) &&
-                    seq_chords_is_defined(SEQ_CHORD_INDEX(midi_note));
-    if (!chord_ok) {
-        midi_note = sequencer_clamp_layer_note(layer, midi_note);
-        /* Fallback if a chord slot this track later references is deleted. */
-        s_track_prev_plain[layer_idx][track] = midi_note;
+void sequencer_core_set_track_midi_note(uint8_t layer_idx, uint8_t track,
+                                        uint8_t midi_note)
+{
+    if (!seq_track_exists(layer_idx, track)) return;
+    const seq_layer_t *layer = &s_layers[layer_idx];
+
+    bool assigns_chord = layer->type == SEQ_LAYER_MELODIC && is_defined_chord(midi_note);
+    if (!assigns_chord) {
+        midi_note = seq_clamp_layer_note(layer, midi_note);
+        s_track_last_plain_note[layer_idx][track] = midi_note;
     }
 
     s_track_source_note[layer_idx][track] = midi_note;
-    sequencer_refresh_track_note(layer_idx, track, true);
+    refresh_track_note(layer_idx, track, WITH_AUDITION);
 
-    /* Chord assignment can widen or release this track's voice need beyond the
-     * layer's configured count. Reconfigure through the paused
-     * clear -> configure -> resync path, only when the need actually changed. */
-    if (layer->type == SEQ_LAYER_MELODIC && sequencer_layer_voices_stale(layer_idx)) {
-        sequencer_reconfigure_layer_paused(layer_idx);
+    if (layer->type == SEQ_LAYER_MELODIC && seq_layer_needs_voice_rebuild(layer_idx)) {
+        seq_rebuild_layer(layer_idx);
     }
 }
 
-uint8_t sequencer_core_get_track_midi_note(uint8_t layer_idx, uint8_t track)
+uint8_t sequencer_core_get_track_resolved_note(uint8_t layer_idx, uint8_t track)
 {
-    if (layer_idx >= s_num_layers || track >= SEQ_TRACKS) return 0;
+    if (!seq_track_exists(layer_idx, track)) return 0;
     return s_layers[layer_idx].track_base_note[track];
 }
 
 uint8_t sequencer_core_get_track_source_note(uint8_t layer_idx, uint8_t track)
 {
-    if (layer_idx >= s_num_layers || track >= SEQ_TRACKS) return 0;
+    if (!seq_track_exists(layer_idx, track)) return 0;
     return s_track_source_note[layer_idx][track];
 }
 
-/* Chord table edit sweep (called by seq_chords_set/clear on the UI task).
- * Voicing edits need no re-emit - fires read the table live - but pending
- * one-shots from the old voicing are cleared, a now-undefined slot drops
- * referencing tracks back to their last plain note, and a changed tone count
- * reconfigures the layer's voice budget. */
-void sequencer_core_chord_slot_changed(uint8_t idx)
+static void fall_back_to_last_plain_note(uint8_t layer_idx, uint8_t track)
 {
-    if (idx >= SEQ_CHORD_SLOTS) return;
-    uint8_t sentinel = SEQ_CHORD_NOTE(idx);
-    bool defined = seq_chords_is_defined(idx);
+    uint8_t note = s_track_last_plain_note[layer_idx][track];
+    bool never_set = note == 0;
+    if (never_set) note = SEQ_MIDI_NOTE_C4;
+    s_track_source_note[layer_idx][track] =
+        seq_clamp_layer_note(&s_layers[layer_idx], note);
+}
 
-    for (uint8_t li = 0; li < s_num_layers; li++) {
-        seq_layer_t *layer = &s_layers[li];
+void sequencer_core_chord_slot_changed(uint8_t chord_slot)
+{
+    if (chord_slot >= SEQ_CHORD_SLOTS) return;
+    uint8_t chord_note = SEQ_NOTE_OF_CHORD_SLOT(chord_slot);
+    bool deleted = !seq_chords_is_defined(chord_slot);
+
+    for (uint8_t i = 0; i < s_num_layers; i++) {
+        const seq_layer_t *layer = &s_layers[i];
         if (layer->type != SEQ_LAYER_MELODIC) continue;
-        bool touched = false;
-        for (uint8_t t = 0; t < layer->num_tracks; t++) {
-            if (s_track_source_note[li][t] != sentinel) continue;
-            touched = true;
-            sequencer_core_trig_clear_track_chord(li, t);
-            seq_chord_preview_clear_from(li, t, 1);
-            if (!defined) {
-                /* Never leave a track silently referencing an empty slot. */
-                uint8_t fb = s_track_prev_plain[li][t];
-                if (fb == 0) fb = 60;   /* C4 when no plain note was ever set */
-                s_track_source_note[li][t] =
-                    sequencer_clamp_layer_note(layer, fb);
-            }
-            sequencer_refresh_track_note(li, t, false);
+        bool chord_in_use = false;
+        for (uint8_t track = 0; track < layer->num_tracks; track++) {
+            if (s_track_source_note[i][track] != chord_note) continue;
+            chord_in_use = true;
+            clear_pending_chord_tones(i, track);
+            if (deleted) fall_back_to_last_plain_note(i, track);
+            refresh_track_note(i, track, WITHOUT_AUDITION);
         }
-        if (touched && sequencer_layer_voices_stale(li)) {
-            sequencer_reconfigure_layer_paused(li);
+        if (chord_in_use && seq_layer_needs_voice_rebuild(i)) {
+            seq_rebuild_layer(i);
         }
     }
 }
 
-/* Chord-editor audition: one-shot the (possibly unsaved) voicing through a
- * melodic track's synth via the preview tags. Tones play exactly as authored -
- * no progression transpose, the editor edits the "I" voicing. Caveat: a voicing
- * wider than the track's current voice count voice-steals until assignment
- * widens it; timbre, the point of the audition, is still accurate. */
 void sequencer_core_audition_chord(uint8_t layer_idx, uint8_t track,
                                    const seq_chord_t *chord)
 {
-    if (layer_idx >= s_num_layers || track >= SEQ_TRACKS || chord == NULL) return;
-    seq_layer_t *layer = &s_layers[layer_idx];
-    if (layer->type != SEQ_LAYER_MELODIC) return;
+    if (!seq_track_exists(layer_idx, track) || chord == NULL) return;
+    if (s_layers[layer_idx].type != SEQ_LAYER_MELODIC) return;
 
     uint8_t tones[SEQ_CHORD_MAX_NOTES];
-    uint8_t ntones = 0;
+    uint8_t tone_count = 0;
     for (uint8_t i = 0; i < SEQ_CHORD_MAX_NOTES; i++) {
-        if (chord->notes[i] == 0) continue;
-        tones[ntones++] = sequencer_core_clamp_melodic_note(chord->notes[i]);
+        bool empty = chord->notes[i] == 0;
+        if (empty) continue;
+        tones[tone_count++] = sequencer_core_clamp_melodic_note(chord->notes[i]);
     }
-    seq_chord_preview_clear_from(layer_idx, track, ntones ? ntones : 1);
-    if (ntones == 0) return;
-
-    float preview_vel = sequencer_step_velocity(layer, track, 0)
-                        * layer->vp[track].amp_trim;
-    if (preview_vel > 1.0f) preview_vel = 1.0f;
-    uint32_t fire_tick = sequencer_ticks() + SEQ_PREVIEW_DELAY_TICKS;
-    uint32_t gate      = seq_step_gate(layer, 0);
-    if (gate > SEQ_TICKS_PER_STEP) gate = SEQ_TICKS_PER_STEP;   /* one-step audition */
-    uint32_t off_tick  = fire_tick + gate;
-    /* Step 0's frame, as for the note preview. */
-    float duty = seq_track_frame_duty(layer, track, 0);
-    amy_helpers_note_send_duty(layer->synth_id[track], tones[0], preview_vel,
-                               seq_preview_tag(layer_idx, track), fire_tick, 0, duty);
-    amy_helpers_note_send(layer->synth_id[track], tones[0], 0.0f,
-                        seq_preview_off_tag(layer_idx, track), off_tick, 0);
-    for (uint8_t i = 1; i < ntones; i++) {
-        amy_helpers_note_send_duty(layer->synth_id[track], tones[i], preview_vel,
-                                   seq_chord_preview_on_tag(layer_idx, track, i),
-                                   fire_tick, 0, duty);
-        amy_helpers_note_send(layer->synth_id[track], tones[i], 0.0f,
-                            seq_chord_preview_off_tag(layer_idx, track, i),
-                            off_tick, 0);
+    if (tone_count == 0) {
+        clear_audition_tones_from(layer_idx, track, FIRST_EXTRA_TONE);
+        return;
     }
+    clear_audition_tones_from(layer_idx, track, tone_count);
+    schedule_audition(layer_idx, track, tones, tone_count);
 }
 
-void sequencer_core_arp_emit_note(uint32_t tag_base, uint8_t midi_note,
-                                  float velocity, uint32_t tick_on,
-                                  uint32_t gate_ticks, uint32_t period)
+static inline uint32_t not_before_step_0(uint32_t loop_pos)
 {
-    /* Slaved to the transport like sequencer_emit_step(): nothing may re-arm
-     * the arp's repeating schedule while paused, or an arp refresh during a
-     * pause (param edit, progression apply, project load) leaves the arp
-     * playing alone. sequencer_core_set_playing() marks the arp dirty on
-     * resume; periodic events count their loop from the bar baseline, so the
-     * rebuild lands back in sync. */
+    return loop_pos < SEQ_LOOP_POS_OF_STEP_0 ? SEQ_LOOP_POS_OF_STEP_0 : loop_pos;
+}
+
+static inline note_tags_t arp_note_tags(uint32_t tag_pair_base)
+{
+    return (note_tags_t){ .on = tag_pair_base, .off = tag_pair_base + 1 };
+}
+
+void sequencer_core_arp_emit_note(uint32_t tag_pair_base, uint8_t midi_note,
+                                  float velocity, uint32_t on_pos,
+                                  uint32_t gate_ticks, uint32_t period_ticks)
+{
     if (!s_playing) return;
 
-    /* Never let an out-of-range tag reach AMY: sequences[] is sized to
-     * max_sequencer_tags and add_event has a `tag > max` off-by-one, so a stray
-     * tag smashes the heap. Cap to the reserved arp window. */
-    if (tag_base + 1 > SEQ_ARP_TAG_MAX) {
+    note_tags_t tags = arp_note_tags(tag_pair_base);
+    if (tags.off > SEQ_ARP_TAG_MAX) {
         ESP_LOGE(TAG, "arp tag %u out of range (max %u) - dropped",
-                 (unsigned)tag_base, (unsigned)SEQ_ARP_TAG_MAX);
+                 (unsigned)tag_pair_base, (unsigned)SEQ_ARP_TAG_MAX);
         return;
     }
 
-    uint32_t tick_off = (period > 0) ? ((tick_on + gate_ticks) % period)
-                                     : (tick_on + gate_ticks);
-    if (tick_off == 0) tick_off = 1; /* tick 0 is reserved (clear) */
-    if (tick_on  == 0) tick_on  = 1;
+    if (period_ticks == 0) return;
+    uint32_t off_pos = not_before_step_0((on_pos + gate_ticks) % period_ticks);
+    on_pos = not_before_step_0(on_pos);
 
     amy_helpers_note_send(SEQ_ARP_SYNTH, midi_note, velocity,
-                        tag_base, seq_loop_tick(tick_on, period), period);
+                          tags.on, loop_pos_to_amy_phase(on_pos, period_ticks), period_ticks);
     amy_helpers_note_send(SEQ_ARP_SYNTH, midi_note, 0.0f,
-                        tag_base + 1, seq_loop_tick(tick_off, period), period);
+                          tags.off, loop_pos_to_amy_phase(off_pos, period_ticks), period_ticks);
 }
 
-void sequencer_core_arp_clear_note(uint32_t tag_base)
+void sequencer_core_arp_clear_note(uint32_t tag_pair_base)
 {
-    sequencer_emit_clear_tag(tag_base);
-    sequencer_emit_clear_tag(tag_base + 1);
+    clear_note_tags(arp_note_tags(tag_pair_base));
 }
 
-void sequencer_core_drop_emit_note(uint8_t synth, uint32_t tag_base,
+enum { DROP_OFF_TAG_OFFSET = 0, DROP_ON_TAG_OFFSET = 1 };
+_Static_assert(DROP_OFF_TAG_OFFSET < DROP_ON_TAG_OFFSET,
+               "AMY fires one tick's events in tag order: note-off before the next note-on");
+
+static inline note_tags_t drop_note_tags(uint32_t tag_pair_base)
+{
+    return (note_tags_t){ .off = tag_pair_base + DROP_OFF_TAG_OFFSET,
+                          .on  = tag_pair_base + DROP_ON_TAG_OFFSET };
+}
+
+void sequencer_core_drop_emit_note(uint8_t synth, uint32_t tag_pair_base,
                                    uint8_t midi_note, float velocity,
-                                   uint32_t tick_on, uint32_t gate_ticks,
-                                   uint32_t period)
+                                   uint32_t on_pos, uint32_t gate_ticks,
+                                   uint32_t period_ticks)
 {
-    /* Transport-slaved as the arp's emit: sequencer_core_set_playing() marks
-     * the drop dirty on resume, and the loop counts from the bar baseline like
-     * every periodic entry. */
     if (!s_playing) return;
     if (synth != DROP_SYNTH && synth != DROP_SUB_SYNTH) return;
-    if (tag_base < SEQ_DROP_TAG_BASE || tag_base + 1 > SEQ_DROP_TAG_MAX) {
+    note_tags_t tags = drop_note_tags(tag_pair_base);
+    if (tags.off < SEQ_DROP_TAG_BASE || tags.on > SEQ_DROP_TAG_MAX) {
         ESP_LOGE(TAG, "drop tag %u out of range (%u..%u) - dropped",
-                 (unsigned)tag_base, (unsigned)SEQ_DROP_TAG_BASE,
+                 (unsigned)tag_pair_base, (unsigned)SEQ_DROP_TAG_BASE,
                  (unsigned)SEQ_DROP_TAG_MAX);
         return;
     }
-    if (period == 0) return;
-    tick_on %= period;
-    uint32_t tick_off = (tick_on + gate_ticks) % period;
-    if (tick_on  == 0) tick_on  = 1; /* tick 0 is reserved (clear) */
-    if (tick_off == 0) tick_off = 1;
+    if (period_ticks == 0) return;
+    on_pos %= period_ticks;
+    uint32_t off_pos = not_before_step_0((on_pos + gate_ticks) % period_ticks);
+    on_pos = not_before_step_0(on_pos);
 
-    amy_helpers_note_send(synth, midi_note, velocity, tag_base + 1,
-                          seq_loop_tick(tick_on, period), period);
-    amy_helpers_note_send(synth, midi_note, 0.0f, tag_base,
-                          seq_loop_tick(tick_off, period), period);
+    amy_helpers_note_send(synth, midi_note, velocity,
+                          tags.on, loop_pos_to_amy_phase(on_pos, period_ticks), period_ticks);
+    amy_helpers_note_send(synth, midi_note, 0.0f,
+                          tags.off, loop_pos_to_amy_phase(off_pos, period_ticks), period_ticks);
 }
 
-void sequencer_core_drop_clear_note(uint32_t tag_base)
+void sequencer_core_drop_clear_note(uint32_t tag_pair_base)
 {
-    sequencer_emit_clear_tag(tag_base);
-    sequencer_emit_clear_tag(tag_base + 1);
+    note_tags_t tags = drop_note_tags(tag_pair_base);
+    seq_emit_clear_tag(tags.off);
+    seq_emit_clear_tag(tags.on);
 }
 
-void sequencer_core_set_track_repeat_rate(uint8_t layer_idx, uint8_t track,
-                                          seq_repeat_rate_t rate)
+void sequencer_core_set_track_loops_per_play(uint8_t layer_idx, uint8_t track,
+                                             seq_loops_per_play_t loops_per_play)
 {
-    if (layer_idx >= s_num_layers || track >= SEQ_TRACKS) return;
-    seq_layer_t *layer = &s_layers[layer_idx];
-    layer->repeat_rate[track] = (uint8_t)rate;
-    /* Re-emit all steps on this track so AMY picks up the new period. */
-    for (uint8_t s = 0; s < layer->num_steps; s++) {
-        sequencer_emit_step(layer_idx, track, s);
+    if (!seq_track_exists(layer_idx, track)) return;
+    s_layers[layer_idx].loops_per_play[track] = (uint8_t)loops_per_play;
+    seq_emit_track(layer_idx, track);
+}
+
+seq_loops_per_play_t sequencer_core_get_track_loops_per_play(uint8_t layer_idx,
+                                                             uint8_t track)
+{
+    if (!seq_track_exists(layer_idx, track)) return SEQ_PLAY_1_IN_1;
+    uint8_t loops_per_play = s_layers[layer_idx].loops_per_play[track];
+    switch (loops_per_play) {
+        case SEQ_PLAY_1_IN_2:
+        case SEQ_PLAY_1_IN_4:
+        case SEQ_PLAY_1_IN_8:
+            return (seq_loops_per_play_t)loops_per_play;
+        default:
+            return SEQ_PLAY_1_IN_1;
     }
 }
 
-seq_repeat_rate_t sequencer_core_get_track_repeat_rate(uint8_t layer_idx,
-                                                        uint8_t track)
-{
-    if (layer_idx >= s_num_layers || track >= SEQ_TRACKS) return SEQ_REPEAT_1;
-    uint8_t rr = s_layers[layer_idx].repeat_rate[track];
-    switch (rr) {
-        case 2: return SEQ_REPEAT_2;
-        case 4: return SEQ_REPEAT_4;
-        case 8: return SEQ_REPEAT_8;
-        default: return SEQ_REPEAT_1;
-    }
-}
-
-/* ── Per-layer swing ─────────────────────────────────────────────────────
- * Whole-layer feel control, not per-track: every odd step across all tracks
- * shifts by the same fraction, so the layer grooves as a unit. Re-emit the
- * whole layer so AMY reschedules each step at its swung tick. */
-void sequencer_core_set_layer_swing(uint8_t layer_idx, uint8_t swing_pct)
+void sequencer_core_set_layer_swing_pct(uint8_t layer_idx, uint8_t swing_pct)
 {
     if (layer_idx >= s_num_layers) return;
     seq_layer_t *layer = &s_layers[layer_idx];
-    uint8_t clamped = (uint8_t)SEQ_CLAMP_U8((int)swing_pct, 0, SEQ_SWING_MAX);
+    uint8_t clamped = SEQ_CLAMP_U8(swing_pct, 0, SEQ_SWING_PCT_MAX);
     if (layer->swing_pct == clamped) return;
     layer->swing_pct = clamped;
-    sequencer_resync_layer(layer_idx);
+    seq_resync_layer(layer_idx);
 }
 
-uint8_t sequencer_core_get_layer_swing(uint8_t layer_idx)
+uint8_t sequencer_core_get_layer_swing_pct(uint8_t layer_idx)
 {
     if (layer_idx >= s_num_layers) return 0;
     return s_layers[layer_idx].swing_pct;
 }
 
-/* ── Per-layer note FX: gate length + glide (portamento) ───────────────────
- * Per-layer scalars from the Layer menu page. Gate applies at emit time
- * (seq_step_hold_ticks), so a change must re-emit the layer's steps for the new
- * note-off ticks to take effect, exactly like swing; it applies to drum and
- * melodic layers alike. Glide is an AMY per-osc setting pushed straight to the
- * row synths, melodic only (drums don't glide). */
-void sequencer_core_set_layer_gate_pct(uint8_t layer_idx, uint16_t gate_pct)
+void sequencer_core_set_layer_gate_pct(uint8_t layer_idx, uint16_t gate_pct_or_hold)
 {
     if (layer_idx >= s_num_layers) return;
     seq_layer_t *layer = &s_layers[layer_idx];
-    uint16_t clamped = (gate_pct == SEQ_GATE_HOLD)
-                       ? (uint16_t)SEQ_GATE_HOLD
-                       : SEQ_CLAMP_U16((int)gate_pct, SEQ_GATE_PCT_MIN,
-                                       SEQ_GATE_PCT_MAX);
-    if (layer->gate_pct == clamped) return;
-    uint16_t prev = layer->gate_pct;
+    uint16_t clamped = (gate_pct_or_hold == SEQ_GATE_HOLD)
+                       ? SEQ_GATE_HOLD
+                       : SEQ_CLAMP_U16(gate_pct_or_hold, SEQ_GATE_PCT_MIN, SEQ_GATE_PCT_MAX);
+    uint16_t previous = layer->gate_pct;
+    if (previous == clamped) return;
     layer->gate_pct = clamped;
-    sequencer_resync_layer(layer_idx);   /* re-emit: gate changes note-off ticks */
-    /* Shortening from above one step (sequencer_core.h gate contract). */
-    if (prev > 100u && clamped < prev) {
-        for (uint8_t t = 0; t < layer->num_tracks; t++) {
-            sequencer_kill_synth_voices(layer->synth_id[t]);
-        }
+    seq_resync_layer(layer_idx);
+    if (gate_outlasts_step(previous) && clamped < previous) {
+        kill_layer_voices(layer);
     }
 }
 
@@ -1270,7 +1136,7 @@ void sequencer_core_set_melodic_portamento_ms(uint8_t layer_idx, uint16_t ms)
     if (layer_idx >= s_num_layers) return;
     seq_layer_t *layer = &s_layers[layer_idx];
     if (layer->type != SEQ_LAYER_MELODIC) return;
-    uint16_t clamped = (uint16_t)SEQ_CLAMP_U16((int)ms, 0, SEQ_MELODIC_PORTAMENTO_MAX_MS);
+    uint16_t clamped = SEQ_CLAMP_U16(ms, 0, SEQ_MELODIC_PORTAMENTO_MAX_MS);
     if (layer->portamento_ms == clamped) return;
     layer->portamento_ms = clamped;
     sequencer_core_push_melodic_portamento(layer_idx);
@@ -1287,10 +1153,10 @@ void sequencer_core_set_melodic_groove_pct(uint8_t layer_idx, uint8_t groove_pct
     if (layer_idx >= s_num_layers) return;
     seq_layer_t *layer = &s_layers[layer_idx];
     if (layer->type != SEQ_LAYER_MELODIC) return;
-    uint8_t clamped = (uint8_t)SEQ_CLAMP_U8((int)groove_pct, 0, 100);
+    uint8_t clamped = SEQ_CLAMP_U8(groove_pct, 0, 100);
     if (layer->groove_pct == clamped) return;
     layer->groove_pct = clamped;
-    sequencer_resync_layer(layer_idx);   /* re-emit: velocity is baked at emit */
+    seq_resync_layer(layer_idx);
 }
 
 uint8_t sequencer_core_get_melodic_groove_pct(uint8_t layer_idx)
@@ -1299,62 +1165,60 @@ uint8_t sequencer_core_get_melodic_groove_pct(uint8_t layer_idx)
     return s_layers[layer_idx].groove_pct;
 }
 
+static void kill_track_if_inaudible(const seq_layer_t *layer, uint8_t track)
+{
+    if (!seq_track_audible(layer, track)) {
+        seq_kill_synth_voices(layer->synth_id[track]);
+    }
+}
+
 void sequencer_core_set_track_mute(uint8_t layer_idx, uint8_t track, bool mute)
 {
-    if (layer_idx >= s_num_layers || track >= SEQ_TRACKS) return;
+    if (!seq_track_exists(layer_idx, track)) return;
     seq_layer_t *layer = &s_layers[layer_idx];
     if (layer->mute[track] == mute) return;
     layer->mute[track] = mute;
-    /* Mute only ever changes this one track's own audibility. */
-    for (uint8_t s = 0; s < layer->num_steps; s++) {
-        sequencer_emit_step(layer_idx, track, s);
-    }
-    if (!sequencer_track_audible(layer, track)) {
-        sequencer_kill_synth_voices(layer->synth_id[track]);
-    }
+    seq_emit_track(layer_idx, track);
+    kill_track_if_inaudible(layer, track);
 }
 
 bool sequencer_core_get_track_mute(uint8_t layer_idx, uint8_t track)
 {
-    if (layer_idx >= s_num_layers || track >= SEQ_TRACKS) return false;
+    if (!seq_track_exists(layer_idx, track)) return false;
     return s_layers[layer_idx].mute[track];
+}
+
+static void switch_steps_between_periodic_and_one_shot(uint8_t layer_idx, uint8_t track)
+{
+    seq_emit_track(layer_idx, track);
 }
 
 void sequencer_core_set_track_follow(uint8_t layer_idx, uint8_t track,
                                      seq_follow_t mode)
 {
-    if (layer_idx >= s_num_layers || track >= SEQ_TRACKS) return;
+    if (!seq_track_exists(layer_idx, track)) return;
     if ((unsigned)mode >= SEQ_FOLLOW_COUNT) return;
     seq_layer_t *layer = &s_layers[layer_idx];
     if (layer->type != SEQ_LAYER_MELODIC) return;
     if (layer->follow[track] == (uint8_t)mode) return;
     layer->follow[track] = (uint8_t)mode;
-    /* Voicing membership changed, so the whole layer re-resolves; the row
-     * re-emits even when its resolved note did not move, because ROOT flips
-     * the decorated/plain split. */
-    sequencer_refresh_track_note(layer_idx, track, false);
-    if (track < layer->num_tracks) sequencer_emit_track(layer_idx, track);
+    refresh_track_note(layer_idx, track, WITHOUT_AUDITION);
+    if (track < layer->num_tracks) switch_steps_between_periodic_and_one_shot(layer_idx, track);
 }
 
 seq_follow_t sequencer_core_get_track_follow(uint8_t layer_idx, uint8_t track)
 {
-    if (layer_idx >= s_num_layers || track >= SEQ_TRACKS) return SEQ_FOLLOW_CHORD;
+    if (!seq_track_exists(layer_idx, track)) return SEQ_FOLLOW_CHORD;
     return (seq_follow_t)s_layers[layer_idx].follow[track];
 }
 
-/* Re-emit every layer and hard-kill whatever just went inaudible: a note
- * already sounding on a now-silenced row would otherwise ring on to its
- * scheduled note-off. Ducking the arp and drone is the hook's job
- * (sequencer_core.h). */
-static void sequencer_apply_solo_change(void)
+void sequencer_core_apply_solo_flags(void)
 {
-    for (uint8_t li = 0; li < s_num_layers; li++) {
-        seq_layer_t *L = &s_layers[li];
-        sequencer_resync_layer(li);
-        for (uint8_t t = 0; t < L->num_tracks; t++) {
-            if (!sequencer_track_audible(L, t)) {
-                sequencer_kill_synth_voices(L->synth_id[t]);
-            }
+    for (uint8_t i = 0; i < s_num_layers; i++) {
+        const seq_layer_t *layer = &s_layers[i];
+        seq_resync_layer(i);
+        for (uint8_t track = 0; track < layer->num_tracks; track++) {
+            kill_track_if_inaudible(layer, track);
         }
     }
     if (s_solo_change_cb) s_solo_change_cb(sequencer_core_any_solo());
@@ -1362,18 +1226,18 @@ static void sequencer_apply_solo_change(void)
 
 void sequencer_core_set_track_solo(uint8_t layer_idx, uint8_t track, bool solo)
 {
-    if (layer_idx >= s_num_layers || track >= SEQ_TRACKS) return;
+    if (!seq_track_exists(layer_idx, track)) return;
     seq_layer_t *layer = &s_layers[layer_idx];
     if (layer->solo[track] == solo) return;
     layer->solo[track] = solo;
-    sequencer_apply_solo_change();
+    sequencer_core_apply_solo_flags();
 }
 
 void sequencer_core_set_arp_solo(bool solo)
 {
     if (s_arp_solo == solo) return;
     s_arp_solo = solo;
-    sequencer_apply_solo_change();
+    sequencer_core_apply_solo_flags();
 }
 
 bool sequencer_core_get_arp_solo(void)
@@ -1381,35 +1245,31 @@ bool sequencer_core_get_arp_solo(void)
     return s_arp_solo;
 }
 
-void sequencer_core_set_drop_solo(uint8_t which, bool solo)
+void sequencer_core_set_drop_solo(uint8_t drop_voice, bool solo)
 {
-    if (which >= DROP_VOICE_COUNT || s_drop_solo[which] == solo) return;
-    s_drop_solo[which] = solo;
-    sequencer_apply_solo_change();
+    if (drop_voice >= DROP_VOICE_COUNT || s_drop_solo[drop_voice] == solo) return;
+    s_drop_solo[drop_voice] = solo;
+    sequencer_core_apply_solo_flags();
 }
 
-bool sequencer_core_get_drop_solo(uint8_t which)
+bool sequencer_core_get_drop_solo(uint8_t drop_voice)
 {
-    return which < DROP_VOICE_COUNT && s_drop_solo[which];
+    return drop_voice < DROP_VOICE_COUNT && s_drop_solo[drop_voice];
 }
 
 void sequencer_core_clear_all_solos(void)
 {
-    bool any = s_arp_solo || s_drop_solo[DROP_VOICE_MAIN] || s_drop_solo[DROP_VOICE_SUB];
+    bool any_cleared = s_arp_solo || s_drop_solo[DROP_VOICE_MAIN] || s_drop_solo[DROP_VOICE_SUB];
     s_arp_solo = false;
     s_drop_solo[DROP_VOICE_MAIN] = false;
     s_drop_solo[DROP_VOICE_SUB]  = false;
-    for (uint8_t li = 0; li < s_num_layers; li++) {
-        for (uint8_t t = 0; t < SEQ_TRACKS; t++) {
-            if (s_layers[li].solo[t]) { s_layers[li].solo[t] = false; any = true; }
+    for (uint8_t i = 0; i < s_num_layers; i++) {
+        for (uint8_t track = 0; track < SEQ_MAX_TRACKS; track++) {
+            any_cleared |= s_layers[i].solo[track];
+            s_layers[i].solo[track] = false;
         }
     }
-    if (any) sequencer_apply_solo_change();
-}
-
-void sequencer_core_notify_solo_changed(void)
-{
-    sequencer_apply_solo_change();
+    if (any_cleared) sequencer_core_apply_solo_flags();
 }
 
 void sequencer_core_set_solo_change_cb(seq_solo_change_cb_t cb)
@@ -1419,6 +1279,6 @@ void sequencer_core_set_solo_change_cb(seq_solo_change_cb_t cb)
 
 bool sequencer_core_get_track_solo(uint8_t layer_idx, uint8_t track)
 {
-    if (layer_idx >= s_num_layers || track >= SEQ_TRACKS) return false;
+    if (!seq_track_exists(layer_idx, track)) return false;
     return s_layers[layer_idx].solo[track];
 }

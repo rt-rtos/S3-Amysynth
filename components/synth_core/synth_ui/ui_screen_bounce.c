@@ -1,109 +1,75 @@
 #include "sdkconfig.h"
 #include "synth_ui/synth_ui_internal.h"
+#include "synth_ui/ui_menu_row.h"
 #include "sequencer_core.h"
 #include "custompatches/clip_bounce.h"
 #include "custompatches/clip_player.h"
 #include "custompatches/sample_rec.h"
 #include "synth_slots.h"
+#include "seq_clamp.h"
 #include <stdio.h>
-#include <string.h>
 
-/* ════════════════════════════════════════════════════════════════════════
- *  BOUNCE PAGE (Main Menu -> "Bounce")
- * ════════════════════════════════════════════════════════════════════════
- * Item model for the loop-bounce recorder and the clip players; page state
- * and input routing live in ui_screen_menu.c. Rows: the next bounce's shape,
- * Rec (start into the page's slot, cancel one still waiting for its first
- * pattern-period boundary, or stop a running one at the next one), Cancel,
- * Undo, four rows per clip slot, then the runtime sampler
- * (sample_rec: the same mix capture into one drum pad). The shape survives
- * leaving the page; only the failure text is per-visit, shown inline in the
- * Rec row's value until the next arm. */
+typedef enum {
+    CLIP_ROW_PLAY = 0,
+    CLIP_ROW_LEVEL,
+    CLIP_ROW_TEMPO,
+    CLIP_ROW_CLEAR,
+    CLIP_ROW_KIND_COUNT
+} clip_row_kind_t;
 
-/* Row indices. The clip block is four rows per slot, so the sampler rows, the
- * Back row and the total all derive from CLIP_SLOT_COUNT. */
 enum {
     BOUNCE_ROW_SLOT = 0,
-    BOUNCE_ROW_LEN,
-    BOUNCE_ROW_FMT,
+    BOUNCE_ROW_MAX_BARS,
+    BOUNCE_ROW_FORMAT,
     BOUNCE_ROW_TAIL,
     BOUNCE_ROW_AFTER,
     BOUNCE_ROW_MEM,
     BOUNCE_ROW_REC,
     BOUNCE_ROW_CANCEL,
     BOUNCE_ROW_UNDO,
-    BOUNCE_ROW_CLIP0,
+    BOUNCE_ROW_FIRST_CLIP,
+    BOUNCE_ROW_SAMPLE = BOUNCE_ROW_FIRST_CLIP + CLIP_ROW_KIND_COUNT * CLIP_SLOT_COUNT,
+    BOUNCE_ROW_SAMPLE_CANCEL,
+    BOUNCE_ROW_BACK,
+    BOUNCE_ROW_COUNT
 };
-#define BOUNCE_CLIP_ROWS  4u    /* play/mute, level, tempo mode, clear */
-#define BOUNCE_ROW_SAMPLE     (BOUNCE_ROW_CLIP0 + BOUNCE_CLIP_ROWS * CLIP_SLOT_COUNT)
-#define BOUNCE_ROW_SMP_CANCEL (BOUNCE_ROW_SAMPLE + 1u)
-#define BOUNCE_ROW_BACK       (BOUNCE_ROW_SMP_CANCEL + 1u)
-#define BOUNCE_ROW_COUNT      (BOUNCE_ROW_BACK + 1u)
 
-/* Max bar counts on offer. Powers of two up to CLIP_BOUNCE_MAX_BARS; the
- * real length is set by the stop, rounded to whole pattern periods.
- * clip_bounce_set_shape enforces the same list. */
-static const uint8_t BOUNCE_BAR_STEPS[] = { 1, 2, 4, 8, 16 };
-#define BOUNCE_BAR_STEP_COUNT \
-    (sizeof(BOUNCE_BAR_STEPS) / sizeof(BOUNCE_BAR_STEPS[0]))
-
-/* The bounce shape (bars, format, tail) lives in clip_bounce so the project
- * snapshot can persist it; only the slot cursor is the page's own. */
-static uint8_t s_slot = 0;
-
-/* Why the last arm was refused; empty once it has been shown its use. */
-static char s_fail[MENU_VALUE_LEN];
-/* Same, for the sampler's arm. */
-static char s_smp_fail[MENU_VALUE_LEN];
+#define MEM_SHOWN_MAX_KB    9999u
+#define CLIP_LEVEL_STEP_PCT 5
+#define CLIP_LEVEL_MAX_PCT  100
 
 static menu_item_view_t s_items[BOUNCE_ROW_COUNT];
 
-/* Snapshot of everything the page shows that the engine can change under it,
- * so the service redraws on a bar tick or a finished bounce instead of the
- * 50 ms loop redrawing forever. */
-static clip_bounce_state_t s_snap_state     = CLIP_BOUNCE_IDLE;
-static uint8_t             s_snap_bars_done = 0;
-static bool                s_snap_stop_set  = false;
-static clip_slot_state_t   s_snap_slot[CLIP_SLOT_COUNT];
-static bool                s_snap_playing[CLIP_SLOT_COUNT];
-static sample_rec_state_t  s_snap_smp_state = SAMPLE_REC_IDLE;
-static uint8_t             s_snap_smp_pct   = 0;
+static uint8_t s_target_slot = 0;
+static char    s_start_error[MENU_VALUE_LEN];
+static char    s_sample_error[MENU_VALUE_LEN];
 
-static const char *slot_state_word(uint8_t slot)
+static uint8_t clip_row_index(uint8_t slot, clip_row_kind_t kind)
 {
-    switch (clip_player_slot_state(slot)) {
-        case CLIP_SLOT_LOADED:   return "used";
-        case CLIP_SLOT_CLEARING: return "...";
-        case CLIP_SLOT_EMPTY:
-        default:                 return "empty";
-    }
-}
-
-/* Index of a bar count in the step list; 0 for a value that is not on it,
- * which only a future default could produce. */
-static uint8_t bars_step_index(uint8_t bars)
-{
-    for (uint8_t i = 0; i < BOUNCE_BAR_STEP_COUNT; i++) {
-        if (BOUNCE_BAR_STEPS[i] == bars) return i;
-    }
-    return 0;
-}
-
-/* Which clip slot a row in the clip block belongs to, and which of its three
- * rows it is. */
-static uint8_t clip_row_slot(uint8_t idx)
-{
-    return (uint8_t)((idx - BOUNCE_ROW_CLIP0) / BOUNCE_CLIP_ROWS);
-}
-
-static uint8_t clip_row_kind(uint8_t idx)
-{
-    return (uint8_t)((idx - BOUNCE_ROW_CLIP0) % BOUNCE_CLIP_ROWS);
+    return (uint8_t)(BOUNCE_ROW_FIRST_CLIP + slot * CLIP_ROW_KIND_COUNT + kind);
 }
 
 static bool is_clip_row(uint8_t idx)
 {
-    return idx >= BOUNCE_ROW_CLIP0 && idx < BOUNCE_ROW_SAMPLE;
+    return idx >= BOUNCE_ROW_FIRST_CLIP && idx < BOUNCE_ROW_SAMPLE;
+}
+
+static uint8_t slot_of_clip_row(uint8_t idx)
+{
+    return (uint8_t)((idx - BOUNCE_ROW_FIRST_CLIP) / CLIP_ROW_KIND_COUNT);
+}
+
+static clip_row_kind_t kind_of_clip_row(uint8_t idx)
+{
+    return (clip_row_kind_t)((idx - BOUNCE_ROW_FIRST_CLIP) % CLIP_ROW_KIND_COUNT);
+}
+
+static int max_bars_choice_index(uint8_t max_bars)
+{
+    for (int i = 0; i < CLIP_BOUNCE_MAX_BARS_CHOICE_COUNT; i++) {
+        if (clip_bounce_max_bars_choices[i] == max_bars) return i;
+    }
+    return 0;
 }
 
 const char *bounce_menu_title(void)
@@ -111,149 +77,131 @@ const char *bounce_menu_title(void)
     return "BOUNCE";
 }
 
-const menu_item_view_t *bounce_menu_build_items(void)
+static const char *slot_state_text(uint8_t slot)
 {
-    clip_bounce_shape_t sh;
-    clip_bounce_get_shape(&sh);
-
-    snprintf(s_items[BOUNCE_ROW_SLOT].label, MENU_LABEL_LEN, "Slot");
-    snprintf(s_items[BOUNCE_ROW_SLOT].value, MENU_VALUE_LEN, "%u %s",
-             (unsigned)(s_slot + 1u), slot_state_word(s_slot));
-
-    snprintf(s_items[BOUNCE_ROW_LEN].label, MENU_LABEL_LEN, "Max");
-    snprintf(s_items[BOUNCE_ROW_LEN].value, MENU_VALUE_LEN, "%u %s",
-             (unsigned)sh.max_bars, (sh.max_bars == 1u) ? "bar" : "bars");
-
-    snprintf(s_items[BOUNCE_ROW_FMT].label, MENU_LABEL_LEN, "Fmt");
-    snprintf(s_items[BOUNCE_ROW_FMT].value, MENU_VALUE_LEN, "%s",
-             sh.stereo ? "Stereo" : "Mono");
-
-    /* Ring-out folded into the loop head after the last bar. */
-    snprintf(s_items[BOUNCE_ROW_TAIL].label, MENU_LABEL_LEN, "Tail");
-    snprintf(s_items[BOUNCE_ROW_TAIL].value, MENU_VALUE_LEN, "%s",
-             (sh.tail == CLIP_TAIL_NONE) ? "Off" :
-             (sh.tail == CLIP_TAIL_BEAT) ? "Beat" : "Bar");
-
-    /* Mute keeps the source patterns behind their mute flags; Clear empties
-     * them so the layers are ready for the next part. Undo covers both. */
-    snprintf(s_items[BOUNCE_ROW_AFTER].label, MENU_LABEL_LEN, "After");
-    snprintf(s_items[BOUNCE_ROW_AFTER].value, MENU_VALUE_LEN, "%s",
-             (sh.after == CLIP_AFTER_CLEAR) ? "Clear" : "Mute");
-
-    /* Read-only: what this bounce would cost and whether the pool holds it.
-     * The size is capped at four digits so the row cannot be truncated: the
-     * pool is CLIP_BOUNCE_POOL_KB, orders below the cap. */
-    {
-        unsigned long kb = (unsigned long)(clip_bounce_bytes_for(&sh) / 1024u);
-        if (kb > 9999ul) kb = 9999ul;
-        snprintf(s_items[BOUNCE_ROW_MEM].label, MENU_LABEL_LEN, "Mem");
-        snprintf(s_items[BOUNCE_ROW_MEM].value, MENU_VALUE_LEN, "%lu KB %s",
-                 kb, clip_bounce_fits(&sh) ? "ok" : "full");
+    switch (clip_player_slot_state(slot)) {
+        case CLIP_SLOT_ALLOCATED: return "used";
+        case CLIP_SLOT_CLEARING:  return "...";
+        case CLIP_SLOT_EMPTY:
+        default:                  return "empty";
     }
+}
 
-    snprintf(s_items[BOUNCE_ROW_REC].label, MENU_LABEL_LEN, "Rec");
+static const char *tail_text(clip_tail_t tail)
+{
+    switch (tail) {
+        case CLIP_TAIL_NONE: return "Off";
+        case CLIP_TAIL_BEAT: return "Beat";
+        case CLIP_TAIL_BAR:
+        default:             return "Bar";
+    }
+}
+
+static void build_shape_rows(void)
+{
+    clip_bounce_settings_t shape;
+    clip_bounce_get_settings(&shape);
+
+    menu_row_set(&s_items[BOUNCE_ROW_SLOT], "Slot", "%u %s",
+                 s_target_slot + 1u, slot_state_text(s_target_slot));
+    menu_row_set(&s_items[BOUNCE_ROW_MAX_BARS], "Max", "%u %s",
+                 shape.max_bars, (shape.max_bars == 1) ? "bar" : "bars");
+    menu_row_set(&s_items[BOUNCE_ROW_FORMAT], "Fmt", shape.stereo ? "Stereo" : "Mono");
+    menu_row_set(&s_items[BOUNCE_ROW_TAIL], "Tail", "%s", tail_text(shape.tail));
+    menu_row_set(&s_items[BOUNCE_ROW_AFTER], "After",
+                 (shape.sources_after == CLIP_SOURCES_CLEARED) ? "Clear" : "Mute");
+    menu_row_set(&s_items[BOUNCE_ROW_MEM], "Mem", "%u KB %s",
+                 (unsigned)SEQ_CLAMP_U32(clip_bounce_bytes_for(&shape) / 1024u, 0, MEM_SHOWN_MAX_KB),
+                 clip_bounce_fits(&shape) ? "ok" : "full");
+}
+
+static void build_rec_row(void)
+{
+    menu_item_view_t *row = &s_items[BOUNCE_ROW_REC];
     switch (clip_bounce_get_state()) {
         case CLIP_BOUNCE_ARMED:
-            snprintf(s_items[BOUNCE_ROW_REC].value, MENU_VALUE_LEN, "Waiting");
+            menu_row_set(row, "Rec", "Waiting");
             break;
         case CLIP_BOUNCE_RECORDING:
-            /* "Rec" runs to the reservation; "End" once a stop fixed the
-             * length. Either way a click stops. */
-            snprintf(s_items[BOUNCE_ROW_REC].value, MENU_VALUE_LEN, "%s %u/%u",
-                     clip_bounce_stop_set() ? "End" : "Rec",
-                     (unsigned)clip_bounce_bars_done(),
-                     (unsigned)clip_bounce_bars_total());
+            menu_row_set(row, "Rec", "%s %u/%u", clip_bounce_stop_is_pending() ? "End" : "Rec",
+                         clip_bounce_bars_done(), clip_bounce_bars_total());
             break;
         case CLIP_BOUNCE_TAIL:
-            snprintf(s_items[BOUNCE_ROW_REC].value, MENU_VALUE_LEN, "Tail");
+            menu_row_set(row, "Rec", "Tail");
             break;
         case CLIP_BOUNCE_READY:
-            snprintf(s_items[BOUNCE_ROW_REC].value, MENU_VALUE_LEN, "Done");
+            menu_row_set(row, "Rec", "Done");
             break;
         case CLIP_BOUNCE_IDLE:
         default:
-            snprintf(s_items[BOUNCE_ROW_REC].value, MENU_VALUE_LEN, "%s",
-                     (s_fail[0] != '\0') ? s_fail : "Start");
+            menu_row_set(row, "Rec", "%s", (s_start_error[0] != '\0') ? s_start_error : "Start");
             break;
     }
+}
 
-    snprintf(s_items[BOUNCE_ROW_CANCEL].label, MENU_LABEL_LEN, "Cancel");
-    s_items[BOUNCE_ROW_CANCEL].value[0] = '\0';
+static const char *clip_playback_text(uint8_t slot)
+{
+    if (clip_player_slot_state(slot) != CLIP_SLOT_ALLOCATED) return "empty";
+    return clip_player_get_unmuted(slot) ? "Play" : "Mute";
+}
 
-    /* One level: what the last commit replaced (the mute flags, the arp,
-     * drone and ball drop enables, the cleared patterns) comes back and its
-     * clip goes; a no-op once used, before any bounce or after a project
-     * load. */
-    snprintf(s_items[BOUNCE_ROW_UNDO].label, MENU_LABEL_LEN, "Undo bounce");
-    s_items[BOUNCE_ROW_UNDO].value[0] = '\0';
+static void build_clip_rows(uint8_t slot)
+{
+    const unsigned clip_number = slot + 1u;
+    char label[MENU_LABEL_LEN];
 
-    for (uint8_t s = 0; s < CLIP_SLOT_COUNT; s++) {
-        uint8_t base   = (uint8_t)(BOUNCE_ROW_CLIP0 + s * BOUNCE_CLIP_ROWS);
-        bool    loaded = clip_player_slot_state(s) == CLIP_SLOT_LOADED;
+    snprintf(label, sizeof(label), "Clip %u", clip_number);
+    menu_row_set(&s_items[clip_row_index(slot, CLIP_ROW_PLAY)], label, "%s", clip_playback_text(slot));
 
-        snprintf(s_items[base].label, MENU_LABEL_LEN, "Clip %u",
-                 (unsigned)(s + 1u));
-        if (loaded) {
-            snprintf(s_items[base].value, MENU_VALUE_LEN, "%s",
-                     clip_player_get_playing(s) ? "Play" : "Mute");
-        } else {
-            snprintf(s_items[base].value, MENU_VALUE_LEN, "empty");
-        }
+    snprintf(label, sizeof(label), "Clip %u Lvl", clip_number);
+    menu_row_set(&s_items[clip_row_index(slot, CLIP_ROW_LEVEL)], label, "%u%%",
+                 clip_player_get_level(slot));
 
-        /* The level is the slot's, not the clip's: it survives a clear so the
-         * next bounce into the slot comes back at the same balance. */
-        snprintf(s_items[base + 1].label, MENU_LABEL_LEN, "Clip %u Lvl",
-                 (unsigned)(s + 1u));
-        snprintf(s_items[base + 1].value, MENU_VALUE_LEN, "%u%%",
-                 (unsigned)clip_player_get_level(s));
+    snprintf(label, sizeof(label), "Clip %u Tempo", clip_number);
+    menu_row_set(&s_items[clip_row_index(slot, CLIP_ROW_TEMPO)], label,
+                 (clip_player_get_tempo_mode(slot) == CLIP_TEMPO_VARI) ? "Vari" : "Stretch");
 
-        /* Tempo regime away from the recorded tempo: stretch keeps the pitch,
-         * vari keeps the transients and lets the pitch follow the rate. */
-        snprintf(s_items[base + 2].label, MENU_LABEL_LEN, "Clip %u Tempo",
-                 (unsigned)(s + 1u));
-        snprintf(s_items[base + 2].value, MENU_VALUE_LEN, "%s",
-                 clip_player_get_tempo_mode(s) == CLIP_TEMPO_VARI ? "Vari" : "Stretch");
+    snprintf(label, sizeof(label), "Clip %u Clr", clip_number);
+    menu_row_set_action(&s_items[clip_row_index(slot, CLIP_ROW_CLEAR)], label);
+}
 
-        snprintf(s_items[base + 3].label, MENU_LABEL_LEN, "Clip %u Clr",
-                 (unsigned)(s + 1u));
-        s_items[base + 3].value[0] = '\0';
-    }
-
-    /* Idle, the value previews what Arm will target: the track is taken from
-     * the grid cursor at the moment of arming. */
-    snprintf(s_items[BOUNCE_ROW_SAMPLE].label, MENU_LABEL_LEN, "Sample");
+static void build_sample_row(void)
+{
+    menu_item_view_t *row = &s_items[BOUNCE_ROW_SAMPLE];
     switch (sample_rec_get_state()) {
         case SAMPLE_REC_ARMED:
-            snprintf(s_items[BOUNCE_ROW_SAMPLE].value, MENU_VALUE_LEN, "Rec!");
+            menu_row_set(row, "Sample", "Rec!");
             break;
         case SAMPLE_REC_RECORDING:
-            snprintf(s_items[BOUNCE_ROW_SAMPLE].value, MENU_VALUE_LEN, "Rec %u%%",
-                     (unsigned)sample_rec_get_progress_pct());
+            menu_row_set(row, "Sample", "Rec %u%%", sample_rec_get_progress_pct());
             break;
         case SAMPLE_REC_READY:
-            snprintf(s_items[BOUNCE_ROW_SAMPLE].value, MENU_VALUE_LEN, "Assign?");
+            menu_row_set(row, "Sample", "Assign?");
             break;
         case SAMPLE_REC_IDLE:
         default:
-            if (s_smp_fail[0] != '\0') {
-                snprintf(s_items[BOUNCE_ROW_SAMPLE].value, MENU_VALUE_LEN, "%s", s_smp_fail);
-            } else {
-                snprintf(s_items[BOUNCE_ROW_SAMPLE].value, MENU_VALUE_LEN, "Arm T%u",
-                         (unsigned)(seq_state.selected_track + 1));
-            }
+            if (s_sample_error[0] != '\0') menu_row_set(row, "Sample", "%s", s_sample_error);
+            else menu_row_set(row, "Sample", "Arm T%u", ui_state.selected_track + 1u);
             break;
     }
-    snprintf(s_items[BOUNCE_ROW_SMP_CANCEL].label, MENU_LABEL_LEN, "Smp Cancel");
-    s_items[BOUNCE_ROW_SMP_CANCEL].value[0] = '\0';
+}
 
-    snprintf(s_items[BOUNCE_ROW_BACK].label, MENU_LABEL_LEN, "< Back");
-    s_items[BOUNCE_ROW_BACK].value[0] = '\0';
+const menu_item_view_t *bounce_menu_build_items(void)
+{
+    build_shape_rows();
+    build_rec_row();
+    menu_row_set_action(&s_items[BOUNCE_ROW_CANCEL], "Cancel");
+    menu_row_set_action(&s_items[BOUNCE_ROW_UNDO], "Undo bounce");
+    for (uint8_t slot = 0; slot < CLIP_SLOT_COUNT; slot++) build_clip_rows(slot);
+    build_sample_row();
+    menu_row_set_action(&s_items[BOUNCE_ROW_SAMPLE_CANCEL], "Smp Cancel");
+    menu_row_set_action(&s_items[BOUNCE_ROW_BACK], "< Back");
     return s_items;
 }
 
 uint8_t bounce_menu_item_count(void)
 {
-    return (uint8_t)BOUNCE_ROW_COUNT;
+    return BOUNCE_ROW_COUNT;
 }
 
 bool bounce_menu_item_is_back(uint8_t idx)
@@ -263,190 +211,216 @@ bool bounce_menu_item_is_back(uint8_t idx)
 
 bool bounce_menu_item_is_value(uint8_t idx)
 {
-    if (idx == BOUNCE_ROW_SLOT || idx == BOUNCE_ROW_LEN ||
-        idx == BOUNCE_ROW_FMT || idx == BOUNCE_ROW_TAIL ||
-        idx == BOUNCE_ROW_AFTER) {
-        return true;
+    switch (idx) {
+        case BOUNCE_ROW_SLOT:
+        case BOUNCE_ROW_MAX_BARS:
+        case BOUNCE_ROW_FORMAT:
+        case BOUNCE_ROW_TAIL:
+        case BOUNCE_ROW_AFTER:
+            return true;
+        default:
+            return is_clip_row(idx) && kind_of_clip_row(idx) != CLIP_ROW_CLEAR;
     }
-    /* Of the clip rows, play/mute, level and tempo hold a value; Clr is an
-     * action. */
-    return is_clip_row(idx) && clip_row_kind(idx) != 3;
 }
 
-/* Returns the new menu_editing state (mirrors chords_menu_handle_click). */
+static const char *start_failure_reason(void)
+{
+    clip_bounce_settings_t shape;
+    clip_bounce_get_settings(&shape);
+    if (clip_player_slot_state(s_target_slot) != CLIP_SLOT_EMPTY) return "slot used";
+    if (!sequencer_core_get_playing())                            return "play first";
+    if (!clip_bounce_fits(&shape))                                return "no room";
+    return "failed";
+}
+
+static void start_bounce(void)
+{
+    s_start_error[0] = '\0';
+    if (!clip_bounce_start(s_target_slot))
+        snprintf(s_start_error, sizeof(s_start_error), "%s", start_failure_reason());
+}
+
+static void click_rec_row(void)
+{
+    switch (clip_bounce_get_state()) {
+        case CLIP_BOUNCE_IDLE:      start_bounce();       break;
+        case CLIP_BOUNCE_ARMED:     clip_bounce_cancel(); break;
+        case CLIP_BOUNCE_RECORDING: clip_bounce_stop();   break;
+        default:                    break;
+    }
+}
+
+static void arm_sample_on_selected_track(void)
+{
+    uint8_t layer = ui_state.active_layer_idx;
+    if (ui_state.layers[layer].type != SEQ_LAYER_DRUM) {
+        snprintf(s_sample_error, sizeof(s_sample_error), "drum layer?");
+    } else if (!sample_rec_arm(layer, ui_state.selected_track)) {
+        snprintf(s_sample_error, sizeof(s_sample_error), "failed");
+    }
+}
+
+static void click_sample_row(void)
+{
+    s_sample_error[0] = '\0';
+    switch (sample_rec_get_state()) {
+        case SAMPLE_REC_IDLE:  arm_sample_on_selected_track(); break;
+        case SAMPLE_REC_ARMED: sample_rec_start();             break;
+        case SAMPLE_REC_READY: sample_rec_assign();            break;
+        default:               break;
+    }
+}
+
+static void cancel_sample(void)
+{
+    s_sample_error[0] = '\0';
+    sample_rec_cancel();
+}
+
+static void clear_clip(uint8_t slot)
+{
+    if (clip_player_slot_state(slot) != CLIP_SLOT_EMPTY) clip_player_clear(slot);
+}
+
 bool bounce_menu_handle_click(uint8_t idx)
 {
     if (bounce_menu_item_is_value(idx)) {
-        return !seq_state.menu_editing;   /* toggle value editing */
+        bool now_editing = !ui_state.menu_editing;
+        return now_editing;
     }
-
-    if (idx == BOUNCE_ROW_REC) {
-        switch (clip_bounce_get_state()) {
-            case CLIP_BOUNCE_ARMED:     clip_bounce_cancel(); return false;
-            case CLIP_BOUNCE_RECORDING: clip_bounce_stop();   return false;
-            case CLIP_BOUNCE_IDLE:      break;
-            default:                    return false;
-        }
-        s_fail[0] = '\0';
-        clip_bounce_shape_t sh;
-        clip_bounce_get_shape(&sh);
-        if (!clip_bounce_start(s_slot)) {
-            /* Name the obligation that was violated, in the order start
-             * checks them; "failed" is left for an OOM. */
-            const char *why = "failed";
-            if (clip_player_slot_state(s_slot) != CLIP_SLOT_EMPTY) {
-                why = "slot used";
-            } else if (sequencer_core_next_bar_tick() == 0) {
-                why = "play first";
-            } else if (!clip_bounce_fits(&sh)) {
-                why = "no room";
-            }
-            snprintf(s_fail, sizeof(s_fail), "%s", why);
-        }
-        return false;
+    switch (idx) {
+        case BOUNCE_ROW_REC:           click_rec_row();            break;
+        case BOUNCE_ROW_CANCEL:        clip_bounce_cancel();       break;
+        case BOUNCE_ROW_UNDO:          clip_bounce_request_undo(); break;
+        case BOUNCE_ROW_SAMPLE:        click_sample_row();         break;
+        case BOUNCE_ROW_SAMPLE_CANCEL: cancel_sample();            break;
+        default:
+            if (is_clip_row(idx)) clear_clip(slot_of_clip_row(idx));
+            break;
     }
-
-    if (idx == BOUNCE_ROW_CANCEL) {
-        clip_bounce_cancel();
-        return false;
-    }
-
-    if (idx == BOUNCE_ROW_UNDO) {
-        clip_bounce_request_undo();   /* the UI task's service applies it */
-        return false;
-    }
-
-    if (is_clip_row(idx) && clip_row_kind(idx) == 3) {
-        uint8_t s = clip_row_slot(idx);
-        if (clip_player_slot_state(s) != CLIP_SLOT_EMPTY) clip_player_clear(s);
-        return false;
-    }
-
-    /* One row walks the sampler: arm -> start -> (auto stop) -> assign. The
-     * page stays open and the service redraws the progress. */
-    if (idx == BOUNCE_ROW_SAMPLE) {
-        s_smp_fail[0] = '\0';
-        switch (sample_rec_get_state()) {
-            case SAMPLE_REC_IDLE: {
-                uint8_t li = seq_state.active_layer_idx;
-                if (seq_state.layers[li].type != SEQ_LAYER_DRUM) {
-                    snprintf(s_smp_fail, sizeof(s_smp_fail), "drum layer?");
-                } else if (!sample_rec_arm(li, seq_state.selected_track)) {
-                    snprintf(s_smp_fail, sizeof(s_smp_fail), "failed");
-                }
-                break;
-            }
-            case SAMPLE_REC_ARMED:     sample_rec_start();  break;
-            case SAMPLE_REC_READY:     sample_rec_assign(); break;
-            case SAMPLE_REC_RECORDING:
-            default:                   break;   /* runs to its own stop */
-        }
-        return false;
-    }
-
-    if (idx == BOUNCE_ROW_SMP_CANCEL) {
-        s_smp_fail[0] = '\0';
-        sample_rec_cancel();
-        return false;
-    }
-
     return false;
+}
+
+static void edit_shape_row(uint8_t idx, int delta)
+{
+    clip_bounce_settings_t shape;
+    clip_bounce_get_settings(&shape);
+    switch (idx) {
+        case BOUNCE_ROW_MAX_BARS: {
+            int choice = max_bars_choice_index(shape.max_bars) + delta;
+            shape.max_bars = clip_bounce_max_bars_choices[
+                SEQ_CLAMP_INT(choice, 0, CLIP_BOUNCE_MAX_BARS_CHOICE_COUNT - 1)];
+            break;
+        }
+        case BOUNCE_ROW_FORMAT:
+            shape.stereo = !shape.stereo;
+            break;
+        case BOUNCE_ROW_TAIL:
+            shape.tail = (clip_tail_t)SEQ_CLAMP_INT((int)shape.tail + delta,
+                                                    CLIP_TAIL_NONE, CLIP_TAIL_BAR);
+            break;
+        case BOUNCE_ROW_AFTER:
+            shape.sources_after = (shape.sources_after == CLIP_SOURCES_CLEARED) ? CLIP_SOURCES_MUTED
+                                                                                : CLIP_SOURCES_CLEARED;
+            break;
+        default:
+            return;
+    }
+    clip_bounce_set_settings(&shape);
+}
+
+static void edit_clip_row(uint8_t slot, clip_row_kind_t kind, int delta)
+{
+    switch (kind) {
+        case CLIP_ROW_PLAY:
+            if (clip_player_slot_state(slot) == CLIP_SLOT_ALLOCATED)
+                clip_player_set_unmuted(slot, !clip_player_get_unmuted(slot));
+            break;
+        case CLIP_ROW_LEVEL: {
+            int level_pct = (int)clip_player_get_level(slot) + delta * CLIP_LEVEL_STEP_PCT;
+            clip_player_set_level(slot, SEQ_CLAMP_U8(level_pct, 0, CLIP_LEVEL_MAX_PCT));
+            break;
+        }
+        case CLIP_ROW_TEMPO: {
+            bool is_vari = (clip_player_get_tempo_mode(slot) == CLIP_TEMPO_VARI);
+            clip_player_set_tempo_mode(slot, is_vari ? CLIP_TEMPO_STRETCH : CLIP_TEMPO_VARI);
+            break;
+        }
+        default:
+            break;
+    }
 }
 
 void bounce_menu_edit_value(uint8_t idx, int delta)
 {
     if (delta == 0) return;
-
-    int dir   = (delta > 0) ? 1 : -1;
-    int steps = (delta > 0) ? delta : -delta;
-
-    clip_bounce_shape_t sh;
-    clip_bounce_get_shape(&sh);
-
     if (idx == BOUNCE_ROW_SLOT) {
-        int n = (int)s_slot + dir * steps;
-        if (n < 0) n = 0;
-        if (n > (int)CLIP_SLOT_COUNT - 1) n = (int)CLIP_SLOT_COUNT - 1;
-        s_slot = (uint8_t)n;
-    } else if (idx == BOUNCE_ROW_LEN) {
-        int i = (int)bars_step_index(sh.max_bars) + dir * steps;
-        if (i < 0) i = 0;
-        if (i > (int)BOUNCE_BAR_STEP_COUNT - 1) i = (int)BOUNCE_BAR_STEP_COUNT - 1;
-        sh.max_bars = BOUNCE_BAR_STEPS[i];
-        clip_bounce_set_shape(&sh);
-    } else if (idx == BOUNCE_ROW_FMT) {
-        sh.stereo = !sh.stereo;
-        clip_bounce_set_shape(&sh);
-    } else if (idx == BOUNCE_ROW_TAIL) {
-        int t = (int)sh.tail + dir * steps;
-        if (t < (int)CLIP_TAIL_NONE) t = (int)CLIP_TAIL_NONE;
-        if (t > (int)CLIP_TAIL_BAR)  t = (int)CLIP_TAIL_BAR;
-        sh.tail = (clip_tail_t)t;
-        clip_bounce_set_shape(&sh);
-    } else if (idx == BOUNCE_ROW_AFTER) {
-        sh.after = (sh.after == CLIP_AFTER_CLEAR) ? CLIP_AFTER_MUTE : CLIP_AFTER_CLEAR;
-        clip_bounce_set_shape(&sh);
+        s_target_slot = SEQ_CLAMP_U8((int)s_target_slot + delta, 0, CLIP_SLOT_COUNT - 1);
     } else if (is_clip_row(idx)) {
-        uint8_t s = clip_row_slot(idx);
-        if (clip_row_kind(idx) == 0) {
-            if (clip_player_slot_state(s) == CLIP_SLOT_LOADED)
-                clip_player_set_playing(s, !clip_player_get_playing(s));
-        } else if (clip_row_kind(idx) == 1) {
-            /* Editable on an empty slot too - the level is the slot's. */
-            int lvl = (int)clip_player_get_level(s) + dir * steps * 5;
-            if (lvl < 0)   lvl = 0;
-            if (lvl > 100) lvl = 100;
-            clip_player_set_level(s, (uint8_t)lvl);
-        } else if (clip_row_kind(idx) == 2) {
-            clip_tempo_mode_t m = clip_player_get_tempo_mode(s) == CLIP_TEMPO_VARI
-                                  ? CLIP_TEMPO_STRETCH : CLIP_TEMPO_VARI;
-            clip_player_set_tempo_mode(s, m);
-        }
+        edit_clip_row(slot_of_clip_row(idx), kind_of_clip_row(idx), delta);
+    } else {
+        edit_shape_row(idx, delta);
     }
 }
 
 void bounce_menu_reset(void)
 {
-    s_fail[0] = '\0';
-    s_smp_fail[0] = '\0';
+    s_start_error[0] = '\0';
+    s_sample_error[0] = '\0';
 }
 
-/* The engine moves the bounce state and the slot states on the render task,
- * so nothing in the input path knows to redraw. Poll them and ask for a frame
- * only when something the page shows actually moved. */
+static bool bounce_changed_since_last_poll(void)
+{
+    static clip_bounce_state_t s_seen_state = CLIP_BOUNCE_IDLE;
+    static uint8_t             s_seen_bars_done;
+    static bool                s_seen_stop_set;
+
+    clip_bounce_state_t state     = clip_bounce_get_state();
+    uint8_t             bars_done = clip_bounce_bars_done();
+    bool                stop_set  = clip_bounce_stop_is_pending();
+    bool changed = state != s_seen_state || bars_done != s_seen_bars_done
+                || stop_set != s_seen_stop_set;
+    s_seen_state     = state;
+    s_seen_bars_done = bars_done;
+    s_seen_stop_set  = stop_set;
+    return changed;
+}
+
+static bool clip_changed_since_last_poll(uint8_t slot)
+{
+    static clip_slot_state_t s_seen_state[CLIP_SLOT_COUNT];
+    static bool              s_seen_playing[CLIP_SLOT_COUNT];
+
+    clip_slot_state_t state   = clip_player_slot_state(slot);
+    bool              playing = clip_player_get_unmuted(slot);
+    bool changed = state != s_seen_state[slot] || playing != s_seen_playing[slot];
+    s_seen_state[slot]   = state;
+    s_seen_playing[slot] = playing;
+    return changed;
+}
+
+static bool sampler_changed_since_last_poll(void)
+{
+    static sample_rec_state_t s_seen_state = SAMPLE_REC_IDLE;
+    static uint8_t            s_seen_progress_pct;
+
+    sample_rec_state_t state        = sample_rec_get_state();
+    uint8_t            progress_pct = sample_rec_get_progress_pct();
+    bool changed = state != s_seen_state || progress_pct != s_seen_progress_pct;
+    s_seen_state        = state;
+    s_seen_progress_pct = progress_pct;
+    return changed;
+}
+
 void bounce_menu_service(void)
 {
     if (!menu_bounce_page_open()) return;
 
-    bool changed = false;
-
-    clip_bounce_state_t st   = clip_bounce_get_state();
-    uint8_t             done = clip_bounce_bars_done();
-    bool                stop = clip_bounce_stop_set();
-    if (st != s_snap_state || done != s_snap_bars_done || stop != s_snap_stop_set) {
-        s_snap_state     = st;
-        s_snap_bars_done = done;
-        s_snap_stop_set  = stop;
-        changed = true;
+    bool changed = bounce_changed_since_last_poll();
+    for (uint8_t slot = 0; slot < CLIP_SLOT_COUNT; slot++) {
+        if (clip_changed_since_last_poll(slot)) changed = true;
     }
+    if (sampler_changed_since_last_poll()) changed = true;
 
-    for (uint8_t s = 0; s < CLIP_SLOT_COUNT; s++) {
-        clip_slot_state_t ss = clip_player_slot_state(s);
-        bool              pl = clip_player_get_playing(s);
-        if (ss != s_snap_slot[s] || pl != s_snap_playing[s]) {
-            s_snap_slot[s]    = ss;
-            s_snap_playing[s] = pl;
-            changed = true;
-        }
-    }
-
-    sample_rec_state_t ss  = sample_rec_get_state();
-    uint8_t            pct = sample_rec_get_progress_pct();
-    if (ss != s_snap_smp_state || pct != s_snap_smp_pct) {
-        s_snap_smp_state = ss;
-        s_snap_smp_pct   = pct;
-        changed = true;
-    }
-
-    if (changed) s_force_redraw = true;
+    if (changed) ui_force_redraw = true;
 }

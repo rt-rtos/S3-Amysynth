@@ -1,8 +1,3 @@
-/* Serial test harness front end: lines arrive from project_xfer's UART0
- * reader (it owns UART0 input) and run through harness_exec()
- * (harness_exec.c); protocol and contracts are in include/harness.h.
- * Everything below compiles out when CONFIG_DEV_SERIAL_HARNESS is off. */
-
 #include "sdkconfig.h"
 
 #if CONFIG_DEV_SERIAL_HARNESS
@@ -15,13 +10,8 @@
 
 static const char *TAG = "harness";
 
-/* Written once by harness_init(); until then harness_exec() runs with NULL
- * hooks, which it accepts (in.btn and in.enc answer err). */
 static const harness_hooks_t *s_hooks = NULL;
 
-/* Responses go through printf like the seq dump does: raw lines on the
- * console UART, no ESP_LOG prefix, so the host parser keys on "H<" columns
- * regardless of interleaved log output. */
 static void reply_console(const char *line)
 {
     printf("%s\n", line);
@@ -43,4 +33,4 @@ esp_err_t harness_init(const harness_hooks_t *hooks)
     return ESP_OK;
 }
 
-#endif /* CONFIG_DEV_SERIAL_HARNESS */
+#endif

@@ -1,211 +1,251 @@
-/* bus_dyn_lim.c - the master limiter stage (bus_dyn.h). The detector is the
- * mixdown's own weighted bus sum, peak per 32-frame sub-block; the solve
- * picks one gain per sub-block boundary so no sub-block's linear ramp lets
- * its peak past the ceiling, and that gain ramp goes on every bus the
- * mixdown hears (the mixdown is linear up to its soft clip). With lookahead
- * every bus runs 32 frames late through a per-bus carry, so the solve also
- * sees the sub-block after the block's last one. Render task only, except
- * the init and the two UI-task getters at the bottom. */
-
 #include "bus_dyn_internal.h"
 #include "amy_fx.h"
+#include "usb_audio_watchdog.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 
+#define clipping_lookup_table unlinked_copy_of_clipping_lookup_table
+#include "clipping_lookup_table.h"
+#undef clipping_lookup_table
+
 static const char *TAG = "bus_dyn";
 
-/* FIRST_NONLIN of AMY's clipping_lookup_table.h (0.90 FS), as a mixdown sum
- * in s8.23: a sample whose |sum| >> 8 reaches it enters the soft clip. */
-#define LIM_KNEE_S         ((int32_t)29491 << 8)
-/* log2(10) / 200 in s8.23: dB x10 to the log2 domain exp2_lut takes. */
-#define LIM_X10DB_TO_LOG2  139332
-/* 200 / log2(10) x 1000: log2 to dB x10, scaled for integer math. */
-#define LIM_LOG2_TO_X10DB_K 60206
-/* Sub-block length in ms over ln 2, s8.23: divided by the release in ms it
- * is the log2 of the per-sub-block factor on the reduction in dB. */
-#define LIM_REL_K          ((int32_t)(BUS_DYN_UNITY * (1000.0f * BUS_DYN_SUB / \
-                                     ((float)AMY_SAMPLE_RATE * 0.69314718f)) + 0.5f))
+#define SOFT_CLIP_KNEE        ((s823_t)FIRST_NONLIN << 8)
+#define X10DB_TO_LOG2_S823    ((log2_s823_t)(LOG2_10 / 200 * S823_ONE + 0.5))
+#define LOG2_TO_X10DB_X1000   ((int32_t)(200 / LOG2_10 * 1000 + 0.5))
+#define NO_GAIN_LIMIT         DYN_UNITY_GAIN
+#define SILENT_SAMPLE         ((SAMPLE)0)
+#define LN_2                  0.69314718f
+#define SUBBLOCK_MS_OVER_LN_2 ((s823_t)(S823_ONE * (1000.0f * DYN_SUBBLOCK_FRAMES / \
+                                        ((float)AMY_SAMPLE_RATE * LN_2)) + 0.5f))
 
-/* Scratch: the weighted bus sum of one block, planar stereo; then
- * FX_BUS_COUNT lookahead carries of BUS_DYN_SUB frames per channel. One
- * allocation at init; NULL leaves the limiter unavailable. */
-static int32_t *s_mem;
-#define LIM_SUM_WORDS   (AMY_NCHANS * BUS_DYN_BS)
-#define LIM_CARRY_WORDS (AMY_NCHANS * BUS_DYN_SUB)
+_Static_assert(OUTPUT_WD_CLIPPING_PEAK < FIRST_NONLIN && OUTPUT_WD_CLIPPING_PEAK > FIRST_NONLIN - 100,
+               "the clipping warning starts just below AMY's soft clipper");
 
-/* Gain reduction of the last block, dB x10 (0 while off). */
-static _Atomic int32_t s_gr_x10db;
+static SAMPLE *s_buffers;
 
-/* The raw fields as last seen and what is derived from them. */
-static int32_t s_seen[BUS_DYN_LIM_FIELD_COUNT];
-static bool    s_derived;
-static int32_t s_ceil;            /* largest |sum| let through, s8.23 */
-static int32_t s_rel_a;           /* per-sub-block factor on log2(gain), s8.23 */
+static _Atomic int32_t s_gain_reduction_x10db;
 
-/* Gain and lookahead state. */
-static bool    s_running;         /* last block ran the stage */
-static bool    s_la_running;      /* last block ran with lookahead */
-static int32_t s_g = BUS_DYN_UNITY;       /* gain at this block's start */
-static int32_t s_r_next = BUS_DYN_UNITY;  /* required gain of the carried sub-block */
-static uint32_t s_carry_ok;       /* buses whose carry holds their last 32 frames */
+static int32_t s_settings[BUS_DYN_LIM_FIELD_COUNT];
+static bool    s_settings_loaded;
+static s823_t  s_ceiling;
+static s823_t  s_release_log2_factor;
 
-static inline int32_t mul_s823(int32_t a, int32_t b)
+static bool    s_running;
+static bool    s_lookahead_running;
+static s823_t  s_block_end_gain = DYN_UNITY_GAIN;
+static s823_t  s_carried_gain_limit = NO_GAIN_LIMIT;
+static uint32_t s_buses_with_carry;
+
+void dyn_limiter_alloc(void)
 {
-    return (int32_t)(((int64_t)a * b) >> 23);
+    if (s_buffers) return;
+    s_buffers = heap_caps_malloc(sizeof(dyn_stereo_block_t) + FX_BUS_COUNT * sizeof(dyn_stereo_subblock_t),
+                                 MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!s_buffers) ESP_LOGW(TAG, "limiter scratch alloc failed: limiter unavailable");
 }
 
-void bus_dyn_lim_init(void)
+static SAMPLE *predicted_mix_buffer(void)
 {
-    if (s_mem) return;
-    s_mem = heap_caps_malloc((LIM_SUM_WORDS + FX_BUS_COUNT * LIM_CARRY_WORDS) * sizeof(int32_t),
-                             MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (!s_mem) ESP_LOGW(TAG, "limiter scratch alloc failed: limiter unavailable");
+    return s_buffers;
 }
 
-static void lim_sync(void)
+static SAMPLE *lookahead_carry(uint8_t bus)
 {
-    bool changed = !s_derived;
-    for (int f = 0; f < BUS_DYN_LIM_FIELD_COUNT; f++) {
-        int32_t v = bus_dyn_rt_load(&g_bus_dyn_rt.lim[f]);
-        if (v != s_seen[f]) { s_seen[f] = v; changed = true; }
-    }
+    return s_buffers + DYN_STEREO_BLOCK_SAMPLES + bus * DYN_STEREO_SUBBLOCK_SAMPLES;
+}
+
+static void refresh_settings(void)
+{
+    bool changed = !s_settings_loaded;
+    for (int f = 0; f < BUS_DYN_LIM_FIELD_COUNT; f++)
+        changed |= dyn_reload_if_changed(&s_settings[f], &g_dyn_ui_to_render.lim[f]);
     if (!changed) return;
-    s_derived = true;
-    int32_t c = mul_s823(LIM_KNEE_S, exp2_lut(s_seen[BUS_DYN_LIM_CEILING] * LIM_X10DB_TO_LOG2));
-    s_ceil = c < LIM_KNEE_S ? c : LIM_KNEE_S - 1;
-    int32_t ms = s_seen[BUS_DYN_LIM_RELEASE] > 0 ? s_seen[BUS_DYN_LIM_RELEASE] : 1;
-    s_rel_a = exp2_lut(-(LIM_REL_K / ms));
+    s_settings_loaded = true;
+    s823_t ceiling = mul_s823(SOFT_CLIP_KNEE,
+                             exp2_lut(s_settings[BUS_DYN_LIM_CEILING_X10DB] * X10DB_TO_LOG2_S823));
+    s_ceiling = ceiling < SOFT_CLIP_KNEE ? ceiling : SOFT_CLIP_KNEE - 1;
+    int32_t release_ms = s_settings[BUS_DYN_LIM_RELEASE_MS] > 0 ? s_settings[BUS_DYN_LIM_RELEASE_MS] : 1;
+    s_release_log2_factor = exp2_lut(-(SUBBLOCK_MS_OVER_LN_2 / release_ms));
 }
 
-/* Required gain of a sub-block whose summed peak is pk. */
-static int32_t required(int32_t pk)
+static s823_t gain_limit_for(s823_t peak)
 {
-    if (pk <= s_ceil) return BUS_DYN_UNITY;
-    return (int32_t)(((int64_t)s_ceil << 23) / pk);
+    if (peak <= s_ceiling) return NO_GAIN_LIMIT;
+    return (s823_t)(((int64_t)s_ceiling << S823_FRAC_BITS) / peak);
 }
 
-/* One sub-block of release from g: the reduction in dB shrinks by s_rel_a. */
-static int32_t rise(int32_t g)
+static s823_t released_gain(s823_t gain)
 {
-    if (g >= BUS_DYN_UNITY) return BUS_DYN_UNITY;
-    int32_t up = exp2_lut(mul_s823(log2_lut(g), s_rel_a));
-    /* Within the tables' rounding of unity the rise stalls: finish it. */
-    return (up <= g || up > BUS_DYN_UNITY) ? BUS_DYN_UNITY : up;
+    if (gain >= DYN_UNITY_GAIN) return DYN_UNITY_GAIN;
+    s823_t released = exp2_lut(mul_s823(log2_lut(gain), s_release_log2_factor));
+    bool stalled = released <= gain;
+    return (stalled || released > DYN_UNITY_GAIN) ? DYN_UNITY_GAIN : released;
 }
 
-static inline int32_t min3(int32_t a, int32_t b, int32_t c)
+static inline s823_t min3(s823_t a, s823_t b, s823_t c)
 {
-    int32_t m = a < b ? a : b;
-    return m < c ? m : c;
+    s823_t min_ab = a < b ? a : b;
+    return min_ab < c ? min_ab : c;
 }
 
-void bus_dyn_lim_apply(bus_dyn_block_t *blk)
+static void publish_gain_reduction(int32_t x10db)
 {
-    lim_sync();
-    if (!s_seen[BUS_DYN_LIM_ON] || !s_mem) {
-        if (s_running) {
-            s_running = false;
-            atomic_store_explicit(&s_gr_x10db, 0, memory_order_relaxed);
-        }
-        return;
-    }
-    bool la = s_seen[BUS_DYN_LIM_LOOKAHEAD] != 0;
-    if (!s_running) {
-        s_running = true;
-        s_la_running = false;
-        s_g = BUS_DYN_UNITY;
-    }
+    atomic_store_explicit(&s_gain_reduction_x10db, x10db, memory_order_relaxed);
+}
 
-    /* This block's mixdown gain per bus, ramped as the mixdown will ramp it. */
-    int32_t *sum = s_mem;
+static bool predict_mixdown(const dyn_block_t *block, SAMPLE *mix, uint32_t *audible)
+{
     bool any = false;
-    uint32_t heard = 0;   /* buses with a nonzero mixdown gain this block */
-    for (uint8_t b = 0; b < blk->nb; b++) {
-        int32_t g0, step;
-        amy_fx_mix_gain(b, &g0, &step);
-        if (step == 0) {
-            if (g0 == 0) continue;
-            if (!any) dyn_sum_set(sum, blk->buf[b], g0);
-            else      dyn_sum_add(sum, blk->buf[b], g0);
+    uint32_t audible_buses = 0;
+    for (uint8_t b = 0; b < block->bus_count; b++) {
+        s823_t gain_before_block, gain_step;
+        amy_fx_predict_mixdown_gain_ramp(b, &gain_before_block, &gain_step);
+        if (gain_step == 0) {
+            if (gain_before_block == 0) continue;
+            if (!any) dyn_mix_set(mix, block->bus[b], gain_before_block);
+            else      dyn_mix_add(mix, block->bus[b], gain_before_block);
         } else {
-            if (!any) dyn_sum_set_ramp(sum, blk->buf[b], g0, step);
-            else      dyn_sum_add_ramp(sum, blk->buf[b], g0, step);
+            if (!any) dyn_mix_set_ramped(mix, block->bus[b], gain_before_block, gain_step);
+            else      dyn_mix_add_ramped(mix, block->bus[b], gain_before_block, gain_step);
         }
-        heard |= 1u << b;
+        audible_buses |= 1u << b;
         any = true;
     }
-
-    int32_t rin[BUS_DYN_NSUB], req[BUS_DYN_NSUB + 1];
-    for (int k = 0; k < BUS_DYN_NSUB; k++)
-        rin[k] = any ? required(dyn_peak2(sum + k * BUS_DYN_SUB, sum + BUS_DYN_BS + k * BUS_DYN_SUB))
-                     : BUS_DYN_UNITY;
-
-    if (la) {
-        /* Output sub-block k is input sub-block k-1; the carried one
-         * opens the block and input sub-block 7 is next block's first.
-         * A carry that does not hold its bus's last 32 frames is filled
-         * with this block's first 32 when lookahead starts (the stream
-         * repeats them once rather than jump to silence) and with silence
-         * for a bus that was not rendered last block. */
-        if (!s_la_running) { s_carry_ok = 0; s_r_next = rin[0]; }
-        for (uint8_t b = 0; b < blk->nb; b++) {
-            int32_t *carry = s_mem + LIM_SUM_WORDS + b * LIM_CARRY_WORDS;
-            if (!(s_carry_ok & (1u << b))) {
-                for (int c = 0; c < AMY_NCHANS; c++)
-                    for (int i = 0; i < BUS_DYN_SUB; i++)
-                        carry[c * BUS_DYN_SUB + i] = s_la_running ? 0 : blk->buf[b][c * BUS_DYN_BS + i];
-            }
-            dyn_delay2(blk->buf[b], carry);
-        }
-        s_carry_ok = (1u << blk->nb) - 1u;
-        req[0] = s_r_next;
-        for (int k = 0; k < BUS_DYN_NSUB; k++) req[k + 1] = rin[k];
-        s_r_next = rin[BUS_DYN_NSUB - 1];
-    } else {
-        for (int k = 0; k < BUS_DYN_NSUB; k++) req[k] = rin[k];
-        req[BUS_DYN_NSUB] = BUS_DYN_UNITY;
-    }
-    s_la_running = la;
-
-    /* Boundary gains: g[0] is where the last block ended; each later one
-     * is as high as the release allows but no higher than either
-     * neighbouring sub-block needs, so every ramp stays under both of its
-     * sub-block's ends' requirement. Without lookahead g[0] cannot follow
-     * req[0]: that sub-block may pass the ceiling. */
-    int32_t g[BUS_DYN_NSUB + 1];
-    g[0] = s_g;
-    int32_t gmin = g[0];
-    for (int k = 0; k < BUS_DYN_NSUB; k++) {
-        g[k + 1] = min3(rise(g[k]), req[k], req[k + 1]);
-        if (g[k + 1] < gmin) gmin = g[k + 1];
-    }
-    s_g = g[BUS_DYN_NSUB];
-
-    if (gmin < BUS_DYN_UNITY) {
-        for (int k = 0; k < BUS_DYN_NSUB; k++) {
-            if (g[k] == BUS_DYN_UNITY && g[k + 1] == BUS_DYN_UNITY) continue;
-            for (uint8_t b = 0; b < blk->nb; b++) {
-                if (!(heard & (1u << b))) continue;
-                int32_t *l = blk->buf[b] + k * BUS_DYN_SUB;
-                dyn_ramp2_cut(l, l + BUS_DYN_BS, g[k], g[k + 1]);
-            }
-        }
-    }
-
-    int32_t gr = 0;
-    if (gmin < BUS_DYN_UNITY)
-        gr = (int32_t)(((int64_t)-log2_lut(gmin) * LIM_LOG2_TO_X10DB_K / 1000 + (1 << 22)) >> 23);
-    atomic_store_explicit(&s_gr_x10db, gr, memory_order_relaxed);
+    *audible = audible_buses;
+    return any;
 }
 
-/* ── UI task ─────────────────────────────────────────────────────────────── */
+static inline SAMPLE repeated_over_gap(const SAMPLE *bus, int channel, int frame)
+{
+    return bus[channel * AMY_BLOCK_SIZE + frame];
+}
+
+static void delay_buses(dyn_block_t *block)
+{
+    for (uint8_t b = 0; b < block->bus_count; b++) {
+        SAMPLE *carry = lookahead_carry(b);
+        bool has_carry = s_buses_with_carry & (1u << b);
+        if (!has_carry) {
+            bool bus_already_sounding = !s_lookahead_running;
+            for (int c = 0; c < AMY_NCHANS; c++)
+                for (int i = 0; i < DYN_SUBBLOCK_FRAMES; i++)
+                    carry[c * DYN_SUBBLOCK_FRAMES + i] =
+                        bus_already_sounding ? repeated_over_gap(block->bus[b], c, i) : SILENT_SAMPLE;
+        }
+        dyn_delay_one_subblock(block->bus[b], carry);
+    }
+    s_buses_with_carry = (1u << block->bus_count) - 1u;
+}
+
+static void start_lookahead(s823_t first_subblock_gain_limit)
+{
+    s_buses_with_carry = 0;
+    s_carried_gain_limit = first_subblock_gain_limit;
+}
+
+static void delay_gain_limits(const s823_t (*entering)[DYN_SUBBLOCKS], s823_t (*leaving)[DYN_SUBBLOCKS + 1])
+{
+    (*leaving)[0] = s_carried_gain_limit;
+    for (int k = 0; k < DYN_SUBBLOCKS; k++) (*leaving)[k + 1] = (*entering)[k];
+    s_carried_gain_limit = (*entering)[DYN_SUBBLOCKS - 1];
+}
+
+static void pass_gain_limits_undelayed(const s823_t (*entering)[DYN_SUBBLOCKS],
+                                       s823_t (*leaving)[DYN_SUBBLOCKS + 1])
+{
+    for (int k = 0; k < DYN_SUBBLOCKS; k++) (*leaving)[k] = (*entering)[k];
+    (*leaving)[DYN_SUBBLOCKS] = NO_GAIN_LIMIT;
+}
+
+static s823_t subblock_peak(SAMPLE *mix, int k)
+{
+    SAMPLE *left = dyn_subblock_left(mix, k);
+    return dyn_peak(left, dyn_right_of(left));
+}
+
+static void ramp_subblock(SAMPLE *bus, int subblock, s823_t start_gain, s823_t end_gain)
+{
+    SAMPLE *left = dyn_subblock_left(bus, subblock);
+    dyn_gain_ramp_attenuating(left, dyn_right_of(left), start_gain, end_gain);
+}
+
+static int32_t reduction_in_x10db(s823_t gain)
+{
+    return shift_right_rounded((int64_t)-log2_lut(gain) * LOG2_TO_X10DB_X1000 / 1000, S823_FRAC_BITS);
+}
+
+static void stop(void)
+{
+    if (s_running) {
+        s_running = false;
+        publish_gain_reduction(0);
+    }
+}
+
+static void start(void)
+{
+    s_running = true;
+    s_lookahead_running = false;
+    s_block_end_gain = DYN_UNITY_GAIN;
+}
+
+void dyn_limiter_apply(dyn_block_t *block)
+{
+    refresh_settings();
+    if (!s_settings[BUS_DYN_LIM_ON] || !s_buffers) {
+        stop();
+        return;
+    }
+    bool lookahead = s_settings[BUS_DYN_LIM_LOOKAHEAD] != 0;
+    if (!s_running) start();
+
+    SAMPLE *mix = predicted_mix_buffer();
+    uint32_t audible_buses;
+    bool any_audible = predict_mixdown(block, mix, &audible_buses);
+
+    s823_t gain_limit_entering[DYN_SUBBLOCKS], gain_limit_leaving[DYN_SUBBLOCKS + 1];
+    for (int k = 0; k < DYN_SUBBLOCKS; k++)
+        gain_limit_entering[k] = any_audible ? gain_limit_for(subblock_peak(mix, k)) : NO_GAIN_LIMIT;
+
+    if (lookahead) {
+        if (!s_lookahead_running) start_lookahead(gain_limit_entering[0]);
+        delay_buses(block);
+        delay_gain_limits(&gain_limit_entering, &gain_limit_leaving);
+    } else {
+        pass_gain_limits_undelayed(&gain_limit_entering, &gain_limit_leaving);
+    }
+    s_lookahead_running = lookahead;
+
+    s823_t boundary_gain[DYN_SUBBLOCKS + 1];
+    boundary_gain[0] = s_block_end_gain;
+    s823_t lowest_gain = boundary_gain[0];
+    for (int k = 0; k < DYN_SUBBLOCKS; k++) {
+        boundary_gain[k + 1] = min3(released_gain(boundary_gain[k]),
+                                    gain_limit_leaving[k], gain_limit_leaving[k + 1]);
+        if (boundary_gain[k + 1] < lowest_gain) lowest_gain = boundary_gain[k + 1];
+    }
+    s_block_end_gain = boundary_gain[DYN_SUBBLOCKS];
+
+    if (lowest_gain < DYN_UNITY_GAIN) {
+        for (int k = 0; k < DYN_SUBBLOCKS; k++) {
+            if (boundary_gain[k] == DYN_UNITY_GAIN && boundary_gain[k + 1] == DYN_UNITY_GAIN) continue;
+            for (uint8_t b = 0; b < block->bus_count; b++) {
+                bool audible = audible_buses & (1u << b);
+                if (!audible) continue;
+                ramp_subblock(block->bus[b], k, boundary_gain[k], boundary_gain[k + 1]);
+            }
+        }
+    }
+    publish_gain_reduction(lowest_gain < DYN_UNITY_GAIN ? reduction_in_x10db(lowest_gain) : 0);
+}
 
 bool bus_dyn_lim_available(void)
 {
-    return s_mem != NULL;
+    return s_buffers != NULL;
 }
 
-int32_t bus_dyn_lim_gr_x10db(void)
+int32_t bus_dyn_lim_gain_reduction_x10db(void)
 {
-    return atomic_load_explicit(&s_gr_x10db, memory_order_relaxed);
+    return atomic_load_explicit(&s_gain_reduction_x10db, memory_order_relaxed);
 }

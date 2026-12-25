@@ -28,7 +28,7 @@ flowchart TD
     RT -->|ui_mode ARP| ARPUI["arp ui handlers"]
     RT -->|ui_mode SEQUENCER| SEQUI["sequencer handlers"]
     MENU -->|set scale root enabled| QUANT["sequencer_core quantizer"]
-    MENU -->|set ui_mode and arp on| STATE["seq_state ui_mode and arp"]
+    MENU -->|set ui_mode and arp on| STATE["ui_state ui_mode and arp"]
     ARPUI --> ARP["arp_core 8 chromatic slots"]
     ARP -->|sort then snap at playback| EMIT["repeating AMY SEQUENCE events"]
     EMIT --> AMY["AMY synth slot for arp"]
@@ -64,17 +64,17 @@ and, by quant mode, the global quantizer or the playing progression chord
 (`arp_set_quant_mode()`, `arp_core.h`). A change of the global quantizer marks
 the arp dirty unless its quant mode is OWN
 (`quantizer_changed_refresh_followers()`, `seq_core_tempo.c`); a change of the
-applied progression chord always does (`prog_applied_changed()`,
+applied progression chord always does (`prog_notify_chord_followers()`,
 `seq_core_progression.c`).
 
 ### Emit path
 
-From rate/tick input through `arp_core_refresh` to the AMY synth slot:
+From rate/tick input through `arp_reschedule` to the AMY synth slot:
 
 ```mermaid
 flowchart TD
     RATE["note_div_t rate\n(note_div.h: straight, triplet, dotted)"] --> TICKS["rate_ticks = note_div_ticks(rate)\nat AMY_SEQUENCER_PPQ=48"]
-    SLOTS["slots[] raw chromatic notes"] --> SORT["arp_collect_up / arp_collect_down\nsorted, n <= 8\n(SLOT mode keeps written order)"]
+    SLOTS["slots[] raw chromatic notes"] --> SORT["arp_cycle_sorted_notes_until_first_gap\nsorted, n <= 8\n(SLOT mode keeps written order)"]
     OCT["octaves"] --> STEPS
     SORT --> STEPS["steps = count x octaves\nperiod = steps x rate_ticks"]
     GATEPCT["gate_pct"] --> GATE["gate = rate_ticks x gate_pct / 100"]
@@ -100,25 +100,25 @@ typedef struct {
     bool       solo_muted;            // silenced because something else is
                                       // soloed; leaves `enabled` alone
     bool       muted;                 // user mute; leaves `enabled` alone
-    arp_dir_t  dir;                   // ARP_UP | ARP_DOWN | ARP_SLOT
+    arp_dir_t  dir;                   // ARP_UP | ARP_DOWN | ARP_SLOT_ORDER
     uint8_t    octaves;               // 1..ARP_OCT_MAX (4)
     note_div_t rate;                  // note division (note_div.h)
     uint8_t    gate_pct;              // 10..100
     int16_t    slots[ARP_MAX_SLOTS];  // raw chromatic MIDI, -1 = empty,
-                                      // ARP_REST (-2) = rest (SLOT mode)
+                                      // ARP_SLOT_REST (-2) = rest (SLOT mode)
     uint8_t    scale_index;           // arp's OWN quantizer scale
     uint8_t    root_note;             // arp's OWN quantizer root
     arp_quant_mode_t quant_mode;      // what arp_snap() snaps to: OWN /
                                       // GLOBAL / CHORD (CHORD at init)
     uint16_t   patch;                 // arp's OWN patch, full melodic catalog
-                                      // (0..SEQ_PATCH_FULL_MAX)
+                                      // (0..SEQ_PATCH_MAX)
     voice_params_t vp;                // shared voice params: EG0/EG1 envelopes,
                                       // filter, LFO, amp trim — each
                                       // deferred-authority
     uint16_t   portamento_ms;         // glide between pitches, 0 = off
     voice_unison_t unison;            // detuned copies per voice, count 0 =
                                       // never set
-    uint8_t    repeat_rate;           // 1/2/4/8; one loop is one bar: at N
+    uint8_t    loops_per_play;        // 1/2/4/8; one loop is one bar: at N
                                       // the arp plays the first bar of every N
 } arp_state_t;
 ```
@@ -130,8 +130,8 @@ output, so repeated edits don't compound drift. In UP/DOWN the first `-1`
 ends the active set; SLOT skips empty slots and reads all eight.
 
 **Directions.** `ARP_UP` / `ARP_DOWN` play the sorted set ascending /
-descending. `ARP_SLOT` plays the slots in their written order and honours
-`ARP_REST` entries (a rest occupies a step of silence); UP/DOWN skip rests
+descending. `ARP_SLOT_ORDER` plays the slots in their written order and honours
+`ARP_SLOT_REST` entries (a rest occupies a step of silence); UP/DOWN skip rests
 entirely. On the UI, an empty slot turned down once becomes a REST, turned up
 seeds a note at the arp root.
 
@@ -149,8 +149,9 @@ never calls back into `arp_core`. Cursor index space:
 | `ARP_MAX_SLOTS` | 8 | `arp_core.h` | Note input slots |
 | `ARP_OCT_MAX` | 4 | `arp_core.h` | Max octave span |
 | `ARP_BAR_MAX_STEPS` | `SEQ_TICKS_PER_BAR / 4` = 48 | `seq_core_config.h` | Steps in one unrolled bar at the shortest division (1/32T, 4 ticks) |
-| `ARP_MAX_STEPS` | `SEQ_ARP_TAG_COUNT / 2` = 48 | `arp_core.c` | Max distinct scheduled arp notes |
-| `ARP_REST` | −2 | `arp_core.h` | Rest sentinel in `slots[]` |
+| `ARP_MAX_SCHEDULED_STEPS` | `SEQ_ARP_TAG_COUNT / 2` = 48 | `arp_core.c` | Max distinct scheduled arp notes |
+| `ARP_SLOT_EMPTY` | −1 | `arp_core.h` | Unused entry in `slots[]` |
+| `ARP_SLOT_REST` | −2 | `arp_core.h` | Rest sentinel in `slots[]` |
 | `ARP_PORTAMENTO_MAX_MS` | 100 | `arp_core.h` | Glide ceiling |
 
 ---
@@ -167,8 +168,8 @@ The arp's tags sit **immediately above** the sequencer's tag space so the two
 never collide. Defined in `sequencer_core/seq_core_config.h`:
 
 ```
-sequencer step on/off : 0 .. MAX_LAYERS*SEQ_TRACKS*SEQ_MAX_STEPS*2 - 1   (0..1279)
-sequencer previews    : 1280 .. 1280 + MAX_LAYERS*SEQ_TRACKS*2 - 1       (..1319)
+sequencer step on/off : 0 .. SEQ_MAX_LAYERS*SEQ_MAX_TRACKS*SEQ_MAX_STEPS*2 - 1   (0..1279)
+sequencer previews    : 1280 .. 1280 + SEQ_MAX_LAYERS*SEQ_MAX_TRACKS*2 - 1       (..1319)
 ─────────────────────────────────────────────────────────────────────────────────
 SEQ_ARP_TAG_BASE  = 1320
 SEQ_ARP_TAG_COUNT = 2 * max(ARP_MAX_SLOTS * ARP_OCT_MAX, ARP_BAR_MAX_STEPS)
@@ -180,7 +181,7 @@ ratchet one-shots     : 1420 .. 1459  (decorated sequencer steps)
 ```
 
 Each arp step `i` uses tag `SEQ_ARP_TAG_BASE + i*2` (note-on) and `+1`
-(note-off). With `ARP_MAX_STEPS = 48`, that's tags 1320..1415: a full cycle
+(note-off). With `ARP_MAX_SCHEDULED_STEPS = 48`, that's tags 1320..1415: a full cycle
 needs at most 32 steps, an unrolled bar (repeat rate above 1) at most 48.
 
 > **AMY tag bound.** AMY's `sequencer_add_wire()` (v1.2.121+) rejects
@@ -207,14 +208,14 @@ The rate is a `note_div_t`; its ticks per note come from `note_div_ticks()`
 `AMY_SEQUENCER_PPQ = 48`, so a 1/16 note = 12 ticks (matches the sequencer's
 `SEQ_TICKS_PER_STEP`).
 
-### Sequence computation (`arp_core_refresh`)
+### Sequence computation (`arp_reschedule`)
 
-0. Clear every arp tag (`arp_core_clear_all()`) and send the arp synth an
+0. Clear every arp tag (`arp_core_cancel_schedule()`) and send the arp synth an
    all-notes-off (the clear removed the scheduled note-offs of anything still
    sounding). Stop there while the arp is disabled, muted or solo-muted.
-1. Collect non-empty slots (`arp_cycle_collect`) — sorted ascending for UP/DOWN
-   (`arp_collect_up` / `arp_collect_down`, bubble sort, n ≤ 8), written order
-   (rests included) for SLOT.
+1. Collect non-empty slots — sorted ascending for UP/DOWN
+   (`arp_cycle_sorted_notes_until_first_gap`, bubble sort, n ≤ 8), written order
+   (rests included) for SLOT (`arp_cycle_notes_and_rests_skipping_gaps`).
 2. `steps = count × octaves`; `period = steps × rate_ticks`;
    `gate = rate_ticks × gate_pct / 100` (min 1).
 3. For each step `i`:
@@ -222,18 +223,18 @@ The rate is a `note_div_t`; its ticks per note come from `note_div_ticks()`
    - pick by direction; a rest emits nothing for its step.
    - `chromatic = pick + octave*12`, then `arp_snap()` → snap per quant mode,
      clamp to melodic range.
-   - `tick_on = 1 + i*rate_ticks`; emit on/off pair at `tag_base + i*2`.
+   - `on_pos = 1 + i*rate_ticks`; emit on/off pair at `tag_base + i*2`.
    At repeat rate N > 1 the bar is unrolled instead: steps `j` while
    `j*rate_ticks < SEQ_TICKS_PER_BAR`, each the note of cycle step
    `j % steps`, with `period = SEQ_TICKS_PER_BAR * N`, so the arp plays the
    first bar of every N bars and each window restarts the pattern at its top.
 4. Any previously-used arp tag not rewritten this pass was already cleared by
-   `arp_core_clear_all()` at the top of `refresh`.
+   `arp_core_cancel_schedule()` at the top of `refresh`.
 
 `tick 0` is reserved for "clear", so on/off ticks are forced ≥ 1.
 `sequencer_core_arp_emit_note()` sends nothing while the transport is stopped;
 `sequencer_core_set_playing()` marks the arp dirty on resume
-(`arp_core_mark_dirty()`), so the schedule is rebuilt on the next service.
+(`arp_core_request_reschedule()`), so the schedule is rebuilt on the next service.
 
 ---
 
@@ -265,8 +266,7 @@ collides with a melodic layer's per-row block. The arp
 synth uses 4 voices to allow note overlap at fast rates.
 
 **Unison.** The slot can carry unison like a melodic track (Layer menu ARP
-entry, Unison sub-page; semantics in `sequencer_core.h`, "Melodic per-track
-unison"): raw-wave and wavetable patches only, KS excluded. The effective copy
+entry, Unison sub-page; semantics in [UNISON.md](UNISON.md)): raw-wave and wavetable patches only, KS excluded. The effective copy
 count goes through the rows' clamp, `sequencer_core_unison_copies_for()`, so
 the arp's voices x oscs per voice stay within `SEQ_TRACK_OSC_BUDGET`. A change
 of effective count, or of the stereo flag while the slot carries copies,
@@ -279,30 +279,30 @@ distortion pushes address the unison oscs through
 
 ## Refresh Coalescing (performance)
 
-Every arp setter changes scheduling, and a naive setter calls `arp_core_refresh()`
+Every arp setter changes scheduling, and a naive setter calls `arp_reschedule()`
 inline, which clears + re-emits up to 48 events — each through the shared AMY
 event mutex on Core 0. A fast encoder spin through octaves/rate/gate would fire
 one full re-emit per detent, flooding the mutex.
 
-**Fix:** setters call `arp_mark_dirty()` (store value, set a flag) instead of
+**Fix:** setters call `arp_core_request_reschedule()` (store value, set a flag) instead of
 re-emitting. `arp_core_service()` performs at most one re-emit per call and is
 invoked once per UI frame (20 Hz) from `synth_ui_task`. Fast edits collapse
 into a single re-emit per 50 ms.
 
 ```c
 // setter (arp_core.c)
-void arp_set_octaves(uint8_t o) { ...; s_arp.octaves = o; arp_mark_dirty(); }
+void arp_set_octaves(uint8_t o) { ...; s_arp.octaves = o; arp_core_request_reschedule(); }
 
 // once per frame (synth_ui_task)
-arp_core_service();   // if dirty: arp_core_refresh(); else cheap no-op
+arp_core_service();   // if dirty: arp_reschedule(); else cheap no-op
 ```
 
-`arp_set_patch()` rebuilds the synth through `arp_rebuild()`, which clears the
+`arp_set_patch()` rebuilds the synth through `arp_rebuild_synth()`, which clears the
 schedule and kills the sounding voices first and marks dirty at its end, so the
 arp is quiet for at most one UI frame around a patch change. The direct
 exceptions: `arp_set_portamento_ms()` pushes the glide to the synth and does
 not mark dirty; `arp_set_solo_muted()` and `arp_set_muted(true)` call
-`arp_core_refresh()` synchronously, so no further notes play after the tap.
+`arp_reschedule()` synchronously, so no further notes play after the tap.
 `arp_core_init()` marks dirty once so a boot-enabled arp emits on its first
 service tick. `arp_core_service()` also steps the arp's software LFO every
 frame, dirty or not.
@@ -322,26 +322,25 @@ frame, dirty or not.
 ```c
 /* Lifecycle */
 void arp_core_init(void);
-void arp_core_refresh(void);   // force immediate full re-emit
 void arp_core_service(void);   // coalesced re-emit if dirty (call per frame)
-void arp_core_clear_all(void); // cancel the schedule, no re-emit (pause)
-void arp_core_mark_dirty(void);// request a coalesced re-emit (resume, quantizer
-                               // or progression change)
+void arp_core_cancel_schedule(void); // cancel the schedule, no re-emit (pause)
+void arp_core_request_reschedule(void); // request a coalesced re-emit (resume, quantizer
+                                        // or progression change)
 
-/* Setters — each marks the arp dirty (set_patch through arp_rebuild) */
+/* Setters — each marks the arp dirty (set_patch through arp_rebuild_synth) */
 void arp_set_enabled(bool);
 void arp_set_muted(bool);                // user mute; refreshes at once when muting
 void arp_set_solo_muted(bool);           // solo hook; refreshes at once
 void arp_set_quant_mode(arp_quant_mode_t); // OWN / GLOBAL / CHORD
 void arp_set_direction(arp_dir_t);       // UP / DOWN / SLOT
 void arp_set_octaves(uint8_t);           // 1..ARP_OCT_MAX
-void arp_set_repeat_rate(uint8_t);       // 1/2/4/8 bars, one bar = one loop
+void arp_set_loops_per_play(uint8_t);    // 1/2/4/8 bars, one bar = one loop
 void arp_set_rate(note_div_t);           // any note_div.h division
 void arp_set_gate_pct(uint8_t);          // 10..100
 void arp_set_scale(uint8_t);
 void arp_set_root_note(uint8_t);
 void arp_set_patch(uint16_t);            // rebuilds the synth slot
-void arp_set_slot(uint8_t idx, int16_t chromatic_note);  // -1 clears, ARP_REST rests
+void arp_set_slot(uint8_t idx, int16_t chromatic_note);  // -1 clears, ARP_SLOT_REST rests
 
 /* Getters (for UI display) mirror the setters; plus: */
 int16_t  arp_get_slot(uint8_t idx);          // raw chromatic, -1 = empty
@@ -365,10 +364,10 @@ uint32_t sequencer_core_arp_tag_base(void);// 1320
 uint8_t  sequencer_core_clamp_melodic_note(int32_t);
 
 void sequencer_core_arp_configure(uint16_t patch_number, uint8_t num_voices,
-                                  bool filter_authored, float ks_feedback,
-                                  float ks_duty_ofs, const voice_unison_t *uni);
+                                  bool ks_feedback_authored, float ks_feedback,
+                                  float ks_pluck_duty_offset, const voice_unison_t *uni);
 void sequencer_core_arp_emit_note(uint32_t tag_base, uint8_t midi_note,
-                                  float velocity, uint32_t tick_on,
+                                  float velocity, uint32_t on_pos,
                                   uint32_t gate_ticks, uint32_t period);
 void sequencer_core_arp_clear_note(uint32_t tag_base);  // clears base & base+1
 ```
@@ -394,7 +393,7 @@ See [CONTROLS.md](../../CONTROLS.md#arp-screen).
 
 SHIFT + Button 3 on the arp screen opens the menu's Layer page on its ARP
 entry (`ui_screen_layermenu.c`), which shows the arp's per-voice rows: Level
-(the amp trim, `arp_set_amp_scale()`), Key (filter key tracking), Mute, Solo,
+(the amp trim, `arp_set_amp_trim()`), Key (filter key tracking), Mute, Solo,
 ClrSolo (only while something is soloed), the Unison dive, Gate and Glide.
 Every row reads and writes through `ui_voice_target.h` (`VT_ARP`).
 
@@ -472,8 +471,8 @@ until enabled and at least one slot is filled.
 
 ## Persistence
 
-The arp is saved with the project (`TAG_ARP` section, `ser_arp()` /
-`parse_arp()` in `project/project_snapshot.c`): enable, patch, direction,
+The arp is saved with the project (`TAG_ARP` section, `write_arp()` /
+`read_arp()` in `project/project_snapshot.c`): enable, patch, direction,
 octaves, rate, gate, scale, root, portamento, level, the slots, its EG0, EG1,
 filter, LFO and LFO2 blocks, quant mode, the distortion block, mute, solo,
 unison, repeat rate and the authored flag of each block. Storage format and slots:
@@ -484,17 +483,16 @@ unison, repeat rate and the authored flag of each block. Storage format and slot
 ## Future Development Considerations
 
 - **More slots / octaves.** Raising `ARP_MAX_SLOTS` or `ARP_OCT_MAX` grows
-  `ARP_MAX_STEPS` and therefore `SEQ_ARP_TAG_COUNT`. The drop, ratchet, chord
+  `ARP_MAX_SCHEDULED_STEPS` and therefore `SEQ_ARP_TAG_COUNT`. The drop, ratchet, chord
   and clip windows are defined from the one below them and
   `SEQ_AMY_SEQUENCE_SLOTS` from the top one, so they move with it, and so does
   `amy_cfg.max_sequencer_tags`; each added tag is one more entry in AMY's
-  internal-RAM sequence table. Re-check the tag window comment in
-  `seq_core_config.h`.
+  internal-RAM sequence table.
 - **More arp directions** (up-down ping-pong, random). Add to `arp_dir_t` and
-  extend the pick logic in `arp_core_refresh`; no scheduling/tag changes
+  extend the pick logic in `arp_reschedule`; no scheduling/tag changes
   needed. (SLOT order and rests are already in.)
 - **Per-slot velocity / accents.** `sequencer_core_arp_emit_note` already takes a
-  velocity; add a `slot_vel[]` and plumb it through `arp_core_refresh`.
+  velocity; add a `slot_vel[]` and plumb it through `arp_reschedule`.
 - **Tempo-change refresh.** Period is in ticks, so a BPM change retimes the arp
   automatically (AMY scales ticks). No re-emit needed unless `rate`/`octaves`/
-  `slots` change. If a future feature needs a re-time, call `arp_core_refresh()`.
+  `slots` change. If a future feature needs a re-time, call `arp_core_request_reschedule()`.

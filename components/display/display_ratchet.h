@@ -8,21 +8,16 @@
 extern "C" {
 #endif
 
-/* Ratchet grid for the step under the sequencer grid cursor: the step's hits
- * on a tick lane, columns = ticks inside the step, rows = pitch offset.
- * Opened from the Step Trig popup. Controls: CONTROLS.md. */
+#define RATCHET_NO_HIT 127
 
-/* cursor_pitch when the cursor column holds no hit. */
-#define RATCHET_PITCH_NONE 127
-
-/* One-byte fields only: no padding, so the whole struct hashes safely. */
 typedef struct {
-    uint8_t layer_idx;       /* 0-based; not drawn (Step Trig shows it) */
-    uint8_t track_idx;       /* 0-based; not drawn (Step Trig shows it) */
-    uint8_t step_idx;        /* 0-based; not drawn (Step Trig shows it) */
-    ticklane_view_t lane;    /* hits as marks, dimmed past the fire's budget */
-    int8_t  cursor_pitch;    /* pitch of the hit under the cursor, or RATCHET_PITCH_NONE */
+    uint8_t layer_idx;
+    uint8_t track_idx;
+    uint8_t step_idx;
+    ticklane_view_t lane;
+    int8_t  cursor_hit_pitch;
 } ratchet_view_t;
+_Static_assert(_Alignof(ratchet_view_t) == 1, "hashed byte for byte, so no padding");
 
 void display_ratchet_draw_frame(u8g2_t *u8g2, const ratchet_view_t *view);
 

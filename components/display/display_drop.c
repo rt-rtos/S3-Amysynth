@@ -1,192 +1,229 @@
 #include "display_drop.h"
-#include <stdio.h>
-#include <string.h>
+#include "drop_core.h"
+#include "priv_display_widgets.h"
+#include <stdlib.h>
 
-/* Half-vectors of the eight segment angles, pixels from the cell centre. */
-static const int8_t s_half[8][2] = {
+#define HEADER_ROW_H     8
+#define FIRST_ROW_TOP    0
+#define SECOND_ROW_TOP   HEADER_ROW_H
+#define HEADER_FIELD_GAP 6
+#define BALL_SIZE        2
+#define BANNER_TOP       32
+#define Q8_ONE           256u
+
+typedef struct {
+    int8_t dx;
+    int8_t dy;
+} pixel_offset_t;
+
+static const pixel_offset_t segment_half_extents[] = {
     { 4, 0 }, { 4, 2 }, { 3, 3 }, { 2, 4 }, { 0, 4 }, { -2, 4 }, { -3, 3 }, { -4, 2 },
 };
+_Static_assert(sizeof(segment_half_extents) / sizeof(segment_half_extents[0]) == DROP_SEG_ANGLES,
+               "one half extent per segment angle");
 
-static inline uint8_t cell_x(uint8_t col) { return (uint8_t)(DROP_VIEW_X0 + col * DROP_VIEW_CELL_W); }
-static inline uint8_t cell_y(uint8_t row) { return (uint8_t)(DROP_VIEW_Y0 + row * DROP_VIEW_CELL_H); }
+static int max_int(int a, int b) { return a > b ? a : b; }
+static int min_int(int a, int b) { return a < b ? a : b; }
+static int sign_of(int value)    { return (value > 0) - (value < 0); }
 
-/* A line drawn every other pixel. */
+static int cell_left(uint8_t col)     { return DROP_VIEW_X0 + col * DROP_VIEW_CELL_W; }
+static int cell_top(uint8_t row)      { return DROP_VIEW_Y0 + row * DROP_VIEW_CELL_H; }
+static int cell_center_x(uint8_t col) { return cell_left(col) + DROP_VIEW_CELL_W / 2; }
+static int cell_center_y(uint8_t row) { return cell_top(row) + DROP_VIEW_CELL_H / 2; }
+
+static int rounded_percent_of(int span, int percent)
+{
+    const int scaled = span * percent;
+    return scaled >= 0 ? (scaled + 50) / 100 : -((-scaled + 50) / 100);
+}
+
 static void draw_dotted_line(u8g2_t *u8g2, int x0, int y0, int x1, int y1)
 {
-    int dx = (x1 > x0) ? x1 - x0 : x0 - x1;
-    int dy = (y1 > y0) ? y1 - y0 : y0 - y1;
-    int n  = (dx > dy) ? dx : dy;
-    for (int i = 0; i <= n; i += 2) {
-        int x = x0 + ((x1 - x0) * i + (n ? n / 2 : 0)) / (n ? n : 1);
-        int y = y0 + ((y1 - y0) * i + (n ? n / 2 : 0)) / (n ? n : 1);
-        u8g2_DrawPixel(u8g2, (u8g2_uint_t)x, (u8g2_uint_t)y);
+    const int length  = max_int(abs(x1 - x0), abs(y1 - y0));
+    const int divisor = max_int(length, 1);
+    for (int i = 0; i <= length; i += 2) {
+        u8g2_DrawPixel(u8g2, x0 + ((x1 - x0) * i + length / 2) / divisor,
+                       y0 + ((y1 - y0) * i + length / 2) / divisor);
     }
 }
 
-/* `pct` percent of a signed pixel span, rounded to the nearest pixel. */
-static inline int pct_of(int span, int pct)
+static void draw_split_mark(u8g2_t *u8g2, const drop_view_seg_t *segment, pixel_offset_t half)
 {
-    int v = span * pct;
-    return (v >= 0) ? (v + 50) / 100 : -((-v + 50) / 100);
+    const int to_right = half.dx < 0 ? -1 : 1;
+    const int left_x   = cell_center_x(segment->col) - to_right * half.dx;
+    const int left_y   = cell_center_y(segment->row) - to_right * half.dy;
+
+    const int percent_left = min_int(segment->split_left_percent, 100);
+    const int mark_x = left_x + rounded_percent_of(to_right * 2 * half.dx, percent_left);
+    const int mark_y = left_y + rounded_percent_of(to_right * 2 * half.dy, percent_left);
+
+    const int normal_x = sign_of(-half.dy);
+    const int normal_y = sign_of(half.dx);
+    u8g2_DrawPixel(u8g2, mark_x + normal_x, mark_y + normal_y);
+    u8g2_DrawPixel(u8g2, mark_x - normal_x, mark_y - normal_y);
 }
 
-static void draw_segment(u8g2_t *u8g2, const drop_view_seg_t *s)
+static void draw_segment(u8g2_t *u8g2, const drop_view_seg_t *segment)
 {
-    int cx = cell_x(s->col) + DROP_VIEW_CELL_W / 2;
-    int cy = cell_y(s->row) + DROP_VIEW_CELL_H / 2;
-    uint8_t a = (s->angle < 8) ? s->angle : 0;
-    int hx = s_half[a][0], hy = s_half[a][1];
-    int x0 = cx - hx, y0 = cy - hy, x1 = cx + hx, y1 = cy + hy;
-    if (s->type == 2) {
-        draw_dotted_line(u8g2, x0, y0, x1, y1);
-    } else {
-        u8g2_DrawLine(u8g2, (u8g2_uint_t)x0, (u8g2_uint_t)y0, (u8g2_uint_t)x1, (u8g2_uint_t)y1);
-    }
-    if (s->type == 1) {
-        /* The rod: a short tick along the normal, `ratio` percent of the way
-         * from the bar's left end (its top end when vertical), so the part of
-         * the bar left of the rod is the share of balls sent left. */
-        int lx = x0, ly = y0, rx = x1, ry = y1;
-        if (x1 < x0 || (x1 == x0 && y1 < y0)) {
-            lx = x1; ly = y1; rx = x0; ry = y0;
-        }
-        int r = (s->ratio > 100) ? 100 : s->ratio;
-        int px = lx + pct_of(rx - lx, r);
-        int py = ly + pct_of(ry - ly, r);
-        int nx = -hy, ny = hx;
-        int tx = (nx > 0) - (nx < 0), ty = (ny > 0) - (ny < 0);
-        u8g2_DrawPixel(u8g2, (u8g2_uint_t)(px + tx), (u8g2_uint_t)(py + ty));
-        u8g2_DrawPixel(u8g2, (u8g2_uint_t)(px - tx), (u8g2_uint_t)(py - ty));
-    }
+    const uint8_t angle       = segment->angle < DROP_SEG_ANGLES ? segment->angle : 0;
+    const pixel_offset_t half = segment_half_extents[angle];
+    const int center_x = cell_center_x(segment->col);
+    const int center_y = cell_center_y(segment->row);
+    const int x0 = center_x - half.dx;
+    const int y0 = center_y - half.dy;
+    const int x1 = center_x + half.dx;
+    const int y1 = center_y + half.dy;
+
+    if (segment->type == DROP_SEG_DAMP) draw_dotted_line(u8g2, x0, y0, x1, y1);
+    else                                u8g2_DrawLine(u8g2, x0, y0, x1, y1);
+    if (segment->type == DROP_SEG_SPLIT) draw_split_mark(u8g2, segment, half);
 }
 
-/* Header field, 4x6 text in an 8-pixel row; framed when it is the cursor,
- * inverted while editing. Returns the next field's x. */
-static uint8_t draw_field(u8g2_t *u8g2, uint8_t x, uint8_t row_top, const char *text,
-                          bool selected, bool editing)
+static uint8_t draw_header_text(u8g2_t *u8g2, uint8_t x, uint8_t row_top, const char *text,
+                                bool selected, bool editing)
 {
-    uint8_t w = (uint8_t)u8g2_GetStrWidth(u8g2, text);
-    uint8_t fx = (x > 0) ? (uint8_t)(x - 1) : 0;
+    const uint8_t text_w   = text_width(u8g2, text);
+    const uint8_t baseline = row_top + 6;
+    const int frame_x      = max_int(x - 1, 0);
+    const int frame_w      = text_w + 2;
+
     if (selected && editing) {
-        u8g2_DrawBox(u8g2, fx, row_top, (u8g2_uint_t)(w + 2), 8);
-        u8g2_SetDrawColor(u8g2, 0);
-        u8g2_DrawStr(u8g2, x, (u8g2_uint_t)(row_top + 6), text);
-        u8g2_SetDrawColor(u8g2, 1);
-    } else {
-        if (selected) u8g2_DrawFrame(u8g2, fx, row_top, (u8g2_uint_t)(w + 2), 8);
-        u8g2_DrawStr(u8g2, x, (u8g2_uint_t)(row_top + 6), text);
+        u8g2_DrawBox(u8g2, frame_x, row_top, frame_w, HEADER_ROW_H);
+        u8g2_SetDrawColor(u8g2, DRAW_COLOR_CLEAR);
+    } else if (selected) {
+        u8g2_DrawFrame(u8g2, frame_x, row_top, frame_w, HEADER_ROW_H);
     }
-    return (uint8_t)(x + w + 6);
+    u8g2_DrawStr(u8g2, x, baseline, text);
+    u8g2_SetDrawColor(u8g2, DRAW_COLOR_SET);
+
+    const uint8_t next_field_x = x + text_w + HEADER_FIELD_GAP;
+    return next_field_x;
+}
+
+static uint8_t draw_field(u8g2_t *u8g2, const drop_view_t *view, uint8_t x, uint8_t row_top,
+                          const char *text, uint8_t cursor_stop)
+{
+    return draw_header_text(u8g2, x, row_top, text, view->cursor == cursor_stop, view->editing);
+}
+
+static const char *enable_text(const drop_view_t *view)
+{
+    if (!view->enabled) return "OFF";
+    return view->muted ? "MUTE" : "ON";
+}
+
+static void draw_voice_header_row(u8g2_t *u8g2, const drop_view_t *view)
+{
+    char patch[12];
+    snprintf(patch, sizeof(patch), "P%u", view->patch);
+
+    uint8_t x = TEXT_X;
+    x = draw_field(u8g2, view, x, FIRST_ROW_TOP, enable_text(view), DROP_CUR_ENABLE);
+    x = draw_field(u8g2, view, x, FIRST_ROW_TOP, view->focus == DROP_VOICE_MAIN ? "DROP" : "SUB",
+                   DROP_CUR_FOCUS);
+    x = draw_header_text(u8g2, x, FIRST_ROW_TOP, patch, view->patch_select, false);
+    x = draw_field(u8g2, view, x, FIRST_ROW_TOP, view->root_name, DROP_CUR_ROOT);
+    draw_field(u8g2, view, x, FIRST_ROW_TOP, view->scale_str ? view->scale_str : "?",
+               DROP_CUR_SCALE);
+}
+
+static void draw_loop_header_row(u8g2_t *u8g2, const drop_view_t *view)
+{
+    char text[12];
+    uint8_t x = TEXT_X;
+
+    snprintf(text, sizeof(text), "%uBAR", view->loop_bars);
+    x = draw_field(u8g2, view, x, SECOND_ROW_TOP, text, DROP_CUR_BARS);
+
+    snprintf(text, sizeof(text), "%04X%s", view->seed16, view->seed_frozen ? "*" : "");
+    x = draw_field(u8g2, view, x, SECOND_ROW_TOP, text, DROP_CUR_SEED);
+
+    x = draw_field(u8g2, view, x, SECOND_ROW_TOP, view->rate_str ? view->rate_str : "?",
+                   DROP_CUR_RATE);
+
+    snprintf(text, sizeof(text), "R+%u", view->degrees_per_row);
+    x = draw_field(u8g2, view, x, SECOND_ROW_TOP, text, DROP_CUR_DEGREES_PER_ROW);
+
+    const unsigned bounce_percent = (view->bounce_q8 * 100u + Q8_ONE / 2) / Q8_ONE;
+    snprintf(text, sizeof(text), "B.%02u", bounce_percent);
+    draw_field(u8g2, view, x, SECOND_ROW_TOP, text, DROP_CUR_BOUNCE);
+}
+
+static void draw_spawner_chevron(u8g2_t *u8g2, uint8_t col)
+{
+    const int half_w = 3;
+    const int tip_x  = cell_center_x(col);
+    const int tip_y  = DROP_VIEW_Y0 + 3;
+    u8g2_DrawLine(u8g2, tip_x - half_w, DROP_VIEW_Y0, tip_x, tip_y);
+    u8g2_DrawLine(u8g2, tip_x + half_w, DROP_VIEW_Y0, tip_x, tip_y);
+}
+
+static void draw_hatched_cell(u8g2_t *u8g2, int left, int top)
+{
+    const int right  = left + DROP_VIEW_CELL_W - 1;
+    const int bottom = top + DROP_VIEW_CELL_H - 1;
+    u8g2_DrawFrame(u8g2, left, top, DROP_VIEW_CELL_W, DROP_VIEW_CELL_H);
+    u8g2_DrawLine(u8g2, left + 2, bottom, right, top + 1);
+    u8g2_DrawLine(u8g2, left, top + 3, left + 3, top);
+}
+
+static void draw_jackpot_cells(u8g2_t *u8g2, const drop_view_t *view)
+{
+    for (uint8_t cell = 0; cell < DROP_VIEW_CELLS; cell++) {
+        const bool is_jackpot = (view->jackpot[cell / 8] >> (cell % 8)) & 1;
+        if (is_jackpot)
+            draw_hatched_cell(u8g2, cell_left(cell % DROP_VIEW_COLS),
+                              cell_top(cell / DROP_VIEW_COLS));
+    }
+}
+
+static void draw_balls(u8g2_t *u8g2, const drop_view_t *view)
+{
+    for (uint8_t i = 0; i < view->ball_count && i < DROP_VIEW_BALLS; i++) {
+        const int x = min_int(DROP_VIEW_X0 + view->balls[i].x, DISPLAY_WIDTH - BALL_SIZE);
+        const int y = min_int(DROP_VIEW_Y0 + view->balls[i].y, DISPLAY_HEIGHT - BALL_SIZE);
+        u8g2_DrawBox(u8g2, x, y, BALL_SIZE, BALL_SIZE);
+    }
+}
+
+static void draw_cell_cursor(u8g2_t *u8g2, uint8_t cell, bool editing)
+{
+    const int left   = cell_left(cell % DROP_VIEW_COLS);
+    const int top    = cell_top(cell / DROP_VIEW_COLS);
+    const int right  = left + DROP_VIEW_CELL_W - 1;
+    const int bottom = top + DROP_VIEW_CELL_H - 1;
+    if (editing) {
+        u8g2_DrawFrame(u8g2, left, top, DROP_VIEW_CELL_W, DROP_VIEW_CELL_H);
+    } else {
+        draw_dotted_line(u8g2, left, top, right, top);
+        draw_dotted_line(u8g2, left, bottom, right, bottom);
+        draw_dotted_line(u8g2, left, top, left, bottom);
+        draw_dotted_line(u8g2, right, top, right, bottom);
+    }
+}
+
+static void draw_playfield(u8g2_t *u8g2, const drop_view_t *view)
+{
+    draw_spawner_chevron(u8g2, view->spawn_col);
+    draw_jackpot_cells(u8g2, view);
+    for (uint8_t i = 0; i < view->seg_count && i < DROP_VIEW_SEGS; i++)
+        draw_segment(u8g2, &view->segs[i]);
+    draw_balls(u8g2, view);
+    if (view->cursor >= DROP_CUR_CELL0 && view->cursor < DROP_CUR_COUNT)
+        draw_cell_cursor(u8g2, view->cursor - DROP_CUR_CELL0, view->editing);
 }
 
 void display_drop_draw_frame(u8g2_t *u8g2, const drop_view_t *view)
 {
     u8g2_ClearBuffer(u8g2);
-    u8g2_SetDrawColor(u8g2, 1);
+    u8g2_SetDrawColor(u8g2, DRAW_COLOR_SET);
     if (view == NULL) return;
 
-    char buf[12];
     u8g2_SetFont(u8g2, u8g2_font_4x6_tr);
+    draw_voice_header_row(u8g2, view);
+    draw_loop_header_row(u8g2, view);
+    draw_playfield(u8g2, view);
 
-    /* ── Header row 1 (yellow): ON | focus | patch | root | scale ── */
-    uint8_t x = 2;
-    x = draw_field(u8g2, x, 0, view->enabled ? (view->muted ? "MUTE" : "ON") : "OFF",
-                   view->cursor == DROP_CUR_ENABLE, view->editing);
-    x = draw_field(u8g2, x, 0, view->focus ? "SUB" : "DROP",
-                   view->cursor == DROP_CUR_FOCUS, view->editing);
-    snprintf(buf, sizeof(buf), "P%u", (unsigned)view->patch);
-    if (view->patch_select) {
-        uint8_t iw = (uint8_t)u8g2_GetStrWidth(u8g2, buf);
-        u8g2_DrawFrame(u8g2, (u8g2_uint_t)(x - 1), 0, (u8g2_uint_t)(iw + 2), 8);
-    }
-    u8g2_DrawStr(u8g2, x, 6, buf);
-    x = (uint8_t)(x + u8g2_GetStrWidth(u8g2, buf) + 6);
-    x = draw_field(u8g2, x, 0, view->root_name, view->cursor == DROP_CUR_ROOT, view->editing);
-    draw_field(u8g2, x, 0, view->scale_str ? view->scale_str : "?",
-               view->cursor == DROP_CUR_SCALE, view->editing);
-
-    /* ── Header row 2 (yellow): bars | seed | rate | step | bounce ── */
-    x = 2;
-    snprintf(buf, sizeof(buf), "%uBAR", (unsigned)view->loop_bars);
-    x = draw_field(u8g2, x, 8, buf, view->cursor == DROP_CUR_BARS, view->editing);
-    snprintf(buf, sizeof(buf), "%04X%s", (unsigned)view->seed16, view->seed_frozen ? "*" : "");
-    x = draw_field(u8g2, x, 8, buf, view->cursor == DROP_CUR_SEED, view->editing);
-    {
-        const char *rs = view->rate_str ? view->rate_str : "?";
-        x = draw_field(u8g2, x, 8, rs, view->cursor == DROP_CUR_RATE, view->editing);
-    }
-    snprintf(buf, sizeof(buf), "R+%u", (unsigned)view->step);
-    x = draw_field(u8g2, x, 8, buf, view->cursor == DROP_CUR_STEP, view->editing);
-    snprintf(buf, sizeof(buf), "B.%02u", (unsigned)((view->bounce_q8 * 100u + 128u) / 256u));
-    draw_field(u8g2, x, 8, buf, view->cursor == DROP_CUR_BOUNCE, view->editing);
-
-    /* ── Field ── */
-    /* Spawner: a chevron on the top edge of its column. */
-    {
-        int sx = cell_x(view->spawn_col) + DROP_VIEW_CELL_W / 2;
-        u8g2_DrawLine(u8g2, (u8g2_uint_t)(sx - 3), DROP_VIEW_Y0, (u8g2_uint_t)sx, DROP_VIEW_Y0 + 3);
-        u8g2_DrawLine(u8g2, (u8g2_uint_t)(sx + 3), DROP_VIEW_Y0, (u8g2_uint_t)sx, DROP_VIEW_Y0 + 3);
-    }
-    /* Jackpot cells: a hatched box each. */
-    for (uint8_t cell = 0; cell < DROP_VIEW_CELLS; cell++) {
-        if (!((view->jackpot[cell >> 3] >> (cell & 7u)) & 1u)) continue;
-        int jx = cell_x((uint8_t)(cell % DROP_VIEW_COLS));
-        int jy = cell_y((uint8_t)(cell / DROP_VIEW_COLS));
-        u8g2_DrawFrame(u8g2, (u8g2_uint_t)jx, (u8g2_uint_t)jy, DROP_VIEW_CELL_W, DROP_VIEW_CELL_H);
-        u8g2_DrawLine(u8g2, (u8g2_uint_t)(jx + 2), (u8g2_uint_t)(jy + DROP_VIEW_CELL_H - 1),
-                      (u8g2_uint_t)(jx + DROP_VIEW_CELL_W - 1), (u8g2_uint_t)(jy + 1));
-        u8g2_DrawLine(u8g2, (u8g2_uint_t)jx, (u8g2_uint_t)(jy + 3),
-                      (u8g2_uint_t)(jx + 3), (u8g2_uint_t)jy);
-    }
-    for (uint8_t i = 0; i < view->seg_count && i < DROP_VIEW_SEGS; i++) {
-        draw_segment(u8g2, &view->segs[i]);
-    }
-    for (uint8_t i = 0; i < view->ball_count && i < DROP_VIEW_BALLS; i++) {
-        int bx = DROP_VIEW_X0 + view->balls[i].x, by = DROP_VIEW_Y0 + view->balls[i].y;
-        if (bx > 126) bx = 126;
-        if (by > 62) by = 62;   /* the field's last pixel row is 63 */
-        u8g2_DrawBox(u8g2, (u8g2_uint_t)bx, (u8g2_uint_t)by, 2, 2);
-    }
-    /* Cell cursor: dotted frame while navigating, solid while editing. */
-    if (view->cursor >= DROP_CUR_CELL0 && view->cursor < DROP_CUR_COUNT) {
-        uint8_t cell = (uint8_t)(view->cursor - DROP_CUR_CELL0);
-        uint8_t col = (uint8_t)(cell % DROP_VIEW_COLS);
-        uint8_t row = (uint8_t)(cell / DROP_VIEW_COLS);
-        int x0 = cell_x(col), y0 = cell_y(row);
-        int x1 = x0 + DROP_VIEW_CELL_W - 1, y1 = y0 + DROP_VIEW_CELL_H - 1;
-        if (view->editing) {
-            u8g2_DrawFrame(u8g2, (u8g2_uint_t)x0, (u8g2_uint_t)y0,
-                           DROP_VIEW_CELL_W, DROP_VIEW_CELL_H);
-        } else {
-            draw_dotted_line(u8g2, x0, y0, x1, y0);
-            draw_dotted_line(u8g2, x0, y1, x1, y1);
-            draw_dotted_line(u8g2, x0, y0, x0, y1);
-            draw_dotted_line(u8g2, x1, y0, x1, y1);
-        }
-    }
-
-    /* Patch-name banner during the hold+turn gesture, as on the arp view. */
-    if (view->patch_select && view->patch_name) {
-        u8g2_SetFont(u8g2, u8g2_font_6x10_tf);
-        uint8_t nw = (uint8_t)u8g2_GetStrWidth(u8g2, view->patch_name);
-        if (nw > 124) nw = 124;
-        uint8_t bx = (uint8_t)((128 - (nw + 4)) / 2);
-        uint8_t by = 32;
-        u8g2_SetDrawColor(u8g2, 0);
-        u8g2_DrawBox(u8g2, bx, by, (uint8_t)(nw + 4), 13);
-        u8g2_SetDrawColor(u8g2, 1);
-        u8g2_DrawRFrame(u8g2, bx, by, (uint8_t)(nw + 4), 13, 2);
-        u8g2_DrawStr(u8g2, (uint8_t)(bx + 2), (uint8_t)(by + 9), view->patch_name);
-    }
-    if (view->banner) {
-        u8g2_SetFont(u8g2, u8g2_font_6x10_tf);
-        uint8_t nw = (uint8_t)u8g2_GetStrWidth(u8g2, view->banner);
-        uint8_t bx = (uint8_t)((128 - (nw + 4)) / 2);
-        uint8_t by = 32;
-        u8g2_SetDrawColor(u8g2, 0);
-        u8g2_DrawBox(u8g2, bx, by, (uint8_t)(nw + 4), 13);
-        u8g2_SetDrawColor(u8g2, 1);
-        u8g2_DrawRFrame(u8g2, bx, by, (uint8_t)(nw + 4), 13, 2);
-        u8g2_DrawStr(u8g2, (uint8_t)(bx + 2), (uint8_t)(by + 9), view->banner);
-    }
+    if (view->patch_select && view->patch_name) draw_banner(u8g2, BANNER_TOP, view->patch_name);
+    if (view->banner) draw_banner(u8g2, BANNER_TOP, view->banner);
 }

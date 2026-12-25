@@ -1,11 +1,12 @@
 #include "lfo_bank.h"
-#include "voice_config.h"   /* voice_lfo_source_apply / _set_rate */
-#include "amy.h"            /* amy_sysclock, AMY_TIME_GEQ */
+#include "voice_config.h"
+#include "amy.h"
 #include "amy_helpers.h"
-#include "synth_slots.h"    /* LFO_SYNTH_BASE, LFO_SYNTH_MAX */
-#include "sequencer_core.h" /* bar grid, tick -> AMY time */
-#include "sequencer.h"      /* sequencer_ticks */
-#include "note_div.h"       /* note_div_ticks */
+#include "synth_slots.h"
+#include "synth_ui.h"
+#include "sequencer_core.h"
+#include "sequencer.h"
+#include "note_div.h"
 #include "sdkconfig.h"
 #include <stdbool.h>
 #include <string.h>
@@ -15,78 +16,191 @@
 _Static_assert(AMY_SYNTH_COUNT <= LFO_BANK_NONE,
                "LFO synth numbers must stay below LFO_BANK_NONE");
 
+_Static_assert(NOTE_DIV_PPQ == AMY_SEQUENCER_PPQ, "note_div_ticks() counts sequencer ticks");
+
+enum { CARRIER_OSC, WOBBLE_OSC, LFO_SYNTH_OSC_COUNT };
+
+#define LFO_SYNTH_BUS        0
+#define SERVICE_PERIOD_US    (SYNTH_UI_FRAME_MS * 1000u)
+#define BAR_WARP_LEAD_MAX_US (2u * SERVICE_PERIOD_US)
+#define WARP_NOW             0u
+
 typedef struct {
     bool      used;
-    bool      pending;       /* refs reached 0; freed once free_after passes */
+    bool      awaiting_free;
     uint16_t  refs;
-    seq_lfo_t src;           /* key fields only; the rest zero */
-    /* AMY time of this synth's latest phase warp. A synth-addressed event
-     * binds to oscs when AMY parses it, so a future-dated warp for a freed
-     * synth would land on its osc's next owner: freeing waits past it. The
-     * wrap-relative compare is only meaningful for a warp near now (warps go
-     * at most one frame ahead), so it is gated on `warped`. */
+    seq_lfo_t source;
     bool      warped;
-    uint32_t  last_warp_ms;
-    uint32_t  free_after;
+    uint32_t  last_warp_due_ms;
+    uint32_t  free_after_ms;
 } lfo_bank_entry_t;
 
-static lfo_bank_entry_t s_bank[LFO_SYNTH_MAX];
+static lfo_bank_entry_t s_bank[LFO_SYNTH_COUNT];
 
-/* The bar line the last round of bar warps was scheduled for. */
-static uint32_t s_warped_bar;
+static uint32_t s_last_warped_bar_tick;
 
-/* Bar-warp look-ahead: two 50 ms UI frames, so every bar line is seen by at
- * least one lfo_bank_service() before it passes. */
-#define LFO_BANK_WARP_AHEAD_US 100000u
-
-/* Not lockable to the bar grid: a carrier whose rate the wobble swings
- * drifts off any grid by design, and one held at the native rate cap
- * (lfo_rate_to_hz below the note division's own frequency at this BPM) runs
- * off its note-division period, so a bar warp would jump it. */
-static bool lfo_off_grid(const seq_lfo_t *src, uint16_t bpm)
+static uint8_t entry_synth(const lfo_bank_entry_t *entry)
 {
-    if (src->wob_depth > 0u && src->wob_reach != WOB_REACH_DEPTH) return true;
-    return note_div_hz(src->rate, (float)bpm) > lfo_rate_to_hz(src->rate, bpm);
+    return (uint8_t)(LFO_SYNTH_BASE + (entry - s_bank));
 }
 
-/* The carrier phase (0..1) that `tick` has on the bar grid: phase 0 at the
- * bar baseline and every LFO period (note_div_ticks) from it. */
-static float lfo_phase_at(uint32_t tick, note_div_t rate)
+static lfo_bank_entry_t *entry_of_synth(uint8_t lfo_synth)
 {
-    int32_t period = (int32_t)note_div_ticks(rate);
-    if (period <= 0) return 0.0f;
-    int32_t m = (int32_t)(tick - sequencer_core_bar_baseline_tick()) % period;
-    if (m < 0) m += period;
-    return (float)m / (float)period;
+    if (lfo_synth < LFO_SYNTH_BASE || lfo_synth >= LFO_SYNTH_BASE + LFO_SYNTH_COUNT) return NULL;
+    return &s_bank[lfo_synth - LFO_SYNTH_BASE];
 }
 
-/* One phase warp to the carrier (osc 0) of LFO synth n; time 0 = now. */
-static void lfo_warp_send(uint8_t n, float phase, uint32_t time)
+static seq_lfo_t source_fields_of(const seq_lfo_t *lfo)
 {
-    amy_event *e = amy_helpers_event_begin();
-    e->synth      = n;
-    e->osc        = 0;
-    e->phase_warp = phase;
-    if (time != 0u) e->time = time;
-    amy_helpers_event_send(e);
+    return (seq_lfo_t){
+        .enabled      = true,
+        .wave         = lfo->wave,
+        .rate         = lfo->rate,
+        .wobble_rate  = lfo->wobble_rate,
+        .wobble_depth = lfo->wobble_depth,
+        .wobble_reach = lfo->wobble_reach,
+    };
 }
 
-static void lfo_key_of(const seq_lfo_t *lfo, seq_lfo_t *key)
-{
-    memset(key, 0, sizeof(*key));
-    key->enabled   = true;
-    key->wave      = lfo->wave;
-    key->rate      = lfo->rate;
-    key->wob_rate  = lfo->wob_rate;
-    key->wob_depth = lfo->wob_depth;
-    key->wob_reach = lfo->wob_reach;
-}
-
-static bool lfo_key_eq(const seq_lfo_t *a, const seq_lfo_t *b)
+static bool same_source(const seq_lfo_t *a, const seq_lfo_t *b)
 {
     return a->wave == b->wave && a->rate == b->rate &&
-           a->wob_rate == b->wob_rate && a->wob_depth == b->wob_depth &&
-           a->wob_reach == b->wob_reach;
+           a->wobble_rate == b->wobble_rate && a->wobble_depth == b->wobble_depth &&
+           a->wobble_reach == b->wobble_reach;
+}
+
+static bool drifts_off_bar_grid(const seq_lfo_t *source, uint16_t bpm)
+{
+    bool wobble_swings_rate = source->wobble_depth > 0u &&
+                              source->wobble_reach != WOBBLE_REACH_DEPTH;
+    if (wobble_swings_rate) return true;
+    bool rate_is_capped = note_div_hz(source->rate, (float)bpm) > lfo_rate_to_capped_hz(source->rate, bpm);
+    return rate_is_capped;
+}
+
+static float bar_grid_phase(uint32_t tick, note_div_t rate)
+{
+    uint32_t cycle_ticks = note_div_ticks(rate);
+    return (float)sequencer_core_loop_pos(tick, cycle_ticks) / (float)cycle_ticks;
+}
+
+static void send_carrier_phase(uint8_t lfo_synth, float phase, uint32_t due_ms)
+{
+    amy_event *event = amy_helpers_event_begin();
+    event->synth      = lfo_synth;
+    event->osc        = CARRIER_OSC;
+    event->phase_warp = phase;
+    if (due_ms != WARP_NOW) event->time = due_ms;
+    amy_helpers_event_send(event);
+}
+
+static void create_lfo_synth(uint8_t lfo_synth, const seq_lfo_t *source, uint16_t bpm)
+{
+    amy_event *event = amy_helpers_event_begin();
+    event->synth          = lfo_synth;
+    event->num_voices     = 1;
+    event->oscs_per_voice = LFO_SYNTH_OSC_COUNT;
+    event->bus            = LFO_SYNTH_BUS;
+    event->synth_flags    = SYNTH_FLAGS_FREE_RUN_MOD;
+    amy_helpers_event_send(event);
+    voice_lfo_source_apply(lfo_synth, CARRIER_OSC, WOBBLE_OSC, source, bpm);
+}
+
+static void delete_lfo_synth(uint8_t lfo_synth)
+{
+    amy_event *event = amy_helpers_event_begin();
+    event->synth      = lfo_synth;
+    event->num_voices = 0;
+    event->bus        = LFO_SYNTH_BUS;
+    amy_helpers_event_send(event);
+}
+
+static lfo_bank_entry_t *find_entry_with_source(const seq_lfo_t *source)
+{
+    for (int i = 0; i < LFO_SYNTH_COUNT; i++)
+        if (s_bank[i].used && same_source(&s_bank[i].source, source)) return &s_bank[i];
+    return NULL;
+}
+
+static lfo_bank_entry_t *find_unused_entry(void)
+{
+    for (int i = 0; i < LFO_SYNTH_COUNT; i++)
+        if (!s_bank[i].used) return &s_bank[i];
+    return NULL;
+}
+
+static void lock_new_carrier_to_bar_grid(lfo_bank_entry_t *entry, uint16_t bpm)
+{
+    if (!sequencer_core_get_playing() || drifts_off_bar_grid(&entry->source, bpm)) return;
+    send_carrier_phase(entry_synth(entry),
+                       bar_grid_phase(sequencer_ticks(), entry->source.rate), WARP_NOW);
+    entry->warped           = true;
+    entry->last_warp_due_ms = amy_sysclock();
+}
+
+static uint8_t lfo_bank_acquire(const seq_lfo_t *lfo, uint16_t bpm)
+{
+    seq_lfo_t source = source_fields_of(lfo);
+
+    lfo_bank_entry_t *shared = find_entry_with_source(&source);
+    if (shared) {
+        shared->refs++;
+        shared->awaiting_free = false;
+        return entry_synth(shared);
+    }
+
+    lfo_bank_entry_t *created = find_unused_entry();
+    if (!created) return LFO_BANK_NONE;
+    create_lfo_synth(entry_synth(created), &source, bpm);
+    *created = (lfo_bank_entry_t){ .used = true, .refs = 1, .source = source };
+    lock_new_carrier_to_bar_grid(created, bpm);
+    return entry_synth(created);
+}
+
+static void lfo_bank_release(uint8_t lfo_synth)
+{
+    lfo_bank_entry_t *entry = entry_of_synth(lfo_synth);
+    if (!entry || !entry->used || entry->refs == 0u) return;
+    if (--entry->refs != 0u) return;
+
+    /* AMY resolves an event's osc on arrival: freed early, a scheduled warp hits the osc's next owner. */
+    uint32_t now_ms = amy_sysclock();
+    bool warp_still_due = entry->warped && AMY_TIME_GEQ(entry->last_warp_due_ms, now_ms);
+    entry->free_after_ms = warp_still_due ? entry->last_warp_due_ms : now_ms;
+    entry->awaiting_free = true;
+}
+
+static void schedule_warps_for_next_bar(void)
+{
+    uint32_t next_bar_tick = sequencer_core_next_bar_tick();
+    bool transport_playing = next_bar_tick != SEQ_TICK_NOW;
+    if (!transport_playing || next_bar_tick == s_last_warped_bar_tick) return;
+    uint32_t ticks_to_bar = next_bar_tick - sequencer_ticks();
+    if ((uint64_t)ticks_to_bar * amy_global.us_per_tick > BAR_WARP_LEAD_MAX_US) return;
+
+    uint32_t bar_ms = sequencer_core_tick_to_amy_ms(next_bar_tick);
+    uint16_t bpm    = sequencer_core_get_bpm();
+    for (int i = 0; i < LFO_SYNTH_COUNT; i++) {
+        lfo_bank_entry_t *entry = &s_bank[i];
+        if (!entry->used || entry->awaiting_free || drifts_off_bar_grid(&entry->source, bpm)) continue;
+        send_carrier_phase(entry_synth(entry),
+                           bar_grid_phase(next_bar_tick, entry->source.rate), bar_ms);
+        entry->warped           = true;
+        entry->last_warp_due_ms = bar_ms;
+    }
+    s_last_warped_bar_tick = next_bar_tick;
+}
+
+static void free_released_entries(void)
+{
+    uint32_t now_ms = amy_sysclock();
+    for (int i = 0; i < LFO_SYNTH_COUNT; i++) {
+        lfo_bank_entry_t *entry = &s_bank[i];
+        if (!entry->used || !entry->awaiting_free || AMY_TIME_GEQ(entry->free_after_ms, now_ms))
+            continue;
+        delete_lfo_synth(entry_synth(entry));
+        *entry = (lfo_bank_entry_t){0};
+    }
 }
 
 void lfo_bank_init(void)
@@ -94,188 +208,75 @@ void lfo_bank_init(void)
     memset(s_bank, 0, sizeof(s_bank));
 }
 
-uint8_t lfo_bank_acquire(const seq_lfo_t *lfo, uint16_t bpm)
-{
-    if (!lfo || !lfo->enabled) return LFO_BANK_NONE;
-    seq_lfo_t key;
-    lfo_key_of(lfo, &key);
-
-    int free_i = -1;
-    for (int i = 0; i < LFO_SYNTH_MAX; i++) {
-        lfo_bank_entry_t *en = &s_bank[i];
-        if (!en->used) {
-            if (free_i < 0) free_i = i;
-            continue;
-        }
-        if (lfo_key_eq(&en->src, &key)) {
-            en->refs++;
-            en->pending = false;   /* revive a released entry */
-            return (uint8_t)(LFO_SYNTH_BASE + i);
-        }
-    }
-    if (free_i < 0) return LFO_BANK_NONE;
-
-    lfo_bank_entry_t *en = &s_bank[free_i];
-    uint8_t n = (uint8_t)(LFO_SYNTH_BASE + free_i);
-    /* bus named: amy_helpers routes a synth-creating event with no bus via
-     * fx_bus_for_synth(), whose slot map ends below the bank. */
-    amy_event *e = amy_helpers_event_begin();
-    e->synth          = n;
-    e->num_voices     = 1;
-    e->oscs_per_voice = 2;
-    e->bus            = 0;
-    /* Advanced every block by AMY, not only while a consumer renders: a
-     * gated row would otherwise slow its LFO by its silent fraction. */
-    e->synth_flags    = SYNTH_FLAGS_FREE_RUN_MOD;
-    amy_helpers_event_send(e);
-    voice_lfo_source_apply(n, 0, 1, &key, bpm);
-
-    memset(en, 0, sizeof(*en));
-    en->used = true;
-    en->refs = 1;
-    en->src  = key;
-    /* Bar lock from the first block while the transport plays; the bar
-     * warps in lfo_bank_service() hold it there. */
-    if (sequencer_core_next_bar_tick() != 0u && !lfo_off_grid(&key, bpm)) {
-        lfo_warp_send(n, lfo_phase_at(sequencer_ticks(), key.rate), 0u);
-        en->warped       = true;
-        en->last_warp_ms = amy_sysclock();
-    }
-    return n;
-}
-
-void lfo_bank_release(uint8_t n)
-{
-    if (n == LFO_BANK_NONE || n < LFO_SYNTH_BASE ||
-        n >= LFO_SYNTH_BASE + LFO_SYNTH_MAX) return;
-    lfo_bank_entry_t *en = &s_bank[n - LFO_SYNTH_BASE];
-    if (!en->used || en->refs == 0u) return;
-    if (--en->refs != 0u) return;
-    uint32_t now = amy_sysclock();
-    en->free_after = now;
-    if (en->warped && AMY_TIME_GEQ(en->last_warp_ms, now))
-        en->free_after = en->last_warp_ms;
-    en->pending    = true;
-}
-
-/* Bar lock: when the next bar line falls inside the look-ahead, warp every
- * live, non-pending, lockable carrier (lfo_off_grid) to its grid phase at
- * that bar's AMY time, once per bar line. Nothing while the transport is
- * stopped. */
-static void lfo_bank_bar_warps(void)
-{
-    uint32_t next_bar = sequencer_core_next_bar_tick();
-    if (next_bar == 0u || next_bar == s_warped_bar) return;
-    uint32_t ahead = next_bar - sequencer_ticks();
-    if ((uint64_t)ahead * amy_global.us_per_tick > LFO_BANK_WARP_AHEAD_US) return;
-    uint32_t at  = sequencer_core_tick_to_amy_ms(next_bar);
-    uint16_t bpm = sequencer_core_get_bpm();
-    for (int i = 0; i < LFO_SYNTH_MAX; i++) {
-        lfo_bank_entry_t *en = &s_bank[i];
-        if (!en->used || en->pending || lfo_off_grid(&en->src, bpm)) continue;
-        lfo_warp_send((uint8_t)(LFO_SYNTH_BASE + i),
-                      lfo_phase_at(next_bar, en->src.rate), at);
-        en->warped       = true;
-        en->last_warp_ms = at;
-    }
-    s_warped_bar = next_bar;
-}
-
 void lfo_bank_service(void)
 {
-    lfo_bank_bar_warps();
-    uint32_t now = amy_sysclock();
-    for (int i = 0; i < LFO_SYNTH_MAX; i++) {
-        lfo_bank_entry_t *en = &s_bank[i];
-        if (!en->used || !en->pending || AMY_TIME_GEQ(en->free_after, now))
-            continue;
-        /* bus named, as on create: fx_bus_for_synth()'s slot map ends below
-         * the bank. */
-        amy_event *e = amy_helpers_event_begin();
-        e->synth      = (uint8_t)(LFO_SYNTH_BASE + i);
-        e->num_voices = 0;
-        e->bus        = 0;
-        amy_helpers_event_send(e);
-        memset(en, 0, sizeof(*en));
-    }
+    schedule_warps_for_next_bar();
+    free_released_entries();
 }
 
 void lfo_bank_set_bpm(uint16_t bpm)
 {
-    for (int i = 0; i < LFO_SYNTH_MAX; i++) {
+    for (int i = 0; i < LFO_SYNTH_COUNT; i++) {
         if (!s_bank[i].used) continue;
-        voice_lfo_source_set_rate((uint8_t)(LFO_SYNTH_BASE + i), 0, 1,
-                                  &s_bank[i].src, bpm);
+        voice_lfo_source_set_rate(entry_synth(&s_bank[i]), CARRIER_OSC, WOBBLE_OSC,
+                                  &s_bank[i].source, bpm);
     }
 }
 
-lfo_bind_t lfo_bank_bind(uint8_t synth, uint8_t slot,
-                         const lfo_target_map_t *map, const seq_lfo_t *lfo,
-                         uint16_t bpm, uint8_t *ref)
+bool lfo_bank_bind(uint8_t modulated_synth, uint8_t mod_slot,
+                   const lfo_target_map_t *map, const seq_lfo_t *lfo_or_disconnect,
+                   uint16_t bpm, uint8_t *held_lfo_synth)
 {
-    lfo_bind_t r = LFO_BIND_OFF;
-    if (lfo && lfo->enabled && lfo->targets) {
-        uint8_t n = lfo_bank_acquire(lfo, bpm);
-        if (n != LFO_BANK_NONE) {
-            voice_lfo_wire(synth, slot, map->voice_mask, map->pitch_mask,
-                           map->scan_mask, lfo, n);
-            lfo_bank_release(*ref);   /* after the acquire: see lfo_bank.h */
-            *ref = n;
-            return LFO_BIND_BANK;
-        }
-        r = LFO_BIND_FULL;
+    bool lfo_runs = lfo_or_disconnect && lfo_or_disconnect->enabled && lfo_or_disconnect->targets;
+    uint8_t lfo_synth = lfo_runs ? lfo_bank_acquire(lfo_or_disconnect, bpm) : LFO_BANK_NONE;
+    if (lfo_synth != LFO_BANK_NONE) {
+        voice_lfo_wire(modulated_synth, mod_slot, map, lfo_or_disconnect, lfo_synth);
+        lfo_bank_release(*held_lfo_synth);
+        *held_lfo_synth = lfo_synth;
+        return true;
     }
-    voice_lfo_wire(synth, slot, map->voice_mask, map->pitch_mask,
-                   map->scan_mask, NULL, LFO_BANK_NONE);
-    lfo_bank_unbind(ref);
-    return r;
+    voice_lfo_wire(modulated_synth, mod_slot, map, LFO_BANK_DISCONNECT, LFO_BANK_NONE);
+    lfo_bank_release_keep_wiring(held_lfo_synth);
+    return false;
 }
 
-void lfo_bank_unbind(uint8_t *ref)
+void lfo_bank_release_keep_wiring(uint8_t *held_lfo_synth)
 {
-    lfo_bank_release(*ref);
-    *ref = LFO_BANK_NONE;
+    lfo_bank_release(*held_lfo_synth);
+    *held_lfo_synth = LFO_BANK_NONE;
 }
 
-uint8_t lfo_bank_info(uint8_t i, uint16_t *refs, bool *pending, seq_lfo_t *key)
+uint8_t lfo_bank_info(uint8_t index, uint16_t *refs, bool *awaiting_free, seq_lfo_t *source)
 {
-    if (i >= LFO_SYNTH_MAX || !s_bank[i].used) return LFO_BANK_NONE;
-    if (refs)    *refs    = s_bank[i].refs;
-    if (pending) *pending = s_bank[i].pending;
-    if (key)     *key     = s_bank[i].src;
-    return (uint8_t)(LFO_SYNTH_BASE + i);
+    if (index >= LFO_SYNTH_COUNT || !s_bank[index].used) return LFO_BANK_NONE;
+    if (refs)          *refs          = s_bank[index].refs;
+    if (awaiting_free) *awaiting_free = s_bank[index].awaiting_free;
+    if (source)        *source        = s_bank[index].source;
+    return entry_synth(&s_bank[index]);
 }
 
-#else  /* !CONFIG_SEQ_LFO_SHARED: no bank, every consumer on its stepper */
+#else
 
 void lfo_bank_init(void) {}
-
-uint8_t lfo_bank_acquire(const seq_lfo_t *lfo, uint16_t bpm)
-{
-    (void)lfo; (void)bpm;
-    return LFO_BANK_NONE;
-}
-
-void lfo_bank_release(uint8_t n) { (void)n; }
 
 void lfo_bank_service(void) {}
 
 void lfo_bank_set_bpm(uint16_t bpm) { (void)bpm; }
 
-lfo_bind_t lfo_bank_bind(uint8_t synth, uint8_t slot,
-                         const lfo_target_map_t *map, const seq_lfo_t *lfo,
-                         uint16_t bpm, uint8_t *ref)
+bool lfo_bank_bind(uint8_t modulated_synth, uint8_t mod_slot,
+                   const lfo_target_map_t *map, const seq_lfo_t *lfo_or_disconnect,
+                   uint16_t bpm, uint8_t *held_lfo_synth)
 {
-    (void)synth; (void)slot; (void)map; (void)lfo; (void)bpm;
-    *ref = LFO_BANK_NONE;
-    return LFO_BIND_FULL;
+    (void)modulated_synth; (void)mod_slot; (void)map; (void)lfo_or_disconnect; (void)bpm;
+    *held_lfo_synth = LFO_BANK_NONE;
+    return false;
 }
 
-void lfo_bank_unbind(uint8_t *ref) { *ref = LFO_BANK_NONE; }
+void lfo_bank_release_keep_wiring(uint8_t *held_lfo_synth) { *held_lfo_synth = LFO_BANK_NONE; }
 
-uint8_t lfo_bank_info(uint8_t i, uint16_t *refs, bool *pending, seq_lfo_t *key)
+uint8_t lfo_bank_info(uint8_t index, uint16_t *refs, bool *awaiting_free, seq_lfo_t *source)
 {
-    (void)i; (void)refs; (void)pending; (void)key;
+    (void)index; (void)refs; (void)awaiting_free; (void)source;
     return LFO_BANK_NONE;
 }
 

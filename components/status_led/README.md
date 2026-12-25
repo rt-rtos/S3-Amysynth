@@ -23,14 +23,14 @@ attached.
 ## Architecture
 
 - `status_led.c`: the LED driver setup and the updater task.
-- `include/status_led.h`: the public API and its contract.
+- `include/status_led.h`: the public API.
 - Uses the `espressif/led_strip` managed component (RMT backend, one LED) and
   the `core_load` sampler from `components/diagnostics`.
 
 The updater is a low-priority task pinned to **core 0**, ticking at 100 ms for
 the blink animation. A core-load sample is taken only once per
 `CONFIG_AMYSYNTH_STATUS_LED_PERIOD_MS` window, so the steady-state cost is one
-`core_load_sample()` read of the per-core idle-hook counters per period (no
+`core_load_end_window()` read of the per-core idle-hook counters per period (no
 kernel critical section) plus the occasional 24-bit RMT frame. The alloc-failure hook runs in the context of whichever task's
 allocation failed and only sets an atomic flag; the burst itself is animated by
 the updater task.
@@ -38,7 +38,7 @@ the updater task.
 ```mermaid
 flowchart TD
     IDLE["IDLE0 / IDLE1 idle-hook counters<br/>(one increment per idle-loop pass)"]
-    SAMP["core_load_sample()<br/>components/diagnostics"]
+    SAMP["core_load_end_window()<br/>components/diagnostics"]
     TASK["status_led task (Core 0, prio 2)<br/>100 ms tick, sample once per period"]
     BAND["band select + hysteresis"]
     LED["led_strip (RMT) -> WS2812"]
@@ -51,10 +51,10 @@ flowchart TD
 
 ### Load measurement
 
-The displayed figure is **core 1's busy share from `core_load_sample()`**,
+The displayed figure is **core 1's busy share from `core_load_end_window()`**,
 which counts each core's idle-hook invocations against wall time between two
 samples and measures that idle rate against the highest one seen on the core
-(method, accuracy and obligations in `core_load.h`). Nothing in the render
+(`core_load.c`). Nothing in the render
 path is instrumented: the audio task, the DSP inner loops, and the USB write
 path are untouched by this component, so turning the indicator on cannot
 perturb what it measures. Because interrupts steal cycles from the idle loop,
@@ -70,12 +70,12 @@ Consequences worth knowing:
   section: the hook body is one counter increment, and enabling the LED
   selects no FreeRTOS option.
 - The figure is band-indicator grade and reads low until core 1 has had one
-  mostly-idle window since boot to calibrate against (`core_load.h`).
+  mostly-idle window since boot to calibrate against (`core_load.c`).
 - The first sample only captures a baseline (and registers the idle hooks)
   and reports nothing; the LED holds the green band until the second one
   lands.
-- This task is the only `core_load_sample()` caller. It republishes each
-  result through `core_load_last()`, which the DEV-menu CPU readout reads;
+- This task is the only `core_load_end_window()` caller. It republishes each
+  result through `core_load_last_window()`, which the DEV-menu CPU readout reads;
   with the LED disabled no sampler runs and that readout shows `--`.
 
 ### Contract
@@ -93,7 +93,6 @@ stubs.
 | Function | Purpose |
 | --- | --- |
 | `status_led_start()` | Create the LED driver, start the updater task, register the alloc hook |
-| `status_led_notify_alloc_failure()` | Request a blink burst; one atomic store, any task context (not ISR-safe) |
 
 ## Configuration
 

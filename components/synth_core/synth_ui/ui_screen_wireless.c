@@ -3,35 +3,24 @@
 #if CONFIG_SYNTH_WIRELESS
 
 #include "synth_ui/synth_ui_internal.h"
+#include "synth_ui/ui_menu_row.h"
 #include "radio_manager.h"
 #include "live_play.h"
 #include "patch_names.h"
+#include "seq_clamp.h"
 #include <stdio.h>
-
-/* ════════════════════════════════════════════════════════════════════════
- *  WIRELESS PAGE (BLE MIDI session)
- * ════════════════════════════════════════════════════════════════════════
- * Item model for the Wireless page of the menu overlay (page state and input
- * routing live in ui_screen_menu.c, mirroring the Projects/Chords pages).
- *
- * The BLE MIDI row only queues radio_manager_request_start/stop
- * (radio_manager.h). */
 
 enum {
     WI_BACK = 0,
-    WI_TOGGLE,     /* BLE MIDI on/off (session) */
-    WI_STATUS,     /* read-only session/connection status */
-    WI_SOURCE,     /* live slot browse group: WAVE / PATCH (click toggles) */
-    WI_PATCH,      /* live slot patch (encoder cycles while editing) */
-    WI_GLIDE,      /* live slot portamento, ms (encoder edits while editing) */
+    WI_BLE_MIDI,
+    WI_STATUS,
+    WI_SOURCE,
+    WI_PATCH,
+    WI_GLIDE,
     WI_COUNT
 };
 
 static menu_item_view_t s_items[WI_COUNT];
-
-void wireless_menu_reset(void)
-{
-}
 
 uint8_t wireless_menu_item_count(void)
 {
@@ -43,89 +32,93 @@ bool wireless_menu_item_is_back(uint8_t idx)
     return idx == WI_BACK;
 }
 
+static const char *session_text(radio_state_t state)
+{
+    switch (state) {
+        case RADIO_ACTIVE:     return "ON";
+        case RADIO_STARTING:
+        case RADIO_STOPPING:   return "..";
+        case RADIO_FAILED_RAM: return "NO RAM";
+        case RADIO_FAILED_ERR: return "ERR";
+        case RADIO_OFF:
+        default:               return "OFF";
+    }
+}
+
+static const char *connection_text(radio_state_t state)
+{
+    if (state == RADIO_ACTIVE) {
+        return radio_manager_connected() ? "connected" : "advertising";
+    }
+    return state == RADIO_FAILED_RAM ? "free RAM?" : "off";
+}
+
+static void format_patch(char *value)
+{
+    uint16_t patch = live_play_get_patch();
+    const char *name = patch_name_for(patch);
+    if (name) {
+        snprintf(value, MENU_VALUE_LEN, "%s", name);
+    } else {
+        snprintf(value, MENU_VALUE_LEN, "%u", (unsigned)patch);
+    }
+}
+
+static void format_glide(char *value)
+{
+    uint16_t glide_ms = live_play_get_glide_ms();
+    if (glide_ms == 0) {
+        snprintf(value, MENU_VALUE_LEN, "OFF");
+    } else {
+        snprintf(value, MENU_VALUE_LEN, "%ums", (unsigned)glide_ms);
+    }
+}
+
 const menu_item_view_t *wireless_menu_build_items(void)
 {
-    radio_state_t st = radio_manager_state();
+    radio_state_t state = radio_manager_state();
 
-    snprintf(s_items[WI_BACK].label, MENU_LABEL_LEN, "< Back");
-    s_items[WI_BACK].value[0] = '\0';
-
-    snprintf(s_items[WI_TOGGLE].label, MENU_LABEL_LEN, "BLE MIDI");
-    const char *tv;
-    switch (st) {
-        case RADIO_ACTIVE:     tv = "ON";     break;
-        case RADIO_STARTING:
-        case RADIO_STOPPING:   tv = "..";     break;
-        case RADIO_FAILED_RAM: tv = "NO RAM"; break;
-        case RADIO_FAILED_ERR: tv = "ERR";    break;
-        case RADIO_OFF:
-        default:               tv = "OFF";    break;
-    }
-    snprintf(s_items[WI_TOGGLE].value, MENU_VALUE_LEN, "%s", tv);
-
-    snprintf(s_items[WI_STATUS].label, MENU_LABEL_LEN, "Status");
-    const char *sv;
-    if (st == RADIO_ACTIVE) {
-        sv = radio_manager_connected() ? "connected" : "advertising";
-    } else if (st == RADIO_FAILED_RAM) {
-        sv = "free RAM?";
-    } else {
-        sv = "off";
-    }
-    snprintf(s_items[WI_STATUS].value, MENU_VALUE_LEN, "%s", sv);
-
-    snprintf(s_items[WI_SOURCE].label, MENU_LABEL_LEN, "Source");
-    snprintf(s_items[WI_SOURCE].value, MENU_VALUE_LEN, "%s",
-             live_play_get_wave_mode() ? "WAVE" : "PATCH");
+    menu_row_set_action(&s_items[WI_BACK], "< Back");
+    menu_row_set(&s_items[WI_BLE_MIDI], "BLE MIDI", "%s", session_text(state));
+    menu_row_set(&s_items[WI_STATUS], "Status", "%s", connection_text(state));
+    menu_row_set(&s_items[WI_SOURCE], "Source", "%s", live_play_get_wave_group_selected() ? "WAVE" : "PATCH");
 
     snprintf(s_items[WI_PATCH].label, MENU_LABEL_LEN, "Patch");
-    {
-        uint16_t patch = live_play_get_patch();
-        const char *name = patch_name_for(patch);
-        if (name) {
-            snprintf(s_items[WI_PATCH].value, MENU_VALUE_LEN, "%s", name);
-        } else {
-            snprintf(s_items[WI_PATCH].value, MENU_VALUE_LEN, "%u",
-                     (unsigned)patch);
-        }
-    }
+    format_patch(s_items[WI_PATCH].value);
 
     snprintf(s_items[WI_GLIDE].label, MENU_LABEL_LEN, "Glide");
-    {
-        uint16_t g = live_play_get_glide_ms();
-        if (g == 0) {
-            snprintf(s_items[WI_GLIDE].value, MENU_VALUE_LEN, "OFF");
-        } else {
-            snprintf(s_items[WI_GLIDE].value, MENU_VALUE_LEN, "%ums",
-                     (unsigned)g);
-        }
-    }
+    format_glide(s_items[WI_GLIDE].value);
 
     return s_items;
 }
 
-/* Click on item idx. Returns the desired seq_state.menu_editing value (the
- * menu router feeds it back), matching the Chords/Projects click contract. */
+static void toggle_radio_session(void)
+{
+    if (radio_manager_state() == RADIO_ACTIVE) {
+        radio_manager_request_stop();
+    } else {
+        radio_manager_request_start();
+    }
+}
+
 bool wireless_menu_handle_click(uint8_t idx)
 {
-    if (idx == WI_TOGGLE) {
-        radio_state_t st = radio_manager_state();
-        if (st == RADIO_ACTIVE) {
-            radio_manager_request_stop();
-        } else {
-            radio_manager_request_start();
-        }
-        return false;
+    bool editing_after_click = false;
+    switch (idx) {
+        case WI_BLE_MIDI:
+            toggle_radio_session();
+            break;
+        case WI_SOURCE:
+            live_play_set_wave_group_selected(!live_play_get_wave_group_selected());
+            break;
+        case WI_PATCH:
+        case WI_GLIDE:
+            editing_after_click = !ui_state.menu_editing;
+            break;
+        default:
+            break;
     }
-    if (idx == WI_SOURCE) {
-        /* Immediate toggle, no edit mode - the two-state row pattern. */
-        live_play_set_wave_mode(!live_play_get_wave_mode());
-        return false;
-    }
-    if (idx == WI_PATCH || idx == WI_GLIDE) {
-        return !seq_state.menu_editing;   /* click in, click out */
-    }
-    return false;
+    return editing_after_click;
 }
 
 void wireless_menu_edit_value(uint8_t idx, int delta)
@@ -133,11 +126,9 @@ void wireless_menu_edit_value(uint8_t idx, int delta)
     if (idx == WI_PATCH) {
         synth_ui_cycle_live_patch(delta);
     } else if (idx == WI_GLIDE) {
-        int g = (int)live_play_get_glide_ms() + delta;   /* 1 ms per detent */
-        if (g < 0) g = 0;
-        if (g > (int)LIVE_PLAY_GLIDE_MAX_MS) g = (int)LIVE_PLAY_GLIDE_MAX_MS;
-        live_play_set_glide_ms((uint16_t)g);
+        int glide_ms = (int)live_play_get_glide_ms() + delta;
+        live_play_set_glide_ms(SEQ_CLAMP_U16(glide_ms, 0, LIVE_PLAY_GLIDE_MAX_MS));
     }
 }
 
-#endif /* CONFIG_SYNTH_WIRELESS */
+#endif

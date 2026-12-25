@@ -10,119 +10,123 @@
 
 static const char *TAG = "i2c_u8g2";
 
-// Use component-level Kconfig values.
-#define I2C_MASTER_NUM CONFIG_I2C_U8G2_I2C_PORT
-#define I2C_MASTER_SDA_IO CONFIG_I2C_U8G2_SDA_GPIO
-#define I2C_MASTER_SCL_IO CONFIG_I2C_U8G2_SCL_GPIO
-#define I2C_FREQ_HZ CONFIG_I2C_U8G2_FREQ_HZ
-#define I2C_DISPLAY_ADDRESS CONFIG_I2C_U8G2_DISPLAY_ADDRESS
+#define TRANSFER_BUFFER_BYTES         132
+#define FAILED_TRANSFERS_UNTIL_ABSENT 8
+#define REPROBE_INTERVAL_MS           5000
+#define REPROBE_TIMEOUT_MS            50
+#define BOOT_PROBE_TIMEOUT_MS         100
+#define PANEL_SETTLE_MS               10
+#define GLITCH_FILTER_CLOCK_CYCLES    7
+#define I2C_HALF_PERIOD_AT_100KHZ_US  5
 
 static i2c_u8g2_handle_t *s_active_handle = NULL;
 static i2c_master_bus_handle_t s_i2c_bus_handle = NULL;
 static i2c_master_dev_handle_t s_display_dev_handle = NULL;
-static uint32_t s_scl_speed_hz = 0;
-static uint16_t s_timeout_ms = 1000;
-static uint8_t s_device_address = 0x3C;
-/* Presence state machine. Probed at init; with no panel on the bus every
- * transfer NACKs after a multi-ms timeout, so a headless board would burn
- * Core-0 time and spam the log on every frame flush. When absent, transfers
- * become silent no-ops (u8g2 keeps rendering into its buffer only) and
- * i2c_u8g2_service() re-probes sparsely - a panel that appears or recovers
- * is re-initialized in place, so neither a boot-time glitch nor a mid-run
- * wedge is terminal. Demotion: I2C_U8G2_FAIL_LIMIT consecutive transfer
- * failures flip present->absent (bounds the error spam and joins the same
- * recovery loop). */
-#define I2C_U8G2_FAIL_LIMIT     8
-#define I2C_U8G2_RETRY_MS       5000
-static bool s_display_present = true;
-static uint8_t s_consec_fail = 0;
-static TickType_t s_next_retry = 0;
+static uint32_t s_scl_speed_hz;
+static uint16_t s_timeout_ms;
+static uint8_t s_device_address;
 
-static inline i2c_u8g2_handle_t *i2c_u8g2_handle_from_u8x8(u8x8_t *u8x8)
+static uint8_t s_transfer[TRANSFER_BUFFER_BYTES];
+static uint8_t s_transfer_len;
+
+static bool s_transfers_enabled = true;
+static uint8_t s_consecutive_failures = 0;
+static TickType_t s_next_probe_tick = 0;
+
+static bool attach_display_to_bus(void)
 {
-    (void)u8x8;
-    return s_active_handle;
+    const i2c_device_config_t dev_config = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = s_device_address,
+        .scl_speed_hz = s_scl_speed_hz,
+        .scl_wait_us = 0,
+        .flags.disable_ack_check = false,
+    };
+
+    esp_err_t ret = i2c_master_bus_add_device(s_i2c_bus_handle, &dev_config, &s_display_dev_handle);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to add display device to I2C bus (%s)", esp_err_to_name(ret));
+        return false;
+    }
+    if (s_active_handle != NULL) {
+        s_active_handle->display_dev_handle = s_display_dev_handle;
+    }
+
+    ESP_LOGI(TAG, "I2C master driver initialized successfully");
+    return true;
+}
+
+static bool append_to_transfer(const uint8_t *bytes, uint8_t count)
+{
+    for (size_t i = 0; i < count; ++i) {
+        if (s_transfer_len >= sizeof(s_transfer)) {
+            ESP_LOGE(TAG, "U8G2 transfer buffer overflow (%u >= %u)",
+                     (unsigned int)s_transfer_len,
+                     (unsigned int)sizeof(s_transfer));
+            return false;
+        }
+        s_transfer[s_transfer_len++] = bytes[i];
+    }
+    return true;
+}
+
+static void schedule_next_probe(TickType_t now)
+{
+    s_next_probe_tick = now + pdMS_TO_TICKS(REPROBE_INTERVAL_MS);
+}
+
+static void handle_failed_transfer(void)
+{
+    if (++s_consecutive_failures >= FAILED_TRANSFERS_UNTIL_ABSENT) {
+        s_transfers_enabled = false;
+        schedule_next_probe(xTaskGetTickCount());
+        ESP_LOGW(TAG, "display unresponsive (%u consecutive failures); "
+                      "suspending transfers, retrying every %u ms",
+                 (unsigned)s_consecutive_failures, (unsigned)REPROBE_INTERVAL_MS);
+    }
+    display_flush_invalidate();
+}
+
+static bool send_transfer(void)
+{
+    if (!s_transfers_enabled || s_transfer_len == 0 || s_display_dev_handle == NULL) {
+        return true;
+    }
+
+    esp_err_t ret = i2c_master_transmit(s_display_dev_handle, s_transfer, s_transfer_len, s_timeout_ms);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "I2C transfer failed (%s)", esp_err_to_name(ret));
+        handle_failed_transfer();
+        return false;
+    }
+    s_consecutive_failures = 0;
+    return true;
 }
 
 static uint8_t i2c_u8g2_byte_cb(u8x8_t *u8x8, uint8_t msg, uint8_t arg_int, void *arg_ptr)
 {
     (void)u8x8;
-    static uint8_t buffer[I2C_U8G2_TX_BUFFER_SIZE];
-    static uint8_t buf_idx;
 
     switch (msg) {
-    case U8X8_MSG_BYTE_INIT: {
-        i2c_device_config_t dev_config = {
-            .dev_addr_length = I2C_ADDR_BIT_LEN_7,
-            .device_address = s_device_address,
-            .scl_speed_hz = s_scl_speed_hz,
-            .scl_wait_us = 0,
-            .flags.disable_ack_check = false,
-        };
-
-        esp_err_t ret = i2c_master_bus_add_device(s_i2c_bus_handle, &dev_config,
-                                                  &s_display_dev_handle);
-        if (ret != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to add display device to I2C bus (%s)", esp_err_to_name(ret));
-            return 0;
-        }
-
-        i2c_u8g2_handle_t *handle = i2c_u8g2_handle_from_u8x8(u8x8);
-        if (handle != NULL) {
-            handle->display_dev_handle = s_display_dev_handle;
-        }
-
-        ESP_LOGI(TAG, "I2C master driver initialized successfully");
-        break;
-    }
+    case U8X8_MSG_BYTE_INIT:
+        return attach_display_to_bus();
 
     case U8X8_MSG_BYTE_START_TRANSFER:
-        buf_idx = 0;
-        break;
+        s_transfer_len = 0;
+        return true;
 
     case U8X8_MSG_BYTE_SET_DC:
-        break;
+        return true;
 
     case U8X8_MSG_BYTE_SEND:
-        for (size_t i = 0; i < arg_int; ++i) {
-            if (buf_idx >= sizeof(buffer)) {
-                ESP_LOGE(TAG, "U8G2 transfer buffer overflow (%u >= %u)",
-                         (unsigned int)buf_idx,
-                         (unsigned int)sizeof(buffer));
-                return 0;
-            }
-            buffer[buf_idx++] = *((uint8_t *)arg_ptr + i);
-        }
-        break;
+        return append_to_transfer(arg_ptr, arg_int);
 
     case U8X8_MSG_BYTE_END_TRANSFER:
-        if (!s_display_present) {
-            break;              /* absent panel: discard, report success */
-        }
-        if (buf_idx > 0 && s_display_dev_handle != NULL) {
-            esp_err_t ret = i2c_master_transmit(s_display_dev_handle, buffer, buf_idx, s_timeout_ms);
-            if (ret != ESP_OK) {
-                ESP_LOGE(TAG, "I2C transfer failed (%s)", esp_err_to_name(ret));
-                if (++s_consec_fail >= I2C_U8G2_FAIL_LIMIT) {
-                    s_display_present = false;
-                    s_next_retry = xTaskGetTickCount() + pdMS_TO_TICKS(I2C_U8G2_RETRY_MS);
-                    ESP_LOGW(TAG, "display unresponsive (%u consecutive failures); "
-                                  "suspending transfers, retrying every %u ms",
-                             (unsigned)s_consec_fail, (unsigned)I2C_U8G2_RETRY_MS);
-                }
-                /* Panel RAM no longer matches the flush shadow. */
-                display_flush_invalidate();
-                return 0;
-            }
-            s_consec_fail = 0;
-        }
-        break;
+        return send_transfer();
 
     default:
-        return 0;
+        return false;
     }
-
-    return 1;
 }
 
 static uint8_t i2c_u8g2_gpio_and_delay_cb(u8x8_t *u8x8, uint8_t msg,
@@ -134,51 +138,86 @@ static uint8_t i2c_u8g2_gpio_and_delay_cb(u8x8_t *u8x8, uint8_t msg,
     switch (msg) {
     case U8X8_MSG_GPIO_AND_DELAY_INIT:
         ESP_LOGI(TAG, "GPIO and delay initialization completed");
-        break;
+        return true;
 
     case U8X8_MSG_DELAY_MILLI:
         vTaskDelay(pdMS_TO_TICKS(arg_int));
-        break;
+        return true;
 
     case U8X8_MSG_DELAY_10MICRO:
         esp_rom_delay_us(arg_int * 10);
-        break;
+        return true;
 
     case U8X8_MSG_DELAY_100NANO:
         __asm__ __volatile__("nop");
-        break;
+        return true;
 
-    case U8X8_MSG_DELAY_I2C:
-        if (arg_int == 0) {
-            return 1;
+    case U8X8_MSG_DELAY_I2C: {
+        const uint8_t bus_clock_100khz = arg_int;
+        if (bus_clock_100khz != 0) {
+            esp_rom_delay_us(I2C_HALF_PERIOD_AT_100KHZ_US / bus_clock_100khz);
         }
-        esp_rom_delay_us(5 / arg_int);
-        break;
-
-    case U8X8_MSG_GPIO_RESET:
-        break;
-
-    default:
-        return 0;
+        return true;
     }
 
-    return 1;
+    case U8X8_MSG_GPIO_RESET:
+        return true;
+
+    default:
+        return false;
+    }
 }
 
 i2c_u8g2_config_t i2c_u8g2_config_default(void)
 {
     i2c_u8g2_config_t config = {
-        .i2c_port = (i2c_port_num_t)I2C_MASTER_NUM,
-        .sda_io_num = (gpio_num_t)I2C_MASTER_SDA_IO,
-        .scl_io_num = (gpio_num_t)I2C_MASTER_SCL_IO,
-        .scl_speed_hz = I2C_FREQ_HZ,
+        .i2c_port = (i2c_port_num_t)CONFIG_I2C_U8G2_I2C_PORT,
+        .sda_io_num = (gpio_num_t)CONFIG_I2C_U8G2_SDA_GPIO,
+        .scl_io_num = (gpio_num_t)CONFIG_I2C_U8G2_SCL_GPIO,
+        .scl_speed_hz = CONFIG_I2C_U8G2_FREQ_HZ,
         .timeout_ms = CONFIG_I2C_U8G2_TIMEOUT_MS,
-        .device_address = I2C_DISPLAY_ADDRESS,
+        .device_address = CONFIG_I2C_U8G2_DISPLAY_ADDRESS,
         .enable_internal_pullup = CONFIG_I2C_U8G2_INTERNAL_PULLUP,
         .rotation = U8G2_R0,
         .setup_fn = NULL,
     };
     return config;
+}
+
+static esp_err_t create_bus(const i2c_u8g2_config_t *config)
+{
+    const i2c_master_bus_config_t bus_config = {
+        .i2c_port = config->i2c_port,
+        .sda_io_num = config->sda_io_num,
+        .scl_io_num = config->scl_io_num,
+        .clk_source = I2C_CLK_SRC_DEFAULT,
+        .glitch_ignore_cnt = GLITCH_FILTER_CLOCK_CYCLES,
+        .intr_priority = 0,
+        .trans_queue_depth = 0,
+        .flags.enable_internal_pullup = config->enable_internal_pullup,
+    };
+    return i2c_new_master_bus(&bus_config, &s_i2c_bus_handle);
+}
+
+static bool panel_answers(int timeout_ms)
+{
+    return i2c_master_probe(s_i2c_bus_handle, s_device_address, timeout_ms) == ESP_OK;
+}
+
+static void init_and_wake_panel(u8g2_t *u8g2)
+{
+    const uint8_t power_save_off = 0;
+    u8g2_InitDisplay(u8g2);
+    u8g2_SetPowerSave(u8g2, power_save_off);
+}
+
+static void show_boot_message(u8g2_t *u8g2)
+{
+    u8g2_ClearBuffer(u8g2);
+    u8g2_SetFont(u8g2, u8g2_font_6x10_tf);
+    u8g2_DrawStr(u8g2, 0, 12, "Init OK");
+    u8g2_SendBuffer(u8g2);
+    ESP_LOGI(TAG, "Test draw completed");
 }
 
 esp_err_t i2c_u8g2_init(i2c_u8g2_handle_t *handle, const i2c_u8g2_config_t *config)
@@ -191,65 +230,31 @@ esp_err_t i2c_u8g2_init(i2c_u8g2_handle_t *handle, const i2c_u8g2_config_t *conf
                         "device_address must be 7-bit");
 
     memset(handle, 0, sizeof(*handle));
-    handle->timeout_ms = config->timeout_ms;
-    handle->scl_speed_hz = config->scl_speed_hz;
-    handle->device_address = config->device_address;
-
     s_timeout_ms = config->timeout_ms;
     s_scl_speed_hz = config->scl_speed_hz;
     s_device_address = config->device_address;
 
-    i2c_master_bus_config_t bus_config = {
-        .i2c_port = config->i2c_port,
-        .sda_io_num = config->sda_io_num,
-        .scl_io_num = config->scl_io_num,
-        .clk_source = I2C_CLK_SRC_DEFAULT,
-        .glitch_ignore_cnt = 7,
-        .intr_priority = 0,
-        .trans_queue_depth = 0,
-        .flags.enable_internal_pullup = config->enable_internal_pullup,
-    };
-
-    ESP_RETURN_ON_ERROR(i2c_new_master_bus(&bus_config, &s_i2c_bus_handle),
-                        TAG, "Failed to create I2C master bus");
-
-    /* Brief delay to allow display to stabilize after bus init */
-    vTaskDelay(pdMS_TO_TICKS(10));
-
-    /* Initial presence probe (state machine above). u8g2 setup continues
-     * either way so callers can keep drawing into the buffer; only the wire
-     * traffic is skipped. */
-    s_display_present =
-        (i2c_master_probe(s_i2c_bus_handle, config->device_address, 100) == ESP_OK);
-    if (!s_display_present) {
-        s_next_retry = xTaskGetTickCount() + pdMS_TO_TICKS(I2C_U8G2_RETRY_MS);
-        ESP_LOGW(TAG, "no display at 0x%02X; rendering to buffer only",
-                 (unsigned)config->device_address);
-    }
-
+    ESP_RETURN_ON_ERROR(create_bus(config), TAG, "Failed to create I2C master bus");
     handle->i2c_bus_handle = s_i2c_bus_handle;
 
-    i2c_u8g2_setup_fn_t setup_fn = config->setup_fn;
-    if (setup_fn == NULL) {
-        setup_fn = u8g2_Setup_ssd1315_i2c_128x64_noname_f;
+    vTaskDelay(pdMS_TO_TICKS(PANEL_SETTLE_MS));
+
+    s_transfers_enabled = panel_answers(BOOT_PROBE_TIMEOUT_MS);
+    if (!s_transfers_enabled) {
+        schedule_next_probe(xTaskGetTickCount());
+        ESP_LOGW(TAG, "no display at 0x%02X; rendering to buffer only",
+                 (unsigned)s_device_address);
     }
 
-    setup_fn(&handle->u8g2,
-             config->rotation != NULL ? config->rotation : U8G2_R0,
-             i2c_u8g2_byte_cb,
-             i2c_u8g2_gpio_and_delay_cb);
-
+    u8g2_t *u8g2 = &handle->u8g2;
+    const u8g2_cb_t *rotation = config->rotation != NULL ? config->rotation : U8G2_R0;
+    const i2c_u8g2_setup_fn_t setup_fn =
+        config->setup_fn != NULL ? config->setup_fn : u8g2_Setup_ssd1315_i2c_128x64_noname_f;
+    setup_fn(u8g2, rotation, i2c_u8g2_byte_cb, i2c_u8g2_gpio_and_delay_cb);
     s_active_handle = handle;
 
-    u8g2_InitDisplay(&handle->u8g2);
-    u8g2_SetPowerSave(&handle->u8g2, 0);
-
-    /* Test draw to verify I2C communication works */
-    u8g2_ClearBuffer(&handle->u8g2);
-    u8g2_SetFont(&handle->u8g2, u8g2_font_6x10_tf);
-    u8g2_DrawStr(&handle->u8g2, 0, 12, "Init OK");
-    u8g2_SendBuffer(&handle->u8g2);
-    ESP_LOGI(TAG, "Test draw completed");
+    init_and_wake_panel(u8g2);
+    show_boot_message(u8g2);
     display_flush_init();
 
     handle->initialized = true;
@@ -290,33 +295,32 @@ u8g2_t *i2c_u8g2_get_u8g2(i2c_u8g2_handle_t *handle)
     return &handle->u8g2;
 }
 
-bool i2c_u8g2_service(void)
+static bool next_probe_due(TickType_t now)
 {
-    if (s_display_present || s_active_handle == NULL || s_i2c_bus_handle == NULL) {
-        return false;
-    }
-    TickType_t now = xTaskGetTickCount();
-    if ((int32_t)(now - s_next_retry) < 0) {
-        return false;
-    }
-    s_next_retry = now + pdMS_TO_TICKS(I2C_U8G2_RETRY_MS);
+    return (int32_t)(now - s_next_probe_tick) >= 0;
+}
 
-    /* NACK on an absent panel resolves in the address phase - this is tens
-     * of microseconds, not a timeout wait. */
-    if (i2c_master_probe(s_i2c_bus_handle, s_device_address, 50) != ESP_OK) {
+bool i2c_u8g2_reattach_if_back(void)
+{
+    if (s_transfers_enabled || s_active_handle == NULL || s_i2c_bus_handle == NULL) {
+        return false;
+    }
+    const TickType_t now = xTaskGetTickCount();
+    if (!next_probe_due(now)) {
+        return false;
+    }
+    schedule_next_probe(now);
+
+    if (!panel_answers(REPROBE_TIMEOUT_MS)) {
         return false;
     }
 
-    /* Panel answered: run the full init (a panel that missed or lost init has
-     * no charge pump or addressing state). Present must flip first so the
-     * init transfers reach the wire; the failure counter demotes it again if
-     * the panel vanishes mid-init. */
-    s_display_present = true;
-    s_consec_fail = 0;
-    u8g2_InitDisplay(&s_active_handle->u8g2);
-    u8g2_SetPowerSave(&s_active_handle->u8g2, 0);
-    if (!s_display_present) {
-        return false;           /* vanished mid-init; demoted again */
+    s_transfers_enabled = true;
+    s_consecutive_failures = 0;
+    init_and_wake_panel(&s_active_handle->u8g2);
+    const bool lost_during_init = !s_transfers_enabled;
+    if (lost_during_init) {
+        return false;
     }
     ESP_LOGI(TAG, "display attached at 0x%02X; reinitialized",
              (unsigned)s_device_address);

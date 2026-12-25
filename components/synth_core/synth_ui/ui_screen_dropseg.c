@@ -2,36 +2,32 @@
 #include "synth_ui.h"
 #include "drop_core.h"
 #include "display_dropseg.h"
-#include "seq_core_config.h"  /* velocity range */
+#include "seq_core_config.h"
 #include "seq_clamp.h"
 
-/* ════════════════════════════════════════════════════════════════════════
- *  Ball drop segment popup - per-segment pitch offset / velocity
- * ════════════════════════════════════════════════════════════════════════
- * Addressed by the cell the drop cursor was on at open, not by segment index:
- * drop_remove_seg() moves the tail of the dense segment array, so an index
- * would slide onto a neighbour. Opened from the gesture dispatcher; controls
- * are in CONTROLS.md. */
+#define VELOCITY_PERCENT_PER_DETENT 5
 
-static bool    s_ds_active  = false;
-static uint8_t s_ds_col     = 0;
-static uint8_t s_ds_row     = 0;
-static uint8_t s_ds_field   = DS_FIELD_PITCH;
-static bool    s_ds_editing = false;
+static bool    s_opened      = false;
+static uint8_t s_segment_col = 0;
+static uint8_t s_segment_row = 0;
+static uint8_t s_field       = DS_FIELD_PITCH;
+static bool    s_adjusting   = false;
+
+static bool get_segment(drop_seg_t *out)
+{
+    return drop_get_seg_at(s_segment_col, s_segment_row, out);
+}
 
 bool synth_ui_dropseg_is_active(void)
 {
-    if (!s_ds_active) return false;
-    if (seq_state.ui_mode == UI_MODE_DROP && !seq_state.menu_open &&
-        drop_find_seg(s_ds_col, s_ds_row) >= 0) {
-        return true;
+    if (!s_opened) return false;
+    bool visible = ui_state.ui_mode == UI_MODE_DROP && !ui_state.menu_open &&
+                   drop_find_seg(s_segment_col, s_segment_row) >= 0;
+    if (!visible) {
+        s_opened    = false;
+        s_adjusting = false;
     }
-    /* Latched only while it can be seen: leaving the screen, opening the
-     * menu or losing the segment closes it, so a later visit to the drop
-     * screen never finds it open again. */
-    s_ds_active  = false;
-    s_ds_editing = false;
-    return false;
+    return visible;
 }
 
 void synth_ui_dropseg_open(void)
@@ -40,74 +36,80 @@ void synth_ui_dropseg_open(void)
     if (!synth_ui_drop_cursor_cell(&col, &row) || drop_find_seg(col, row) < 0) {
         return;
     }
-    s_ds_active  = true;
-    s_ds_col     = col;
-    s_ds_row     = row;
-    s_ds_field   = DS_FIELD_PITCH;
-    s_ds_editing = false;
-    s_force_redraw = true;
+    s_opened        = true;
+    s_segment_col   = col;
+    s_segment_row   = row;
+    s_field         = DS_FIELD_PITCH;
+    s_adjusting     = false;
+    ui_force_redraw = true;
 }
 
 void synth_ui_dropseg_close(void)
 {
-    s_ds_active  = false;
-    s_ds_editing = false;
-    s_force_redraw = true;
+    s_opened        = false;
+    s_adjusting     = false;
+    ui_force_redraw = true;
 }
 
 bool synth_ui_dropseg_handle_button(void)
 {
-    if (!s_ds_active) return false;
-    s_ds_editing = !s_ds_editing;
-    s_force_redraw = true;
+    if (!s_opened) return false;
+    s_adjusting = !s_adjusting;
+    ui_force_redraw = true;
     return true;
+}
+
+static void select_neighbour_field(long delta)
+{
+    if (delta > 0)      s_field = (uint8_t)((s_field + 1u) % DS_FIELD_COUNT);
+    else if (delta < 0) s_field = (uint8_t)((s_field + DS_FIELD_COUNT - 1u) % DS_FIELD_COUNT);
+}
+
+static void adjust_selected_field(drop_seg_t *seg, int detents)
+{
+    if (s_field == DS_FIELD_PITCH) {
+        int semitones = (int)seg->pitch_ofs + detents;
+        seg->pitch_ofs = (int8_t)SEQ_CLAMP_INT(semitones, -SEQ_STEP_PITCH_OFS_MAX,
+                                               SEQ_STEP_PITCH_OFS_MAX);
+    } else {
+        int percent = (int)seg->vel_adj_pct + detents * VELOCITY_PERCENT_PER_DETENT;
+        seg->vel_adj_pct = (int8_t)SEQ_CLAMP_INT(percent, -SEQ_STEP_VEL_ADJ_PCT_MAX, SEQ_STEP_VEL_ADJ_PCT_MAX);
+    }
 }
 
 bool synth_ui_dropseg_handle_encoder(long delta)
 {
-    if (!s_ds_active) return false;
-    if (!s_ds_editing) {
-        /* Navigate: one field per event, direction only. */
-        if (delta > 0)      s_ds_field = (uint8_t)((s_ds_field + 1u) % DS_FIELD_COUNT);
-        else if (delta < 0) s_ds_field = (uint8_t)((s_ds_field + DS_FIELD_COUNT - 1u) % DS_FIELD_COUNT);
-        s_force_redraw = true;
-        return true;
-    }
-    int idx = drop_find_seg(s_ds_col, s_ds_row);
-    drop_seg_t s;
-    if (idx < 0 || !drop_get_seg((uint8_t)idx, &s)) {
-        synth_ui_dropseg_close();
-        return true;
-    }
-    int d = (int)delta;
-    if (s_ds_field == DS_FIELD_PITCH) {
-        int v = (int)s.pitch_ofs + d;
-        s.pitch_ofs = (int8_t)SEQ_CLAMP_INT(v, -SEQ_STEP_PITCH_OFS_MAX, SEQ_STEP_PITCH_OFS_MAX);
+    if (!s_opened) return false;
+    if (s_adjusting) {
+        drop_seg_t seg;
+        if (!get_segment(&seg)) {
+            synth_ui_dropseg_close();
+            return true;
+        }
+        adjust_selected_field(&seg, (int)delta);
+        (void)drop_set_seg(&seg);
     } else {
-        int v = (int)s.vel_adj + d * 5;
-        s.vel_adj = (int8_t)SEQ_CLAMP_INT(v, -SEQ_STEP_VEL_ADJ_MAX, SEQ_STEP_VEL_ADJ_MAX);
+        select_neighbour_field(delta);
     }
-    (void)drop_set_seg(&s);
-    s_force_redraw = true;
+    ui_force_redraw = true;
     return true;
 }
 
 void dropseg_build_view(dropseg_view_t *out)
 {
-    drop_seg_t s = { 0 };
-    int idx = drop_find_seg(s_ds_col, s_ds_row);
-    if (idx >= 0) (void)drop_get_seg((uint8_t)idx, &s);
+    drop_seg_t seg = { 0 };
+    (void)get_segment(&seg);
 
-    out->col       = s_ds_col;
-    out->row       = s_ds_row;
-    out->field     = s_ds_field;
-    out->editing   = s_ds_editing ? 1u : 0u;
-    out->pitch_ofs = s.pitch_ofs;
-    out->vel_adj   = s.vel_adj;
+    out->col       = s_segment_col;
+    out->row       = s_segment_row;
+    out->field     = s_field;
+    out->editing   = s_adjusting ? 1u : 0u;
+    out->pitch_ofs = seg.pitch_ofs;
+    out->vel_adj   = seg.vel_adj_pct;
 }
 
-uint32_t dropseg_view_signature(dropseg_view_t *out)
+uint32_t dropseg_view_build_and_hash(dropseg_view_t *out)
 {
     dropseg_build_view(out);
-    return fnv1a_bytes(FNV1A_OFFSET, out, sizeof(*out));
+    return FNV1A_VALUE(FNV1A_OFFSET, *out);
 }

@@ -10,13 +10,12 @@ config AMYSYNTH_STATUS_LED
         hysteresis at the band edges. The LED is only rewritten when the
         band changes, so steady-state cost is one load sample per period.
 
-        The load metric is core_load_sample() in the diagnostics
+        The load metric is core_load_end_window() in the diagnostics
         component: idle-hook invocation counting, one counter increment
         per idle-loop pass - no kernel critical sections. (Its
         uxTaskGetSystemState() predecessor masked interrupts for the task
-        walk and caused 1-2 ms USB audio holes on the 1 s sample grid;
-        see core_load.h. This option no longer selects any FreeRTOS
-        stats machinery.)
+        walk and caused 1-2 ms USB audio holes on the 1 s sample grid.
+        This option no longer selects any FreeRTOS stats machinery.)
 
 config AMYSYNTH_STATUS_LED_GPIO
     int "LED data GPIO"

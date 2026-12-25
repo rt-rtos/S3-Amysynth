@@ -7,23 +7,7 @@
 extern "C" {
 #endif
 
-#ifndef CONFIG_SEQ_MELODIC_ENV_EG0_TYPE
-#define CONFIG_SEQ_MELODIC_ENV_EG0_TYPE 0
-#endif
-#ifndef CONFIG_SEQ_MELODIC_ENV_ATTACK_MS
-#define CONFIG_SEQ_MELODIC_ENV_ATTACK_MS 4
-#endif
-#ifndef CONFIG_SEQ_MELODIC_ENV_DECAY_MS
-#define CONFIG_SEQ_MELODIC_ENV_DECAY_MS 100
-#endif
-#ifndef CONFIG_SEQ_MELODIC_ENV_SUSTAIN_PCT
-#define CONFIG_SEQ_MELODIC_ENV_SUSTAIN_PCT 60
-#endif
-#ifndef CONFIG_SEQ_MELODIC_ENV_RELEASE_MS
-#define CONFIG_SEQ_MELODIC_ENV_RELEASE_MS 200
-#endif
-
-static inline seq_env_t seq_default_melodic_env(void)
+static inline seq_env_t seq_default_melodic_eg0(void)
 {
     return (seq_env_t) {
         .eg_type     = CONFIG_SEQ_MELODIC_ENV_EG0_TYPE,
@@ -34,18 +18,25 @@ static inline seq_env_t seq_default_melodic_env(void)
     };
 }
 
-/* Default EG1, deliberately not Kconfig-gated: EG1 stays dormant until a
- * patch's coefs reference it or the row's filter routes through it, so a
- * constant suffices. Slower decay/release than the amp env above - the
- * classic "filter sweep lags the amp" shape. */
-static inline seq_env_t seq_default_melodic_env1(void)
+static inline seq_env_t seq_default_melodic_eg1(void)
 {
     return (seq_env_t) {
-        .eg_type     = 0,   /* ENVELOPE_NORMAL */
+        .eg_type     = SEQ_ENV_TYPE_NORMAL,
         .attack_ms   = 15,
         .decay_ms    = 450,
         .sustain_pct = 25,
         .release_ms  = 400,
+    };
+}
+
+static inline seq_dist_t seq_default_dist(void)
+{
+    return (seq_dist_t) {
+        .stages = SEQ_DIST_STAGES_NONE,
+        .drive  = 2,
+        .bits   = 8,
+        .rate   = 8,
+        .mix    = 100,
     };
 }
 

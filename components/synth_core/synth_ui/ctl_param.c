@@ -1,10 +1,10 @@
 #include "ctl_param.h"
-#include "synth_ui/ui_mixer_quick.h"      /* PARAM_RANGE_CUTOFF_HZ, PARAM_RANGE_Q */
+#include "synth_ui/ui_mixer_quick.h"
 #include "sequencer_core.h"
 #include "arp_core.h"
 #include "custompatches/drone_core.h"
-#include "voice_config.h"                 /* VOICE_ENV_*, PARAM_RANGE_ENV_* */
-#include "display_text.h"                 /* display_hz_label */
+#include "voice_config.h"
+#include "display_text.h"
 #include "seq_clamp.h"
 #include "sdkconfig.h"
 #if CONFIG_SYNTH_WIRELESS
@@ -14,51 +14,73 @@
 #include <stdio.h>
 #include <string.h>
 
-/* Filter and envelope parameters by target: contract in ctl_param.h. */
-
+/* Keep the two low-passes adjacent: a type between them lets the highs out at full level mid-turn. */
 const uint8_t CTL_FILTER_TYPE_ORDER[CTL_FILTER_TYPE_ORDER_COUNT] = {
     SEQ_FILTER_LPF24, SEQ_FILTER_LPF, SEQ_FILTER_PHASER,
     SEQ_FILTER_NOTCH, SEQ_FILTER_HPF, SEQ_FILTER_BPF,
 };
+_Static_assert(CTL_FILTER_TYPE_ORDER_COUNT == SEQ_FILTER_COUNT - 1, "every filter type but NONE");
 
-/* Four-character type names by SEQ_FILTER_* value. */
-static const char *const s_type_short[SEQ_FILTER_COUNT] = {
+static const char *const s_filter_type_names[SEQ_FILTER_COUNT] = {
     [SEQ_FILTER_NONE]  = "NONE", [SEQ_FILTER_LPF]   = "LPF",  [SEQ_FILTER_BPF]    = "BPF",
     [SEQ_FILTER_HPF]   = "HPF",  [SEQ_FILTER_LPF24] = "LP24", [SEQ_FILTER_NOTCH]  = "NTCH",
     [SEQ_FILTER_PHASER] = "PHAS",
 };
 
 static const char *const s_labels[CTL_COUNT] = {
-    [CTL_CUTOFF] = "CUT", [CTL_Q] = "Q", [CTL_FILT_TYPE] = "TYP", [CTL_FILT_ON] = "ON",
-    [CTL_EG_DEPTH_CUT] = "DEP", [CTL_KEY_TRACK] = "KEY",
-    [CTL_EG0_A] = "A", [CTL_EG0_D] = "D", [CTL_EG0_S] = "S", [CTL_EG0_R] = "R",
-    [CTL_EG1_A] = "A", [CTL_EG1_D] = "D", [CTL_EG1_S] = "S", [CTL_EG1_R] = "R",
+    [CTL_CUTOFF] = "CUT", [CTL_Q] = "Q", [CTL_FILTER_TYPE_ORDER_INDEX] = "TYP", [CTL_FILTER_ON] = "ON",
+    [CTL_EG1_CUTOFF_DEPTH] = "DEP", [CTL_KEY_TRACK] = "KEY",
+    [CTL_EG0_ATTACK] = "A", [CTL_EG0_DECAY] = "D", [CTL_EG0_SUSTAIN] = "S", [CTL_EG0_RELEASE] = "R",
+    [CTL_EG1_ATTACK] = "A", [CTL_EG1_DECAY] = "D", [CTL_EG1_SUSTAIN] = "S", [CTL_EG1_RELEASE] = "R",
 };
 
-/* seq_eg_depth_max(SEQ_EGT_CUTOFF) octaves either way. */
-static const param_range_t s_range_eg_depth = { -8.0f, 8.0f, PARAM_LIN };
-static const param_range_t s_range_key_track = { 0.0f, 1.0f, PARAM_LIN };
+static const param_range_t s_range_cutoff_depth_octaves = { -8.0f, 8.0f, PARAM_LIN };
+static const param_range_t s_range_key_track            = { 0.0f, 1.0f, PARAM_LIN };
 
-#define Q_STEP_NORM       0.02f
-#define Q_FINE_NORM       0.005f
-#define DEPTH_STEP        0.25f
-#define DEPTH_FINE        0.05f
-#define KEY_STEP          0.05f
-#define KEY_FINE          0.01f
-#define SUSTAIN_STEP      5
-#define SUSTAIN_FINE      1
+#define CUTOFF_STEPS_PER_OCTAVE       12.0f
+#define CUTOFF_FINE_STEPS_PER_OCTAVE  24.0f
+#define Q_STEP_NORM                   0.02f
+#define Q_FINE_STEP_NORM              0.005f
+#define CUTOFF_DEPTH_STEP_OCTAVES     0.25f
+#define CUTOFF_DEPTH_FINE_STEP_OCTAVES 0.05f
+#define KEY_TRACK_STEP                0.05f
+#define KEY_TRACK_FINE_STEP           0.01f
+#define SUSTAIN_STEP_PCT              5.0f
+#define SUSTAIN_FINE_STEP_PCT         1.0f
+#define ENV_TIME_FINE_STEP_MS         1.0f
 
-/* Envelope fields in A, D, S, R order. */
-enum { ENV_A = 0, ENV_D, ENV_S, ENV_R };
+#define LAYER_READ_TRACK 0
 
-/* The ADSR editor's time stride per field (grx_ratio / grx_stride in
- * ui_editors.c); S is not a time. */
-static const float s_env_ratio[4]  = { 1.04f, 1.08f, 1.0f, 1.10f };
-static const float s_env_stride[4] = { 1.0f,  1.0f,  1.0f, 2.0f  };
+enum { EG0, EG1 };
 
-static bool is_filter_param(ctl_param_id_t p) { return p <= CTL_KEY_TRACK; }
-static uint8_t env_of(ctl_param_id_t p)       { return (p >= CTL_EG1_A) ? 1 : 0; }
-static uint8_t env_field(ctl_param_id_t p)    { return (uint8_t)((p - CTL_EG0_A) & 3u); }
+typedef enum { ENV_ATTACK, ENV_DECAY, ENV_SUSTAIN, ENV_RELEASE, ENV_STAGE_COUNT } env_stage_t;
+_Static_assert(CTL_EG0_RELEASE - CTL_EG0_ATTACK == ENV_RELEASE, "CTL_EG0_* follow env_stage_t");
+_Static_assert(CTL_EG1_ATTACK - CTL_EG0_ATTACK == ENV_STAGE_COUNT, "CTL_EG1_* follow CTL_EG0_*");
+_Static_assert(CTL_KEY_TRACK + 1 == CTL_EG0_ATTACK, "filter parameters come before the envelopes");
+
+typedef struct { float ratio, min_step_ms; } env_time_step_t;
+static const env_time_step_t s_env_time_steps[ENV_STAGE_COUNT] = {
+    [ENV_ATTACK]  = { 1.04f, 1.0f },
+    [ENV_DECAY]   = { 1.08f, 1.0f },
+    [ENV_RELEASE] = { 1.10f, 2.0f },
+};
+
+static bool is_filter_param(ctl_param_id_t param) { return param < CTL_EG0_ATTACK; }
+static uint8_t eg_of_param(ctl_param_id_t param)  { return (param >= CTL_EG1_ATTACK) ? EG1 : EG0; }
+static env_stage_t env_stage_of_param(ctl_param_id_t param)
+{
+    return (env_stage_t)((param - CTL_EG0_ATTACK) % ENV_STAGE_COUNT);
+}
+
+typedef union {
+    seq_filter_t filter;
+    seq_env_t    env;
+} param_block_t;
+
+static float clamp_to_range(float value, const param_range_t *range)
+{
+    return SEQ_CLAMP_F32(value, range->min, range->max);
+}
 
 static bool is_melodic_layer(uint8_t layer)
 {
@@ -66,51 +88,41 @@ static bool is_melodic_layer(uint8_t layer)
         && sequencer_core_get_layer_type(layer) == SEQ_LAYER_MELODIC;
 }
 
-static uint8_t layer_rows(uint8_t layer)
+static uint8_t layer_track_count(uint8_t layer)
 {
     uint8_t tracks = sequencer_core_get_layer_tracks(layer);
-    return (tracks > SEQ_TRACKS) ? SEQ_TRACKS : tracks;
+    return (tracks > SEQ_MAX_TRACKS) ? SEQ_MAX_TRACKS : tracks;
 }
 
-#if CONFIG_SYNTH_WIRELESS
-#define LIVE_READY() live_play_is_ready()
-#else
-#define LIVE_READY() false
-#endif
-
-/* ── Block access: the filter, EG0 or EG1 of one target ── */
-
-static bool row_env_get(uint8_t l, uint8_t r, uint8_t eg, seq_env_t *e)
+static mix_src_t track_source(uint8_t layer, uint8_t track)
 {
-    return eg ? sequencer_core_get_melodic_envelope2(l, r, e)
-              : sequencer_core_get_melodic_envelope(l, r, e);
+    return (mix_src_t){ .kind = MIX_SRC_TRACK, .layer = layer, .track = track };
 }
 
-static void row_env_set(uint8_t l, uint8_t r, uint8_t eg, const seq_env_t *e)
+static bool get_track_envelope(uint8_t layer, uint8_t track, uint8_t eg, seq_env_t *env)
 {
-    if (eg) sequencer_core_set_melodic_envelope2(l, r, e);
-    else    sequencer_core_set_melodic_envelope(l, r, e);
+    return (eg == EG1) ? sequencer_core_get_melodic_eg1(layer, track, env)
+                       : sequencer_core_get_melodic_eg0(layer, track, env);
 }
 
-static bool filt_get(mix_src_t t, seq_filter_t *f)
+static void set_track_envelope(uint8_t layer, uint8_t track, uint8_t eg, const seq_env_t *env)
 {
-    switch (t.kind) {
-        case MIX_SRC_TRACK:
-            return sequencer_core_get_melodic_filter(t.a, t.b, f);
-        case MIX_SRC_LAYER: {
-            if (!is_melodic_layer(t.a)) return false;
-            uint8_t rows = layer_rows(t.a);
-            for (uint8_t r = 0; r < rows; r++) {
-                if (sequencer_core_get_melodic_filter(t.a, r, f)) return true;
-            }
-            return false;
-        }
-        case MIX_SRC_ARP:   arp_get_filter(f);   return true;
-        case MIX_SRC_DRONE: drone_get_filter(f); return true;
+    if (eg == EG1) sequencer_core_set_melodic_eg1(layer, track, env);
+    else           sequencer_core_set_melodic_eg0(layer, track, env);
+}
+
+static bool get_filter(mix_src_t src, seq_filter_t *filter)
+{
+    switch (src.kind) {
+        case MIX_SRC_TRACK: return sequencer_core_get_melodic_filter(src.layer, src.track, filter);
+        case MIX_SRC_LAYER: return is_melodic_layer(src.layer)
+                                && sequencer_core_get_melodic_filter(src.layer, LAYER_READ_TRACK, filter);
+        case MIX_SRC_ARP:   arp_get_filter(filter);   return true;
+        case MIX_SRC_DRONE: drone_get_filter(filter); return true;
 #if CONFIG_SYNTH_WIRELESS
         case MIX_SRC_LIVE:
             if (!live_play_is_ready()) return false;
-            live_play_get_filter(f);
+            live_play_get_filter(filter);
             return true;
 #endif
         default:
@@ -118,43 +130,35 @@ static bool filt_get(mix_src_t t, seq_filter_t *f)
     }
 }
 
-/* A whole block onto a single-instance target or a TRACK row. */
-static void filt_set_one(mix_src_t t, const seq_filter_t *f)
+static void set_voice_filter(mix_src_t src, const seq_filter_t *filter)
 {
-    switch (t.kind) {
-        case MIX_SRC_TRACK: sequencer_core_set_melodic_filter(t.a, t.b, f); break;
-        case MIX_SRC_ARP:   arp_set_filter(f);   break;
-        case MIX_SRC_DRONE: drone_set_filter(f); break;
+    switch (src.kind) {
+        case MIX_SRC_TRACK: sequencer_core_set_melodic_filter(src.layer, src.track, filter); break;
+        case MIX_SRC_ARP:   arp_set_filter(filter);   break;
+        case MIX_SRC_DRONE: drone_set_filter(filter); break;
 #if CONFIG_SYNTH_WIRELESS
-        case MIX_SRC_LIVE:  live_play_set_filter(f); break;
+        case MIX_SRC_LIVE:  live_play_set_filter(filter); break;
 #endif
         default: break;
     }
 }
 
-static bool env_get(mix_src_t t, uint8_t eg, seq_env_t *e)
+static bool get_envelope(mix_src_t src, uint8_t eg, seq_env_t *env)
 {
-    switch (t.kind) {
-        case MIX_SRC_TRACK:
-            return row_env_get(t.a, t.b, eg, e);
-        case MIX_SRC_LAYER: {
-            if (!is_melodic_layer(t.a)) return false;
-            uint8_t rows = layer_rows(t.a);
-            for (uint8_t r = 0; r < rows; r++) {
-                if (row_env_get(t.a, r, eg, e)) return true;
-            }
-            return false;
-        }
+    switch (src.kind) {
+        case MIX_SRC_TRACK: return get_track_envelope(src.layer, src.track, eg, env);
+        case MIX_SRC_LAYER: return is_melodic_layer(src.layer)
+                                && get_track_envelope(src.layer, LAYER_READ_TRACK, eg, env);
         case MIX_SRC_ARP:
-            if (eg) arp_get_envelope2(e); else arp_get_envelope(e);
+            if (eg == EG1) arp_get_eg1(env); else arp_get_eg0(env);
             return true;
         case MIX_SRC_DRONE:
-            if (eg) drone_get_envelope2(e); else drone_get_envelope(e);
+            if (eg == EG1) drone_get_eg1(env); else drone_get_eg0(env);
             return true;
 #if CONFIG_SYNTH_WIRELESS
         case MIX_SRC_LIVE:
             if (!live_play_is_ready()) return false;
-            if (eg) live_play_get_envelope2(e); else live_play_get_envelope(e);
+            if (eg == EG1) live_play_get_eg1(env); else live_play_get_eg0(env);
             return true;
 #endif
         default:
@@ -162,345 +166,339 @@ static bool env_get(mix_src_t t, uint8_t eg, seq_env_t *e)
     }
 }
 
-static void env_set_one(mix_src_t t, uint8_t eg, const seq_env_t *e)
+static void set_voice_envelope(mix_src_t src, uint8_t eg, const seq_env_t *env)
 {
-    switch (t.kind) {
-        case MIX_SRC_TRACK: row_env_set(t.a, t.b, eg, e); break;
+    switch (src.kind) {
+        case MIX_SRC_TRACK: set_track_envelope(src.layer, src.track, eg, env); break;
         case MIX_SRC_ARP:
-            if (eg) arp_set_envelope2(e); else arp_set_envelope(e);
+            if (eg == EG1) arp_set_eg1(env); else arp_set_eg0(env);
             break;
         case MIX_SRC_DRONE:
-            if (eg) drone_set_envelope2(e); else drone_set_envelope(e);
+            if (eg == EG1) drone_set_eg1(env); else drone_set_eg0(env);
             break;
 #if CONFIG_SYNTH_WIRELESS
         case MIX_SRC_LIVE:
-            if (eg) live_play_set_envelope2(e); else live_play_set_envelope(e);
+            if (eg == EG1) live_play_set_eg1(env); else live_play_set_eg0(env);
             break;
 #endif
         default: break;
     }
 }
 
-/* ── One field: read, replace with clamp, write ── */
-
-static int type_index(uint8_t type)
+static int filter_type_order_index(uint8_t filter_type)
 {
     for (int i = 0; i < CTL_FILTER_TYPE_ORDER_COUNT; i++) {
-        if (CTL_FILTER_TYPE_ORDER[i] == type) return i;
+        if (CTL_FILTER_TYPE_ORDER[i] == filter_type) return i;
     }
-    return 0;   /* an unknown stored type resolves to the first, as the editor */
+    return 0;
 }
 
-static float filt_field(const seq_filter_t *f, ctl_param_id_t p)
+static float filter_param_value(const seq_filter_t *filter, ctl_param_id_t param)
 {
-    switch (p) {
-        case CTL_CUTOFF:       return f->cutoff_hz;
-        case CTL_Q:            return f->resonance;
-        case CTL_FILT_TYPE:    return (float)type_index(f->filter_type);
-        case CTL_FILT_ON:      return f->enabled ? 1.0f : 0.0f;
-        case CTL_EG_DEPTH_CUT: return f->eg_depth[1][SEQ_EGT_CUTOFF];
-        case CTL_KEY_TRACK:    return f->key_track;
-        default:               return 0.0f;
+    switch (param) {
+        case CTL_CUTOFF:                  return filter->cutoff_hz;
+        case CTL_Q:                       return filter->resonance;
+        case CTL_FILTER_TYPE_ORDER_INDEX: return (float)filter_type_order_index(filter->filter_type);
+        case CTL_FILTER_ON:               return filter->enabled ? 1.0f : 0.0f;
+        case CTL_EG1_CUTOFF_DEPTH:        return filter->eg_depth[EG1][SEQ_EG_TARGET_CUTOFF];
+        case CTL_KEY_TRACK:               return filter->key_track;
+        default:                          return 0.0f;
     }
 }
 
-static void filt_put(seq_filter_t *f, ctl_param_id_t p, float v)
+static void store_filter_param(seq_filter_t *filter, ctl_param_id_t param, float value)
 {
-    switch (p) {
+    switch (param) {
         case CTL_CUTOFF:
-            f->cutoff_hz = SEQ_CLAMP_F32(v, PARAM_RANGE_CUTOFF_HZ.min, PARAM_RANGE_CUTOFF_HZ.max);
+            filter->cutoff_hz = clamp_to_range(value, &PARAM_RANGE_CUTOFF_HZ);
             break;
         case CTL_Q:
-            f->resonance = SEQ_CLAMP_F32(v, PARAM_RANGE_Q.min, PARAM_RANGE_Q.max);
+            filter->resonance = clamp_to_range(value, &PARAM_RANGE_Q);
             break;
-        case CTL_FILT_TYPE: {
-            int i = SEQ_CLAMP_INT((int)lroundf(v), 0, CTL_FILTER_TYPE_ORDER_COUNT - 1);
-            f->filter_type = CTL_FILTER_TYPE_ORDER[i];
+        case CTL_FILTER_TYPE_ORDER_INDEX: {
+            int order_index = SEQ_CLAMP_INT((int)lroundf(value), 0, CTL_FILTER_TYPE_ORDER_COUNT - 1);
+            filter->filter_type = CTL_FILTER_TYPE_ORDER[order_index];
             break;
         }
-        case CTL_FILT_ON:
-            f->enabled = (v >= 0.5f);
+        case CTL_FILTER_ON:
+            filter->enabled = (value >= 0.5f);
             break;
-        case CTL_EG_DEPTH_CUT: {
-            float m = seq_eg_depth_max(SEQ_EGT_CUTOFF);
-            f->eg_depth[1][SEQ_EGT_CUTOFF] = SEQ_CLAMP_F32(v, -m, m);
+        case CTL_EG1_CUTOFF_DEPTH: {
+            float max_depth = seq_eg_depth_max(SEQ_EG_TARGET_CUTOFF);
+            filter->eg_depth[EG1][SEQ_EG_TARGET_CUTOFF] =
+                SEQ_CLAMP_F32(value, -max_depth, max_depth);
             break;
         }
         case CTL_KEY_TRACK:
-            f->key_track = SEQ_CLAMP_F32(v, s_range_key_track.min, s_range_key_track.max);
+            filter->key_track = clamp_to_range(value, &s_range_key_track);
             break;
         default:
             break;
     }
 }
 
-static float env_value(const seq_env_t *e, uint8_t k)
+static float env_stage_value(const seq_env_t *env, env_stage_t stage)
 {
-    switch (k) {
-        case ENV_A: return (float)e->attack_ms;
-        case ENV_D: return (float)e->decay_ms;
-        case ENV_S: return (float)e->sustain_pct;
-        default:    return (float)e->release_ms;
+    switch (stage) {
+        case ENV_ATTACK:  return (float)env->attack_ms;
+        case ENV_DECAY:   return (float)env->decay_ms;
+        case ENV_SUSTAIN: return (float)env->sustain_pct;
+        default:          return (float)env->release_ms;
     }
 }
 
-static void env_put(seq_env_t *e, uint8_t k, float v)
+static void store_env_stage(seq_env_t *env, env_stage_t stage, float value)
 {
-    switch (k) {
-        case ENV_A:
-            e->attack_ms = (uint32_t)lroundf(SEQ_CLAMP_F32(v, (float)VOICE_ENV_ATTACK_MIN_MS,
-                                                          (float)VOICE_ENV_TIME_MAX_MS));
+    switch (stage) {
+        case ENV_ATTACK:
+            env->attack_ms = (uint32_t)lroundf(clamp_to_range(value, &PARAM_RANGE_ENV_ATTACK_MS));
             break;
-        case ENV_D:
-            e->decay_ms = (uint32_t)lroundf(SEQ_CLAMP_F32(v, 0.0f, (float)VOICE_ENV_TIME_MAX_MS));
+        case ENV_DECAY:
+            env->decay_ms = (uint32_t)lroundf(clamp_to_range(value, &PARAM_RANGE_ENV_DECAY_MS));
             break;
-        case ENV_S:
-            e->sustain_pct = (uint8_t)lroundf(SEQ_CLAMP_F32(v, 0.0f, (float)VOICE_ENV_SUSTAIN_MAX_PCT));
+        case ENV_SUSTAIN:
+            env->sustain_pct = (uint8_t)lroundf(clamp_to_range(value, &PARAM_RANGE_ENV_SUSTAIN_PCT));
             break;
         default:
-            e->release_ms = (uint32_t)lroundf(SEQ_CLAMP_F32(v, (float)VOICE_ENV_RELEASE_MIN_MS,
-                                                           (float)VOICE_ENV_TIME_MAX_MS));
+            env->release_ms = (uint32_t)lroundf(clamp_to_range(value, &PARAM_RANGE_ENV_RELEASE_MS));
             break;
     }
 }
 
-static bool filt_edit(mix_src_t t, ctl_param_id_t p, float v)
+static bool read_param_block(mix_src_t src, ctl_param_id_t param, param_block_t *block)
 {
-    if (t.kind == MIX_SRC_LAYER) {
-        if (!is_melodic_layer(t.a)) return false;
-        /* Read every row before writing any: in LAYER patch scope the rows
-         * share one block and a set fans out to the peers. */
-        uint8_t rows = layer_rows(t.a);
-        seq_filter_t fs[SEQ_TRACKS];
-        bool have[SEQ_TRACKS];
-        bool any = false;
-        for (uint8_t r = 0; r < rows; r++) {
-            have[r] = sequencer_core_get_melodic_filter(t.a, r, &fs[r]);
-            if (have[r]) filt_put(&fs[r], p, v);
-        }
-        for (uint8_t r = 0; r < rows; r++) {
-            if (have[r]) { sequencer_core_set_melodic_filter(t.a, r, &fs[r]); any = true; }
-        }
-        return any;
-    }
-    seq_filter_t f;
-    if (!filt_get(t, &f)) return false;
-    filt_put(&f, p, v);
-    filt_set_one(t, &f);
+    return is_filter_param(param) ? get_filter(src, &block->filter)
+                                  : get_envelope(src, eg_of_param(param), &block->env);
+}
+
+static void write_voice_param_block(mix_src_t src, ctl_param_id_t param, const param_block_t *block)
+{
+    if (is_filter_param(param)) set_voice_filter(src, &block->filter);
+    else                        set_voice_envelope(src, eg_of_param(param), &block->env);
+}
+
+static float param_value(const param_block_t *block, ctl_param_id_t param)
+{
+    return is_filter_param(param) ? filter_param_value(&block->filter, param)
+                                  : env_stage_value(&block->env, env_stage_of_param(param));
+}
+
+static void store_param(param_block_t *block, ctl_param_id_t param, float value)
+{
+    if (is_filter_param(param)) store_filter_param(&block->filter, param, value);
+    else                        store_env_stage(&block->env, env_stage_of_param(param), value);
+}
+
+static bool set_voice_param(mix_src_t src, ctl_param_id_t param, float value)
+{
+    param_block_t block;
+    if (!read_param_block(src, param, &block)) return false;
+    store_param(&block, param, value);
+    write_voice_param_block(src, param, &block);
     return true;
 }
 
-static bool env_edit(mix_src_t t, uint8_t eg, uint8_t k, float v)
+static bool set_every_track_to(uint8_t layer, ctl_param_id_t param, float value)
 {
-    if (t.kind == MIX_SRC_LAYER) {
-        if (!is_melodic_layer(t.a)) return false;
-        uint8_t rows = layer_rows(t.a);
-        seq_env_t es[SEQ_TRACKS];
-        bool have[SEQ_TRACKS];
-        bool any = false;
-        for (uint8_t r = 0; r < rows; r++) {
-            have[r] = row_env_get(t.a, r, eg, &es[r]);
-            if (have[r]) env_put(&es[r], k, v);
-        }
-        for (uint8_t r = 0; r < rows; r++) {
-            if (have[r]) { row_env_set(t.a, r, eg, &es[r]); any = true; }
-        }
-        return any;
+    param_block_t blocks[SEQ_MAX_TRACKS];
+    uint8_t tracks = layer_track_count(layer);
+    for (uint8_t track = 0; track < tracks; track++) {
+        if (!read_param_block(track_source(layer, track), param, &blocks[track])) return false;
+        store_param(&blocks[track], param, value);
     }
-    seq_env_t e;
-    if (!env_get(t, eg, &e)) return false;
-    env_put(&e, k, v);
-    env_set_one(t, eg, &e);
+    for (uint8_t track = 0; track < tracks; track++)
+        write_voice_param_block(track_source(layer, track), param, &blocks[track]);
+    return tracks > 0;
+}
+
+bool ctl_param_has(mix_src_t src, ctl_param_id_t param)
+{
+    float unused_value;
+    return ctl_param_get(src, param, &unused_value);
+}
+
+bool ctl_param_get(mix_src_t src, ctl_param_id_t param, float *value)
+{
+    param_block_t block;
+    if (param >= CTL_COUNT || !read_param_block(src, param, &block)) return false;
+    *value = param_value(&block, param);
     return true;
 }
 
-/* ── Public ── */
-
-bool ctl_param_has(mix_src_t t, ctl_param_id_t p)
+bool ctl_param_set(mix_src_t src, ctl_param_id_t param, float value)
 {
-    float v;
-    return ctl_param_get(t, p, &v);
+    if (param >= CTL_COUNT) return false;
+    if (src.kind != MIX_SRC_LAYER) return set_voice_param(src, param, value);
+    return is_melodic_layer(src.layer) && set_every_track_to(src.layer, param, value);
 }
 
-bool ctl_param_get(mix_src_t t, ctl_param_id_t p, float *out)
+bool ctl_param_set_norm(mix_src_t src, ctl_param_id_t param, float norm)
 {
-    if (p >= CTL_COUNT) return false;
-    if (is_filter_param(p)) {
-        seq_filter_t f;
-        if (!filt_get(t, &f)) return false;
-        *out = filt_field(&f, p);
-        return true;
+    const param_range_t *range = ctl_param_range(param);
+    if (!range) return false;
+    return ctl_param_set(src, param, param_range_from_norm(range, norm));
+}
+
+static float step_filter_param(ctl_param_id_t param, float value, int detents, bool fine)
+{
+    switch (param) {
+        case CTL_CUTOFF: {
+            float steps_per_octave = fine ? CUTOFF_FINE_STEPS_PER_OCTAVE : CUTOFF_STEPS_PER_OCTAVE;
+            return value * exp2f((float)detents / steps_per_octave);
+        }
+        case CTL_Q: {
+            float step_norm = fine ? Q_FINE_STEP_NORM : Q_STEP_NORM;
+            float norm = param_range_to_norm(&PARAM_RANGE_Q, value) + (float)detents * step_norm;
+            return param_range_from_norm(&PARAM_RANGE_Q, norm);
+        }
+        case CTL_FILTER_TYPE_ORDER_INDEX: {
+            int order_index = ((int)value + detents) % CTL_FILTER_TYPE_ORDER_COUNT;
+            if (order_index < 0) order_index += CTL_FILTER_TYPE_ORDER_COUNT;
+            return (float)order_index;
+        }
+        case CTL_FILTER_ON:
+            return (value >= 0.5f) ? 0.0f : 1.0f;
+        case CTL_EG1_CUTOFF_DEPTH:
+            return value + (float)detents * (fine ? CUTOFF_DEPTH_FINE_STEP_OCTAVES
+                                                  : CUTOFF_DEPTH_STEP_OCTAVES);
+        case CTL_KEY_TRACK:
+            return value + (float)detents * (fine ? KEY_TRACK_FINE_STEP : KEY_TRACK_STEP);
+        default:
+            return value;
     }
-    seq_env_t e;
-    if (!env_get(t, env_of(p), &e)) return false;
-    *out = env_value(&e, env_field(p));
-    return true;
 }
 
-bool ctl_param_set(mix_src_t t, ctl_param_id_t p, float v)
+static float step_env_time_by_ratio(float ms, const env_time_step_t *step, int detents)
 {
-    if (p >= CTL_COUNT) return false;
-    if (is_filter_param(p)) return filt_edit(t, p, v);
-    return env_edit(t, env_of(p), env_field(p), v);
-}
-
-bool ctl_param_set_norm(mix_src_t t, ctl_param_id_t p, float norm)
-{
-    const param_range_t *r = ctl_param_range(p);
-    if (!r) return false;
-    return ctl_param_set(t, p, param_range_from_norm(r, norm));
-}
-
-/* The ADSR editor's stride: per detent the larger (up) or smaller (down) of
- * a ratio and a minimum ms step. */
-static float env_time_step(float ms, uint8_t k, int detents)
-{
-    float ratio  = s_env_ratio[k];
-    float stride = s_env_stride[k];
-    for (int n = detents; n > 0; --n) {
-        float g = ms * ratio;
-        ms = (g > ms + stride) ? g : ms + stride;
-    }
-    for (int n = detents; n < 0; ++n) {
-        float g = ms / ratio;
-        ms = (g < ms - stride) ? g : ms - stride;
-    }
+    for (; detents > 0; detents--) ms = fmaxf(ms * step->ratio, ms + step->min_step_ms);
+    for (; detents < 0; detents++) ms = fminf(ms / step->ratio, ms - step->min_step_ms);
     return ms;
 }
 
-bool ctl_param_step(mix_src_t t, ctl_param_id_t p, int detents, bool fine)
+static float step_env_stage(env_stage_t stage, float value, int detents, bool fine)
 {
-    float v;
-    if (!ctl_param_get(t, p, &v)) return false;
+    if (stage == ENV_SUSTAIN)
+        return value + (float)detents * (fine ? SUSTAIN_FINE_STEP_PCT : SUSTAIN_STEP_PCT);
+    if (fine) return value + (float)detents * ENV_TIME_FINE_STEP_MS;
+    return step_env_time_by_ratio(value, &s_env_time_steps[stage], detents);
+}
+
+bool ctl_param_step(mix_src_t src, ctl_param_id_t param, int detents, bool fine)
+{
+    float value;
+    if (!ctl_param_get(src, param, &value)) return false;
     if (detents == 0) return true;
-    float d = (float)detents;
-    switch (p) {
+    value = is_filter_param(param)
+          ? step_filter_param(param, value, detents, fine)
+          : step_env_stage(env_stage_of_param(param), value, detents, fine);
+    return ctl_param_set(src, param, value);
+}
+
+static void write_cutoff_text(float cutoff_hz, char text[CTL_PARAM_TEXT_SIZE])
+{
+    _Static_assert(CTL_PARAM_TEXT_SIZE == HZ_LABEL_SIZE, "the label fills the text");
+    display_hz_label(text, cutoff_hz);
+}
+
+static void write_filter_param_text(const seq_filter_t *filter, ctl_param_id_t param,
+                                    char text[CTL_PARAM_TEXT_SIZE])
+{
+    switch (param) {
         case CTL_CUTOFF:
-            v *= exp2f(d / (fine ? 24.0f : 12.0f));
+            write_cutoff_text(filter->cutoff_hz, text);
             break;
-        case CTL_Q: {
-            float n = param_range_to_norm(&PARAM_RANGE_Q, v) + d * (fine ? Q_FINE_NORM : Q_STEP_NORM);
-            v = param_range_from_norm(&PARAM_RANGE_Q, n);
+        case CTL_Q:
+            snprintf(text, CTL_PARAM_TEXT_SIZE, "%.2f", (double)filter->resonance);
             break;
-        }
-        case CTL_FILT_TYPE: {
-            int i = ((int)v + detents) % CTL_FILTER_TYPE_ORDER_COUNT;
-            if (i < 0) i += CTL_FILTER_TYPE_ORDER_COUNT;
-            v = (float)i;
+        case CTL_FILTER_TYPE_ORDER_INDEX:
+            snprintf(text, CTL_PARAM_TEXT_SIZE, "%s",
+                     (filter->filter_type < SEQ_FILTER_COUNT)
+                         ? s_filter_type_names[filter->filter_type] : "?");
             break;
-        }
-        case CTL_FILT_ON:
-            v = (v >= 0.5f) ? 0.0f : 1.0f;
+        case CTL_FILTER_ON:
+            snprintf(text, CTL_PARAM_TEXT_SIZE, "%s", filter->enabled ? "ON" : "OFF");
             break;
-        case CTL_EG_DEPTH_CUT:
-            v += d * (fine ? DEPTH_FINE : DEPTH_STEP);
+        case CTL_EG1_CUTOFF_DEPTH:
+            snprintf(text, CTL_PARAM_TEXT_SIZE, "%+.1f",
+                     (double)filter->eg_depth[EG1][SEQ_EG_TARGET_CUTOFF]);
             break;
-        case CTL_KEY_TRACK:
-            v += d * (fine ? KEY_FINE : KEY_STEP);
+        default:
+            snprintf(text, CTL_PARAM_TEXT_SIZE, "%u%%",
+                     (unsigned)lroundf(filter->key_track * 100.0f));
             break;
-        default: {
-            uint8_t k = env_field(p);
-            if (k == ENV_S)  v += d * (float)(fine ? SUSTAIN_FINE : SUSTAIN_STEP);
-            else if (fine)   v += d;
-            else             v = env_time_step(v, k, detents);
-            break;
-        }
-    }
-    return ctl_param_set(t, p, v);
-}
-
-void ctl_param_text(mix_src_t t, ctl_param_id_t p, char out[5])
-{
-    out[0] = '\0';
-    if (p >= CTL_COUNT) return;
-    if (is_filter_param(p)) {
-        seq_filter_t f;
-        if (!filt_get(t, &f)) return;
-        switch (p) {
-            case CTL_CUTOFF: {
-                char hz[6];
-                display_hz_label(hz, f.cutoff_hz);
-                memcpy(out, hz, 4);   /* at most four characters by construction */
-                out[4] = '\0';
-                break;
-            }
-            case CTL_Q:
-                snprintf(out, 5, "%.2f", (double)f.resonance);
-                break;
-            case CTL_FILT_TYPE:
-                snprintf(out, 5, "%s",
-                         (f.filter_type < SEQ_FILTER_COUNT) ? s_type_short[f.filter_type] : "?");
-                break;
-            case CTL_FILT_ON:
-                snprintf(out, 5, "%s", f.enabled ? "ON" : "OFF");
-                break;
-            case CTL_EG_DEPTH_CUT:
-                snprintf(out, 5, "%+.1f", (double)f.eg_depth[1][SEQ_EGT_CUTOFF]);
-                break;
-            default:   /* CTL_KEY_TRACK */
-                snprintf(out, 5, "%u%%", (unsigned)lroundf(f.key_track * 100.0f));
-                break;
-        }
-        return;
-    }
-    seq_env_t e;
-    if (!env_get(t, env_of(p), &e)) return;
-    uint8_t k = env_field(p);
-    unsigned v = (unsigned)lroundf(env_value(&e, k));
-    if (k == ENV_S)       snprintf(out, 5, "%u%%", v);
-    else if (v < 10000u)  snprintf(out, 5, "%u", v);
-    else snprintf(out, 5, "%us", ((v > VOICE_ENV_TIME_MAX_MS) ? VOICE_ENV_TIME_MAX_MS : v) / 1000u);
-}
-
-const char *ctl_param_label(ctl_param_id_t p)
-{
-    return (p < CTL_COUNT) ? s_labels[p] : "";
-}
-
-const param_range_t *ctl_param_range(ctl_param_id_t p)
-{
-    switch (p) {
-        case CTL_CUTOFF:       return &PARAM_RANGE_CUTOFF_HZ;
-        case CTL_Q:            return &PARAM_RANGE_Q;
-        case CTL_EG_DEPTH_CUT: return &s_range_eg_depth;
-        case CTL_KEY_TRACK:    return &s_range_key_track;
-        case CTL_EG0_A: case CTL_EG1_A: return &PARAM_RANGE_ENV_ATTACK_MS;
-        case CTL_EG0_D: case CTL_EG1_D: return &PARAM_RANGE_ENV_DECAY_MS;
-        case CTL_EG0_S: case CTL_EG1_S: return &PARAM_RANGE_ENV_SUSTAIN_PCT;
-        case CTL_EG0_R: case CTL_EG1_R: return &PARAM_RANGE_ENV_RELEASE_MS;
-        default:               return NULL;
     }
 }
 
-void ctl_param_snapshot(mix_src_t t, ctl_snapshot_t *s)
+static void write_env_time_text(unsigned ms, char text[CTL_PARAM_TEXT_SIZE])
 {
-    memset(s, 0, sizeof(*s));
-    s->has_f  = filt_get(t, &s->f);
-    s->has_e0 = env_get(t, 0, &s->e0);
-    s->has_e1 = env_get(t, 1, &s->e1);
-}
-
-static void restore_layer(uint8_t l, const ctl_snapshot_t *s)
-{
-    uint8_t rows = layer_rows(l);
-    for (uint8_t r = 0; r < rows; r++) {
-        seq_filter_t f;
-        seq_env_t e;
-        if (s->has_f && sequencer_core_get_melodic_filter(l, r, &f))
-            sequencer_core_set_melodic_filter(l, r, &s->f);
-        if (s->has_e0 && row_env_get(l, r, 0, &e)) row_env_set(l, r, 0, &s->e0);
-        if (s->has_e1 && row_env_get(l, r, 1, &e)) row_env_set(l, r, 1, &s->e1);
+    const unsigned longest_four_digit_ms = 9999;
+    if (ms <= longest_four_digit_ms) {
+        snprintf(text, CTL_PARAM_TEXT_SIZE, "%u", ms);
+    } else {
+        unsigned capped_ms = (ms > VOICE_ENV_TIME_MAX_MS) ? VOICE_ENV_TIME_MAX_MS : ms;
+        snprintf(text, CTL_PARAM_TEXT_SIZE, "%us", capped_ms / 1000u);
     }
 }
 
-void ctl_param_restore(mix_src_t t, const ctl_snapshot_t *s)
+static void write_env_stage_text(const seq_env_t *env, env_stage_t stage,
+                                 char text[CTL_PARAM_TEXT_SIZE])
 {
-    if (t.kind == MIX_SRC_LAYER) {
-        if (is_melodic_layer(t.a)) restore_layer(t.a, s);
-        return;
+    if (stage == ENV_SUSTAIN) snprintf(text, CTL_PARAM_TEXT_SIZE, "%u%%", env->sustain_pct);
+    else                      write_env_time_text((unsigned)env_stage_value(env, stage), text);
+}
+
+void ctl_param_text(mix_src_t src, ctl_param_id_t param, char text[CTL_PARAM_TEXT_SIZE])
+{
+    param_block_t block;
+    text[0] = '\0';
+    if (param >= CTL_COUNT || !read_param_block(src, param, &block)) return;
+    if (is_filter_param(param)) write_filter_param_text(&block.filter, param, text);
+    else                        write_env_stage_text(&block.env, env_stage_of_param(param), text);
+}
+
+const char *ctl_param_label(ctl_param_id_t param)
+{
+    return (param < CTL_COUNT) ? s_labels[param] : "";
+}
+
+const param_range_t *ctl_param_range(ctl_param_id_t param)
+{
+    switch (param) {
+        case CTL_CUTOFF:                            return &PARAM_RANGE_CUTOFF_HZ;
+        case CTL_Q:                                 return &PARAM_RANGE_Q;
+        case CTL_EG1_CUTOFF_DEPTH:                  return &s_range_cutoff_depth_octaves;
+        case CTL_KEY_TRACK:                         return &s_range_key_track;
+        case CTL_EG0_ATTACK: case CTL_EG1_ATTACK:   return &PARAM_RANGE_ENV_ATTACK_MS;
+        case CTL_EG0_DECAY: case CTL_EG1_DECAY:     return &PARAM_RANGE_ENV_DECAY_MS;
+        case CTL_EG0_SUSTAIN: case CTL_EG1_SUSTAIN: return &PARAM_RANGE_ENV_SUSTAIN_PCT;
+        case CTL_EG0_RELEASE: case CTL_EG1_RELEASE: return &PARAM_RANGE_ENV_RELEASE_MS;
+        default:                                    return NULL;
     }
-    if (t.kind == MIX_SRC_LIVE && !LIVE_READY()) return;
-    if (s->has_f)  filt_set_one(t, &s->f);
-    if (s->has_e0) env_set_one(t, 0, &s->e0);
-    if (s->has_e1) env_set_one(t, 1, &s->e1);
+}
+
+void ctl_param_snapshot(mix_src_t src, ctl_snapshot_t *snapshot)
+{
+    memset(snapshot, 0, sizeof(*snapshot));
+    snapshot->has_filter = get_filter(src, &snapshot->filter);
+    snapshot->has_eg0    = get_envelope(src, EG0, &snapshot->eg0);
+    snapshot->has_eg1    = get_envelope(src, EG1, &snapshot->eg1);
+}
+
+static void restore_voice(mix_src_t src, const ctl_snapshot_t *snapshot)
+{
+    if (snapshot->has_filter) set_voice_filter(src, &snapshot->filter);
+    if (snapshot->has_eg0)    set_voice_envelope(src, EG0, &snapshot->eg0);
+    if (snapshot->has_eg1)    set_voice_envelope(src, EG1, &snapshot->eg1);
+}
+
+static void restore_every_track(uint8_t layer, const ctl_snapshot_t *snapshot)
+{
+    uint8_t tracks = layer_track_count(layer);
+    for (uint8_t track = 0; track < tracks; track++) restore_voice(track_source(layer, track), snapshot);
+}
+
+void ctl_param_restore(mix_src_t src, const ctl_snapshot_t *snapshot)
+{
+    if (src.kind != MIX_SRC_LAYER)        restore_voice(src, snapshot);
+    else if (is_melodic_layer(src.layer)) restore_every_track(src.layer, snapshot);
 }

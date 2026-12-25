@@ -1,179 +1,220 @@
-/* bus_dyn_comp.c - the per-bus compressor stage (bus_dyn.h). Feedforward, in
- * the log2 domain, once per 32-frame sub-block:
- *   detector  the key block's stereo-linked peak, or the peak of (L+R)/2
- *             through the one-pole sidechain filter, times the key bus's
- *             mixdown gain, so the threshold is re the mixdown's full scale;
- *   computer  over = level - thr; soft knee quadratic over knee_db; gain
- *             reduction over * (1/ratio - 1), -over at inf;
- *   envelope  the shared envelope (bus_dyn.h) on the reduction, with hold;
- *   gain      exp2 of reduction + makeup, blended with unity by the mix, and
- *             ramped per sample from the previous sub-block's gain.
- * Render task only, except bus_dyn_get_comp_gr_x10. */
-
 #include "bus_dyn_internal.h"
 #include "amy_fx.h"
 
-#define COMP_DB_TO_LOG2      1393318   /* log2(10) / 20, s8.23 */
-#define COMP_LOG2_TO_DBX10   3945660   /* 200 / log2(10), Q16: log2 to 0.1 dB */
+#define TWO_PI                      6.283185307179586
+#define LOG2_S823(x)                ((log2_s823_t)__builtin_floor(__builtin_log2(x) * S823_ONE + 0.5))
+#define LOG2_RADIANS_PER_SAMPLE(hz) LOG2_S823(TWO_PI * (hz) / AMY_SAMPLE_RATE)
+#define LOG2_TO_X10DB_Q16           ((int32_t)(200 / LOG2_10 * (1 << 16) + 0.5))
 
-/* Sidechain filter cutoff, as log2 of 2 pi fc / fs (s8.23) at step 1 plus
- * the span to step 100, over 99 steps: low-pass 20 kHz -> 60 Hz, high-pass
- * 20 Hz -> 2 kHz. */
-#define COMP_LP_L2W_1        11647261
-#define COMP_LP_L2W_SPAN     (-70303429)
-#define COMP_HP_L2W_1        (-71951797)
-#define COMP_HP_L2W_SPAN     55732705
+#define KEY_FILTER_STEPS            (DYN_COMP_SIDECHAIN_FILTER_MAX - 1)
+#define KEY_LOWPASS_FIRST_HZ        20000.0
+#define KEY_LOWPASS_LAST_HZ         60.0
+#define KEY_HIGHPASS_FIRST_HZ       20.0
+#define KEY_HIGHPASS_LAST_HZ        2000.0
+
+typedef enum { KEY_LOWPASS = -1, KEY_UNFILTERED = 0, KEY_HIGHPASS = 1 } key_filter_t;
 
 typedef struct {
-    int32_t seen[BUS_DYN_COMP_FIELD_COUNT];   /* raw fields as last seen */
-    bool    derived;
-    /* Derived from seen[]. Levels and gains in log2 units, s8.23. */
+    int32_t settings[BUS_DYN_COMP_FIELD_COUNT];
+    bool    settings_loaded;
     bool    on;
-    uint8_t key;          /* key bus */
-    int8_t  filt;         /* -1 low-pass, 1 high-pass, 0 none */
-    int32_t filt_a;       /* filter coefficient, Q30 */
-    int32_t thr;
-    int32_t half_knee;    /* knee / 2; 0 = hard knee */
-    int32_t inv_2knee;    /* 1 / (2 knee), s8.23 */
-    int32_t slope;        /* 1/ratio - 1, s8.23 */
-    int32_t makeup;
-    int32_t mix;          /* 0..BUS_DYN_UNITY */
-    /* State. */
-    int32_t fst;          /* filter state */
-    int32_t pk[BUS_DYN_NSUB];   /* this block's key level per sub-block, s8.23 */
-    dyn_env_t env;        /* env.r: the smoothed gain reduction */
-    int32_t gain;         /* gain at the end of the last sub-block, s8.23 */
-} comp_t;
+    uint8_t key_bus;
+    int8_t  key_filter;
+    q30_t   key_filter_coef;
+    log2_s823_t threshold;
+    log2_s823_t half_knee;
+    s823_t  inverse_double_knee;
+    s823_t  gain_per_over;
+    log2_s823_t makeup;
+    s823_t  wet;
+    SAMPLE  key_filter_state;
+    s823_t  key_peak[DYN_SUBBLOCKS];
+    dyn_env_t env;
+    s823_t  gain;
+} compressor_t;
 
-static comp_t s_comp[FX_BUS_COUNT] = { [0 ... FX_BUS_COUNT - 1] = { .gain = BUS_DYN_UNITY } };
+static compressor_t s_compressors[FX_BUS_COUNT] = { [0 ... FX_BUS_COUNT - 1] = { .gain = DYN_UNITY_GAIN } };
 
-/* Gain reduction per bus, 0.1 dB units: render writes, any task reads. */
-static _Atomic int32_t s_gr_x10[FX_BUS_COUNT];
+static _Atomic int32_t s_gain_reduction_x10db[FX_BUS_COUNT];
 
-static inline int32_t mul_s823(int32_t a, int32_t b)
+static void publish_gain_reduction(uint8_t bus, int32_t x10db)
 {
-    return (int32_t)(((int64_t)a * b) >> 23);
+    atomic_store_explicit(&s_gain_reduction_x10db[bus], x10db, memory_order_relaxed);
 }
 
-/* Re-derive compressor b from the raw fields when one of them changed. */
-static void comp_sync(uint8_t b)
+static bool reload_settings(compressor_t *c, uint8_t bus)
 {
-    comp_t *c = &s_comp[b];
-    dyn_env_sync(&c->env, BUS_DYN_ENV_COMP(b));
-    bool changed = !c->derived;
-    for (int f = 0; f < BUS_DYN_COMP_FIELD_COUNT; f++) {
-        int32_t v = bus_dyn_rt_load(&g_bus_dyn_rt.comp[b][f]);
-        if (v != c->seen[f]) { c->seen[f] = v; changed = true; }
-    }
-    if (!changed) return;
-    c->derived = true;
-    const int32_t *s = c->seen;
+    bool changed = !c->settings_loaded;
+    for (int f = 0; f < BUS_DYN_COMP_FIELD_COUNT; f++)
+        changed |= dyn_reload_if_changed(&c->settings[f], &g_dyn_ui_to_render.comp[bus][f]);
+    if (!changed) return false;
+    c->settings_loaded = true;
+    return true;
+}
 
-    bool on = s[BUS_DYN_COMP_ON] != 0;
-    int8_t filt = s[BUS_DYN_COMP_SC_FILT] < 0 ? -1 : (s[BUS_DYN_COMP_SC_FILT] > 0 ? 1 : 0);
-    if (on != c->on || filt != c->filt) c->fst = 0;
+static void restart_on_switch(compressor_t *c, uint8_t bus, bool on, int8_t key_filter)
+{
+    if (on != c->on || key_filter != c->key_filter) c->key_filter_state = 0;
     if (on != c->on) {
-        c->env.r = 0;
-        c->env.hold_left = 0;
-        atomic_store_explicit(&s_gr_x10[b], 0, memory_order_relaxed);
+        c->env.gain_log2 = 0;
+        c->env.hold_subblocks_left = 0;
+        publish_gain_reduction(bus, 0);
     }
     c->on = on;
-    c->filt = filt;
-    c->key = s[BUS_DYN_COMP_SC_SRC] ? (uint8_t)(s[BUS_DYN_COMP_SC_SRC] - 1) : b;
-    if (filt) {
-        int32_t n = (filt < 0 ? -s[BUS_DYN_COMP_SC_FILT] : s[BUS_DYN_COMP_SC_FILT]) - 1;
-        int32_t l2w = filt < 0 ? COMP_LP_L2W_1 + (int32_t)((int64_t)COMP_LP_L2W_SPAN * n / 99)
-                               : COMP_HP_L2W_1 + (int32_t)((int64_t)COMP_HP_L2W_SPAN * n / 99);
-        c->filt_a = dyn_one_minus_exp_neg((int64_t)exp2_lut(l2w) << 7);
-    }
-    c->thr = s[BUS_DYN_COMP_THR] * COMP_DB_TO_LOG2;
-    int32_t knee = s[BUS_DYN_COMP_KNEE] * COMP_DB_TO_LOG2;
-    c->half_knee = knee / 2;
-    c->inv_2knee = knee > 0 ? (int32_t)(((int64_t)1 << 46) / (2 * (int64_t)knee)) : 0;
-    int32_t ratio = s[BUS_DYN_COMP_RATIO] < 10 ? 10 : s[BUS_DYN_COMP_RATIO];
-    c->slope = ratio >= BUS_DYN_COMP_RATIO_INF ? -BUS_DYN_UNITY
-             : (int32_t)(((int64_t)10 << 23) / ratio) - BUS_DYN_UNITY;
-    c->makeup = s[BUS_DYN_COMP_MAKEUP] * COMP_DB_TO_LOG2;
-    c->mix = (int32_t)(((int64_t)s[BUS_DYN_COMP_MIX] * BUS_DYN_UNITY) / 100);
+    c->key_filter = key_filter;
 }
 
-/* Static curve: gain reduction (<= 0) for a level, both log2 s8.23. */
-static int32_t gain_computer(const comp_t *c, int32_t level)
+static void derive_gain_curve(compressor_t *c, const int32_t *settings)
 {
-    int32_t over = level - c->thr;
+    c->threshold = settings[BUS_DYN_COMP_THR_DB] * DB_TO_LOG2_S823;
+    log2_s823_t knee = settings[BUS_DYN_COMP_KNEE_DB] * DB_TO_LOG2_S823;
+    c->half_knee = knee / 2;
+    c->inverse_double_knee =
+        knee > 0 ? (s823_t)(((int64_t)S823_ONE << S823_FRAC_BITS) / (2 * (int64_t)knee)) : 0;
+    int32_t ratio_x10 =
+        settings[BUS_DYN_COMP_RATIO_X10] < DYN_RATIO_ONE_X10 ? DYN_RATIO_ONE_X10
+                                                             : settings[BUS_DYN_COMP_RATIO_X10];
+    c->gain_per_over = ratio_x10 >= BUS_DYN_COMP_RATIO_INF_X10
+        ? -S823_ONE : (s823_t)(((int64_t)DYN_RATIO_ONE_X10 << S823_FRAC_BITS) / ratio_x10) - S823_ONE;
+}
+
+static log2_s823_t interpolate(log2_s823_t first, log2_s823_t span, int32_t step)
+{
+    return first + (int32_t)((int64_t)span * step / KEY_FILTER_STEPS);
+}
+
+static log2_s823_t key_cutoff(int8_t key_filter, int32_t step)
+{
+    return key_filter == KEY_LOWPASS
+        ? interpolate(LOG2_RADIANS_PER_SAMPLE(KEY_LOWPASS_FIRST_HZ),
+                      LOG2_S823(KEY_LOWPASS_LAST_HZ / KEY_LOWPASS_FIRST_HZ), step)
+        : interpolate(LOG2_RADIANS_PER_SAMPLE(KEY_HIGHPASS_FIRST_HZ),
+                      LOG2_S823(KEY_HIGHPASS_LAST_HZ / KEY_HIGHPASS_FIRST_HZ), step);
+}
+
+static int8_t key_filter_for(int32_t sidechain_filter)
+{
+    if (sidechain_filter < 0) return KEY_LOWPASS;
+    return sidechain_filter > 0 ? KEY_HIGHPASS : KEY_UNFILTERED;
+}
+
+static void compressor_refresh(uint8_t bus)
+{
+    compressor_t *c = &s_compressors[bus];
+    dyn_env_reload_settings(&c->env, BUS_DYN_ENV_COMP(bus));
+    if (!reload_settings(c, bus)) return;
+    const int32_t *settings = c->settings;
+
+    bool on = settings[BUS_DYN_COMP_ON] != 0;
+    int8_t key_filter = key_filter_for(settings[BUS_DYN_COMP_SIDECHAIN_FILTER]);
+    restart_on_switch(c, bus, on, key_filter);
+    int32_t sidechain_src = settings[BUS_DYN_COMP_SIDECHAIN_SRC];
+    c->key_bus = sidechain_src == BUS_DYN_COMP_SIDECHAIN_SRC_SELF
+        ? bus : (uint8_t)(sidechain_src - BUS_DYN_COMP_SIDECHAIN_SRC_BUS0);
+    if (key_filter != KEY_UNFILTERED) {
+        int32_t strength = key_filter == KEY_LOWPASS ? -settings[BUS_DYN_COMP_SIDECHAIN_FILTER]
+                                                     : settings[BUS_DYN_COMP_SIDECHAIN_FILTER];
+        log2_s823_t cutoff = key_cutoff(key_filter, strength - 1);
+        c->key_filter_coef = dyn_one_minus_exp_neg_q30((int64_t)exp2_lut(cutoff) << Q30_TO_S823_BITS);
+    }
+    derive_gain_curve(c, settings);
+    c->makeup = settings[BUS_DYN_COMP_MAKEUP_DB] * DB_TO_LOG2_S823;
+    c->wet = (s823_t)(((int64_t)settings[BUS_DYN_COMP_MIX_PCT] * S823_ONE) / 100);
+}
+
+static log2_s823_t gain_curve(const compressor_t *c, log2_s823_t level)
+{
+    log2_s823_t over = level - c->threshold;
     if (c->half_knee > 0) {
-        int32_t t = over + c->half_knee;
-        if (t <= 0) return 0;
-        if (over < c->half_knee)
-            return mul_s823(mul_s823(mul_s823(t, t), c->inv_2knee), c->slope);
+        log2_s823_t into_knee = over + c->half_knee;
+        if (into_knee <= 0) return 0;
+        if (over < c->half_knee) {
+            log2_s823_t eased_over = mul_s823(mul_s823(into_knee, into_knee), c->inverse_double_knee);
+            return mul_s823(eased_over, c->gain_per_over);
+        }
     } else if (over <= 0) {
         return 0;
     }
-    return mul_s823(over, c->slope);
+    return mul_s823(over, c->gain_per_over);
 }
 
-void bus_dyn_comp_detect(const bus_dyn_block_t *blk)
+static s823_t filtered_key_peak(compressor_t *c, const SAMPLE *left, const SAMPLE *right)
+{
+    return c->key_filter == KEY_UNFILTERED ? dyn_peak(left, right)
+         : c->key_filter < KEY_UNFILTERED
+             ? dyn_mono_peak_lowpassed(left, right, c->key_filter_coef, &c->key_filter_state)
+             : dyn_mono_peak_highpassed(left, right, c->key_filter_coef, &c->key_filter_state);
+}
+
+void dyn_comp_measure_keys_before_gains(const dyn_block_t *block)
 {
     for (uint8_t b = 0; b < FX_BUS_COUNT; b++) {
-        comp_sync(b);
-        comp_t *c = &s_comp[b];
-        if (!c->on || b >= blk->nb) continue;
-        if (c->key >= blk->nb) {
-            /* The key bus has not rendered yet: silence. */
-            for (int k = 0; k < BUS_DYN_NSUB; k++) c->pk[k] = 0;
+        compressor_refresh(b);
+        compressor_t *c = &s_compressors[b];
+        if (!c->on || b >= block->bus_count) continue;
+        bool key_bus_rendered = c->key_bus < block->bus_count;
+        if (!key_bus_rendered) {
+            for (int k = 0; k < DYN_SUBBLOCKS; k++) c->key_peak[k] = 0;
             continue;
         }
-        const int32_t *l = blk->buf[c->key];
-        /* The mixdown's gain for the key bus, as amy_fill_buffer ramps it
-         * after the hooks; per sub-block the larger of its two ends. */
-        int32_t g0, step;
-        amy_fx_mix_gain(c->key, &g0, &step);
-        for (int k = 0; k < BUS_DYN_NSUB; k++) {
-            int32_t ga = g0 + (k * BUS_DYN_SUB + 1) * step, gb = g0 + (k + 1) * BUS_DYN_SUB * step;
-            int32_t scale = ga > gb ? ga : gb;
-            const int32_t *lk = l + k * BUS_DYN_SUB, *rk = lk + BUS_DYN_BS;
-            int32_t p = c->filt == 0 ? dyn_peak2(lk, rk)
-                      : c->filt < 0 ? dyn_peak_lp(lk, rk, c->filt_a, &c->fst)
-                                    : dyn_peak_hp(lk, rk, c->filt_a, &c->fst);
-            int64_t v = ((int64_t)p * scale) >> 23;
-            c->pk[k] = v > INT32_MAX ? INT32_MAX : (int32_t)v;
+        SAMPLE *key_bus = block->bus[c->key_bus];
+        s823_t gain_before_block, gain_step;
+        amy_fx_predict_mixdown_gain_ramp(c->key_bus, &gain_before_block, &gain_step);
+        for (int k = 0; k < DYN_SUBBLOCKS; k++) {
+            s823_t first_frame_gain = gain_before_block + (k * DYN_SUBBLOCK_FRAMES + 1) * gain_step;
+            s823_t last_frame_gain = gain_before_block + (k + 1) * DYN_SUBBLOCK_FRAMES * gain_step;
+            s823_t highest_gain = first_frame_gain > last_frame_gain ? first_frame_gain : last_frame_gain;
+            SAMPLE *left = dyn_subblock_left(key_bus, k);
+            s823_t peak = filtered_key_peak(c, left, dyn_right_of(left));
+            int64_t mixed_peak = ((int64_t)peak * highest_gain) >> S823_FRAC_BITS;
+            c->key_peak[k] = mixed_peak > INT32_MAX ? INT32_MAX : (s823_t)mixed_peak;
         }
     }
 }
 
-void bus_dyn_comp_apply(bus_dyn_block_t *blk)
+static s823_t next_gain(compressor_t *c, s823_t key_peak)
 {
-    for (uint8_t b = 0; b < FX_BUS_COUNT && b < blk->nb; b++) {
-        comp_t *c = &s_comp[b];
-        int32_t *l = blk->buf[b];
+    dyn_env_step_toward(&c->env, gain_curve(c, log2_lut(key_peak)));
+    log2_s823_t gain_log2 = c->env.gain_log2 + c->makeup;
+    s823_t wet_gain = gain_log2 ? exp2_lut(gain_log2) : DYN_UNITY_GAIN;
+    return DYN_UNITY_GAIN + mul_s823(c->wet, wet_gain - DYN_UNITY_GAIN);
+}
+
+static void ramp_to_gain(compressor_t *c, SAMPLE *bus, int subblock, s823_t gain)
+{
+    if (gain == DYN_UNITY_GAIN && c->gain == DYN_UNITY_GAIN) return;
+    SAMPLE *left = dyn_subblock_left(bus, subblock);
+    if (c->gain <= DYN_UNITY_GAIN && gain <= DYN_UNITY_GAIN)
+        dyn_gain_ramp_attenuating(left, dyn_right_of(left), c->gain, gain);
+    else
+        dyn_gain_ramp_saturating(left, dyn_right_of(left), c->gain, gain);
+    c->gain = gain;
+}
+
+static int32_t reduction_in_x10db(log2_s823_t gain)
+{
+    return shift_right_rounded((int64_t)-gain * LOG2_TO_X10DB_Q16, S823_FRAC_BITS + 16);
+}
+
+void dyn_comp_apply(dyn_block_t *block)
+{
+    for (uint8_t b = 0; b < FX_BUS_COUNT && b < block->bus_count; b++) {
+        compressor_t *c = &s_compressors[b];
+        SAMPLE *bus = block->bus[b];
         if (!c->on) {
-            /* Turned off: back to unity over the first sub-block. */
-            if (c->gain != BUS_DYN_UNITY) {
-                dyn_ramp2(l, l + BUS_DYN_BS, c->gain, BUS_DYN_UNITY);
-                c->gain = BUS_DYN_UNITY;
+            if (c->gain != DYN_UNITY_GAIN) {
+                dyn_gain_ramp_saturating(bus, dyn_right_of(bus), c->gain, DYN_UNITY_GAIN);
+                c->gain = DYN_UNITY_GAIN;
             }
             continue;
         }
-        for (int k = 0; k < BUS_DYN_NSUB; k++) {
-            dyn_env_step(&c->env, gain_computer(c, log2_lut(c->pk[k])));
-            int32_t x = c->env.r + c->makeup;
-            int32_t g = x ? exp2_lut(x) : BUS_DYN_UNITY;
-            g = BUS_DYN_UNITY + mul_s823(c->mix, g - BUS_DYN_UNITY);
-            if (g == BUS_DYN_UNITY && c->gain == BUS_DYN_UNITY) continue;
-            int32_t *lk = l + k * BUS_DYN_SUB;
-            if (c->gain <= BUS_DYN_UNITY && g <= BUS_DYN_UNITY)
-                dyn_ramp2_cut(lk, lk + BUS_DYN_BS, c->gain, g);
-            else
-                dyn_ramp2(lk, lk + BUS_DYN_BS, c->gain, g);
-            c->gain = g;
-        }
-        int32_t x10 = (int32_t)(((int64_t)-c->env.r * COMP_LOG2_TO_DBX10 + ((int64_t)1 << 38)) >> 39);
-        atomic_store_explicit(&s_gr_x10[b], x10, memory_order_relaxed);
+        for (int k = 0; k < DYN_SUBBLOCKS; k++) ramp_to_gain(c, bus, k, next_gain(c, c->key_peak[k]));
+        publish_gain_reduction(b, reduction_in_x10db(c->env.gain_log2));
     }
 }
 
-int32_t bus_dyn_get_comp_gr_x10(uint8_t bus)
+int32_t bus_dyn_comp_gain_reduction_x10db(uint8_t bus)
 {
     if (bus >= FX_BUS_COUNT) return 0;
-    return atomic_load_explicit(&s_gr_x10[bus], memory_order_relaxed);
+    return atomic_load_explicit(&s_gain_reduction_x10db[bus], memory_order_relaxed);
 }

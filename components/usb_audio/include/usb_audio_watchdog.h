@@ -1,22 +1,14 @@
 #pragma once
-/* Output-level watchdog: flags output that is stuck at clipping level or
- * continuously near full scale (filter self-oscillation, runaway feedback,
- * a stuck voice).
- *
- * Meters via usb_audio_peek_levels() on the USB ring - the exact PCM the host
- * receives - so the render path and Core 1 do no work for this. Poll from one
- * low-priority task on the non-render core (synth_ui_task, Core 0, 50 ms).
- *
- * Single-client: output_wd_poll() and output_wd_state() must be called from
- * the same task. With CONFIG_OUTPUT_WATCHDOG off the stubs below compile every
- * call site away, so callers need no #if guards. */
 
 #include "sdkconfig.h"
 
+#define OUTPUT_WD_CALLER_POLL_PERIOD_MS 50
+#define OUTPUT_WD_CLIPPING_PEAK 29400
+
 typedef enum {
     OUTPUT_WD_OK = 0,
-    OUTPUT_WD_LOUD,      /* mean level near full scale for seconds */
-    OUTPUT_WD_CLIPPING,  /* peaks pinned at the soft-clip knee for ~0.5 s */
+    OUTPUT_WD_LOUD,
+    OUTPUT_WD_CLIPPING,
 } output_wd_state_t;
 
 #ifdef __cplusplus

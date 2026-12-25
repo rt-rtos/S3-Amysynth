@@ -8,11 +8,6 @@
 extern "C" {
 #endif
 
-/* ── DEV screen renderer (CONFIG_SYNTH_DEV_MENU) ──────────────────────────
- * Fully generic scrolling "label : value" list: the screen side prebuilds
- * every row as strings, so adding a DEV control never touches the renderer.
- * Value conventions: ">" = submenu, "" = plain action/back row. */
-
 #define DEV_VIEW_MAX_ROWS 10
 #define DEV_LABEL_LEN     14
 #define DEV_VALUE_LEN     12
@@ -23,7 +18,7 @@ typedef struct {
 } dev_row_view_t;
 
 typedef struct {
-    const char    *title;   /* page title, shown as "DEV <title>" */
+    const char    *title;
     dev_row_view_t rows[DEV_VIEW_MAX_ROWS];
     uint8_t        count;
     uint8_t        cursor;

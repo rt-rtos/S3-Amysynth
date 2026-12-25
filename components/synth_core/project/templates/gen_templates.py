@@ -13,7 +13,7 @@ in its source also exits 1.
 
 Then each spec in GENRES order is built through amp_codec and the C file is
 written: one array per template holding the full .amp image (32-byte header
-+ payload) and the project_templates[] table (project_templates.h), named by
++ payload) and the generated_project_templates[] table, named by
 the project name in the image header. Stdlib only; the synth_core build runs
 it with the IDF Python.
 
@@ -26,7 +26,6 @@ import argparse
 import importlib
 import os
 import re
-import struct
 import sys
 
 sys.dont_write_bytecode = True      # runs in the source tree: leave no __pycache__
@@ -51,7 +50,7 @@ NOTE_DIV_H = 'synth_core/include/note_div.h'
 CHORDS_H = 'synth_core/include/seq_chords.h'
 SLOTS_H = 'synth_core/include/synth_slots.h'
 DRONE_H = 'synth_core/include/custompatches/drone_core.h'
-FM_VOICE_H = 'synth_core/include/custompatches/fm_voice.h'
+FM_GRAPH_H = 'synth_core/include/custompatches/fm_graph.h'
 CHORD_TYPES_H = 'synth_core/include/chord_types.h'
 AMY_H = 'amy/src/amy.h'
 BUS_DYN_H = 'synth_core/include/bus_dyn.h'
@@ -144,9 +143,9 @@ class Firmware:
         """{codec section name: version} as project_snapshot.c writes them."""
         src = self.text(SNAPSHOT_C)
         tags = {}
-        for m in re.finditer(r'^[ \t]*#[ \t]*define[ \t]+(TAG_\w+)[ \t]+(0[xX][0-9a-fA-F]+)[uU]?',
-                             src, re.M):
-            tags[m.group(1)] = struct.pack('<I', int(m.group(2), 16)).decode('ascii', 'replace')
+        for m in re.finditer(r"^[ \t]*#[ \t]*define[ \t]+(TAG_\w+)[ \t]+"
+                             r"SECTION_TAG\('(.)', *'(.)', *'(.)', *'(.)'\)", src, re.M):
+            tags[m.group(1)] = ''.join(m.groups()[1:])
         out = {}
         for m in re.finditer(r'\btlv_begin_section\s*\(\s*\w+\s*,\s*(TAG_\w+)\s*,\s*(\w+)\s*\)', src):
             tag, ver = m.group(1), m.group(2)
@@ -165,12 +164,12 @@ def constant_checks(fw):
     checks = [
         ('MAGIC', C.MAGIC, STORE_H, d, 'PROJECT_MAGIC'),
         ('FMT_VERSION', C.FMT_VERSION, STORE_H, d, 'PROJECT_FMT_VERSION'),
-        ('FM_NUM_OPS', C.FM_NUM_OPS, FM_VOICE_H, d, 'FM_NUM_OPS'),
-        ('NAME_LEN', C.NAME_LEN, STORE_H, d, 'PROJECT_NAME_LEN'),
-        ('SEQ_EGT_COUNT', C.SEQ_EGT_COUNT, SEQ_MODEL_H, n, 'SEQ_EGT_COUNT'),
-        ('SEQ_TRACKS', C.SEQ_TRACKS, SEQ_MODEL_H, d, 'SEQ_TRACKS'),
+        ('FM_NUM_OPS', C.FM_NUM_OPS, FM_GRAPH_H, d, 'FM_NUM_OPS'),
+        ('NAME_LEN', C.NAME_LEN, STORE_H, d, 'PROJECT_NAME_BYTES'),
+        ('SEQ_EG_TARGET_COUNT', C.SEQ_EG_TARGET_COUNT, SEQ_MODEL_H, n, 'SEQ_EG_TARGET_COUNT'),
+        ('SEQ_MAX_TRACKS', C.SEQ_MAX_TRACKS, SEQ_MODEL_H, d, 'SEQ_MAX_TRACKS'),
         ('SEQ_MAX_STEPS', C.SEQ_MAX_STEPS, SEQ_MODEL_H, d, 'SEQ_MAX_STEPS'),
-        ('FX_BUS_COUNT', C.FX_BUS_COUNT, FX_BUS_H, d, 'FX_BUS_COUNT'),
+        ('FX_BUS_COUNT', C.FX_BUS_COUNT, FX_BUS_H, e, 'FX_BUS_COUNT'),
         ('ARP_MAX_SLOTS', C.ARP_MAX_SLOTS, ARP_H, d, 'ARP_MAX_SLOTS'),
         ('SEQ_CHORD_SLOTS', C.SEQ_CHORD_SLOTS, CHORDS_H, d, 'SEQ_CHORD_SLOTS'),
         ('SEQ_CHORD_MAX_NOTES', C.SEQ_CHORD_MAX_NOTES, CHORDS_H, d, 'SEQ_CHORD_MAX_NOTES'),
@@ -178,7 +177,7 @@ def constant_checks(fw):
         ('FX_PARAM_UNSET', C.FX_PARAM_UNSET, AMY_FX_H, d, 'FX_PARAM_UNSET'),
         ('SEQ_CHORD_BASE', S.SEQ_CHORD_BASE, CHORDS_H, d, 'SEQ_CHORD_BASE'),
         ('GATE_HOLD', S.GATE_HOLD, SEQ_CONFIG_H, d, 'SEQ_GATE_HOLD'),
-        ('ARP_REST', S.ARP_REST, ARP_H, d, 'ARP_REST'),
+        ('ARP_SLOT_REST', S.ARP_SLOT_REST, ARP_H, d, 'ARP_SLOT_REST'),
         ('DROP_VOICES_DEFAULT', C.DROP_VOICES_DEFAULT, SEQ_CONFIG_H, d, 'SEQ_DROP_VOICES'),
         ('LIVE_DEF_PATCH', C.LIVE_DEF_PATCH, SEQUENCER_H, d, 'SEQ_PATCH_WAVE_BASE'),
     ]
@@ -194,16 +193,16 @@ def constant_checks(fw):
         checks.append((sym, getattr(S, sym), NOTE_DIV_H, e, sym))
     checks.append(('len(ECHO_DIV)', len(C.ECHO_DIV), NOTE_DIV_H, n, 'NOTE_DIV_COUNT'))
     for sym in ('MAJ', 'MIN', 'MAJ7', 'MIN7', 'DOM7', 'SUS2', 'SUS4', 'DIM', 'AUG', 'MIN9',
-                'MAJ9', 'MAJ6', 'MIN6', 'DOM9', 'OFF', 'M7B5'):
+                'MAJ9', 'MAJ6', 'MIN6', 'DOM9', 'ROOT_ONLY', 'M7B5'):
         checks.append(('CHORD_' + sym, getattr(S, 'CHORD_' + sym), CHORD_TYPES_H, e, 'CHORD_' + sym))
     for sym in ('LPF', 'BPF', 'HPF', 'LPF24'):
-        checks.append(('FILTER_' + sym, getattr(S, 'FILTER_' + sym), SEQ_MODEL_H, d,
+        checks.append(('FILTER_' + sym, getattr(S, 'FILTER_' + sym), SEQ_MODEL_H, e,
                        'SEQ_FILTER_' + sym))
     for sym, fsym in (('NORMAL', 'NORMAL'), ('LINEAR', 'LINEAR'), ('DX7', 'DX7'),
                       ('TRUE_EXP', 'TRUE_EXPONENTIAL')):
         checks.append(('ENV_' + sym, getattr(S, 'ENV_' + sym), AMY_H, d, 'ENVELOPE_' + fsym))
     for sym in ('PITCH', 'CUTOFF', 'DRIVE', 'MIX', 'SCAN'):
-        checks.append(('EGT_' + sym, getattr(S, 'EGT_' + sym), SEQ_MODEL_H, e, 'SEQ_EGT_' + sym))
+        checks.append(('EGT_' + sym, getattr(S, 'EGT_' + sym), SEQ_MODEL_H, e, 'SEQ_EG_TARGET_' + sym))
     for sym, fsym in (('SINE', 'SINE'), ('TRI', 'TRIANGLE'), ('SAW_UP', 'SAW_UP'),
                       ('SAW_DOWN', 'SAW_DOWN'), ('SQUARE', 'SQUARE'), ('RANDOM', 'RANDOM')):
         checks.append(('LFO_' + sym, getattr(S, 'LFO_' + sym), SEQ_MODEL_H, e, 'LFO_WAVE_' + fsym))
@@ -221,7 +220,7 @@ def constant_checks(fw):
     for sym in ('CHORD', 'ROOT', 'OFF'):
         checks.append(('FOLLOW_' + sym, getattr(S, 'FOLLOW_' + sym), SEQ_MODEL_H, e,
                        'SEQ_FOLLOW_' + sym))
-    for sym in ('UP', 'DOWN', 'SLOT'):
+    for sym in ('UP', 'DOWN', 'SLOT_ORDER'):
         checks.append(('ARP_' + sym, getattr(S, 'ARP_' + sym), ARP_H, e, 'ARP_' + sym))
     for sym in ('OWN', 'GLOBAL', 'CHORD'):
         checks.append(('ARP_QUANT_' + sym, getattr(S, 'ARP_QUANT_' + sym), ARP_H, e,
@@ -268,12 +267,13 @@ def c_source(images):
         for i in range(0, len(data), 16):
             lines.append('    ' + ' '.join('0x%02x,' % x for x in data[i:i + 16]))
         lines += ['};', '']
-    lines.append('const project_template_t project_templates[] = {')
+    lines.append('const project_template_t generated_project_templates[] = {')
     for g, name, data in images:
         lines.append('    {"%s", tpl_%s, sizeof tpl_%s},'
                      % (name.replace('\\', '\\\\').replace('"', '\\"'), g, g))
     lines += ['};', '',
-              'const size_t project_templates_n = sizeof project_templates / sizeof project_templates[0];',
+              'const size_t generated_project_templates_count =',
+              '    sizeof generated_project_templates / sizeof generated_project_templates[0];',
               '']
     return '\n'.join(lines)
 

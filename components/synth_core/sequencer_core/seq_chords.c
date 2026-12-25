@@ -1,87 +1,91 @@
 #include "sequencer_core/seq_core_internal.h"
 #include "seq_chords.h"
 
-/* ── Chord preset table ────────────────────────────────────────────────────
- * Plain static state alongside s_prog / s_quantizer. All mutation happens on
- * the synth_ui task (chord editor and project load), the same single-applier
- * discipline as every other chord edit. Readers on the trig service task only
- * ever see a whole uint8_t tone or count, so a mid-edit fire at worst plays the
- * half-updated voicing for one step. */
+_Static_assert(SEQ_CHORD_BASE > SEQ_MELODIC_NOTE_MAX &&
+               SEQ_CHORD_BASE + SEQ_CHORD_SLOTS - 1 <= UINT8_MAX,
+               "chord slots share a uint8_t with the playable notes");
+
+#define DX7_PATCH_OSCS_PER_VOICE 8
+_Static_assert(SEQ_CHORD_MAX_NOTES_DX7_CAN_PLAY <= SEQ_TRACK_OSC_BUDGET / DX7_PATCH_OSCS_PER_VOICE,
+               "a DX7 track must afford a voice for every note of a selectable chord");
+
+#define EMPTY_NOTE 0
+
 static seq_chord_t s_chords[SEQ_CHORD_SLOTS];
 
-bool seq_chords_get(uint8_t idx, seq_chord_t *out)
+bool seq_chords_get(uint8_t slot, seq_chord_t *out)
 {
-    if (idx >= SEQ_CHORD_SLOTS || out == NULL) return false;
-    *out = s_chords[idx];
+    if (slot >= SEQ_CHORD_SLOTS || out == NULL) return false;
+    *out = s_chords[slot];
     return true;
 }
 
-/* Normalize a raw voicing: keep non-zero tones clamped to the melodic range,
- * sort ascending, zero-fill the tail; count derives from what survived. */
-static seq_chord_t chord_normalize(const seq_chord_t *chord)
+static void insertion_sort_ascending(uint8_t *notes, uint8_t count)
 {
-    seq_chord_t c = { .notes = {0}, .count = 0 };
+    for (int sorted = 1; sorted < count; sorted++) {
+        uint8_t note = notes[sorted];
+        int gap = sorted;
+        while (gap > 0 && notes[gap - 1] > note) {
+            notes[gap] = notes[gap - 1];
+            gap--;
+        }
+        notes[gap] = note;
+    }
+}
+
+static seq_chord_t compacted_clamped_sorted(const seq_chord_t *raw)
+{
+    seq_chord_t chord = {0};
     for (uint8_t i = 0; i < SEQ_CHORD_MAX_NOTES; i++) {
-        if (chord->notes[i] == 0) continue;
-        c.notes[c.count++] = sequencer_core_clamp_melodic_note(chord->notes[i]);
+        if (raw->notes[i] == EMPTY_NOTE) continue;
+        chord.notes[chord.count++] = sequencer_core_clamp_melodic_note(raw->notes[i]);
     }
-    for (uint8_t i = 1; i < c.count; i++) {         /* insertion sort, n<=4 */
-        uint8_t v = c.notes[i];
-        int8_t  j = (int8_t)(i - 1);
-        while (j >= 0 && c.notes[j] > v) { c.notes[j + 1] = c.notes[j]; j--; }
-        c.notes[j + 1] = v;
-    }
-    return c;
+    insertion_sort_ascending(chord.notes, chord.count);
+    return chord;
 }
 
-void seq_chords_set(uint8_t idx, const seq_chord_t *chord)
+void seq_chords_set(uint8_t slot, const seq_chord_t *chord)
 {
-    if (idx >= SEQ_CHORD_SLOTS || chord == NULL) return;
+    if (slot >= SEQ_CHORD_SLOTS || chord == NULL) return;
 
-    s_chords[idx] = chord_normalize(chord);
-    ESP_LOGI(TAG, "chord CH%u -> %u tone(s)", idx + 1u, s_chords[idx].count);
+    s_chords[slot] = compacted_clamped_sorted(chord);
+    ESP_LOGI(TAG, "chord CH%u -> %u tone(s)", slot + 1u, s_chords[slot].count);
 
-    /* The single owner of the referencing-track sweep: re-emit, reconfigure
-     * voices, and fall back to the last plain note for undefined slots. */
-    sequencer_core_chord_slot_changed(idx);
+    sequencer_core_chord_slot_changed(slot);
 }
 
-void seq_chords_import(const seq_chord_t table[SEQ_CHORD_SLOTS])
+void seq_chords_load_without_refresh(const seq_chord_t table[SEQ_CHORD_SLOTS])
 {
-    if (table == NULL) {
-        seq_chords_reset_all();
-        return;
-    }
-    for (uint8_t i = 0; i < SEQ_CHORD_SLOTS; i++) {
-        s_chords[i] = chord_normalize(&table[i]);
+    for (uint8_t slot = 0; slot < SEQ_CHORD_SLOTS; slot++) {
+        s_chords[slot] = compacted_clamped_sorted(&table[slot]);
     }
 }
 
-void seq_chords_clear(uint8_t idx)
+void seq_chords_clear(uint8_t slot)
 {
-    if (idx >= SEQ_CHORD_SLOTS) return;
-    memset(&s_chords[idx], 0, sizeof(s_chords[idx]));
-    sequencer_core_chord_slot_changed(idx);
+    if (slot >= SEQ_CHORD_SLOTS) return;
+    memset(&s_chords[slot], 0, sizeof(s_chords[slot]));
+    sequencer_core_chord_slot_changed(slot);
 }
 
-uint8_t seq_chords_count(uint8_t idx)
+uint8_t seq_chords_count(uint8_t slot)
 {
-    if (idx >= SEQ_CHORD_SLOTS) return 0;
-    return s_chords[idx].count;
+    if (slot >= SEQ_CHORD_SLOTS) return 0;
+    return s_chords[slot].count;
 }
 
-bool seq_chords_is_defined(uint8_t idx)
+bool seq_chords_is_defined(uint8_t slot)
 {
-    return seq_chords_count(idx) > 0;
+    return seq_chords_count(slot) > 0;
 }
 
 uint8_t seq_chords_defined_count(void)
 {
-    uint8_t n = 0;
-    for (uint8_t i = 0; i < SEQ_CHORD_SLOTS; i++) {
-        if (s_chords[i].count > 0) n++;
+    uint8_t defined = 0;
+    for (uint8_t slot = 0; slot < SEQ_CHORD_SLOTS; slot++) {
+        if (s_chords[slot].count > 0) defined++;
     }
-    return n;
+    return defined;
 }
 
 void seq_chords_params_defaults(seq_chord_t out[SEQ_CHORD_SLOTS])
@@ -89,55 +93,36 @@ void seq_chords_params_defaults(seq_chord_t out[SEQ_CHORD_SLOTS])
     memset(out, 0, SEQ_CHORD_SLOTS * sizeof(out[0]));
 }
 
-void seq_chords_reset_all(void)
+uint8_t seq_chords_resolve(uint8_t slot, int transpose_semitones,
+                           uint8_t notes_out[SEQ_CHORD_MAX_NOTES])
 {
-    seq_chords_params_defaults(s_chords);
+    if (slot >= SEQ_CHORD_SLOTS) return 0;
+    const seq_chord_t *chord = &s_chords[slot];
+    for (uint8_t i = 0; i < chord->count; i++) {
+        notes_out[i] = sequencer_core_clamp_melodic_note((int32_t)chord->notes[i]
+                                                         + transpose_semitones);
+    }
+    return chord->count;
 }
 
-uint8_t seq_chords_resolve(uint8_t idx, int transpose,
-                           uint8_t out[SEQ_CHORD_MAX_NOTES])
+uint8_t seq_chords_selector_step(uint8_t note_or_chord, int direction)
 {
-    if (idx >= SEQ_CHORD_SLOTS) return 0;
-    const seq_chord_t *c = &s_chords[idx];
-    for (uint8_t i = 0; i < c->count; i++) {
-        /* Clamp, never drop: extreme progressions compress the voicing at the
-         * range edges instead of thinning it. */
-        out[i] = sequencer_core_clamp_melodic_note((int32_t)c->notes[i] + transpose);
-    }
-    return c->count;
-}
+    bool up   = direction >= 0;
+    int  step = up ? 1 : -1;
 
-uint8_t seq_chords_selector_step(uint8_t cur, int dir)
-{
-    int step = (dir >= 0) ? 1 : -1;
-
-    if (SEQ_NOTE_IS_CHORD(cur)) {
-        /* Walk the chord zone, skipping undefined slots; off either end we
-         * re-enter the plain range at the matching edge. */
-        int i = (int)SEQ_CHORD_INDEX(cur);
-        for (i += step; i >= 0 && i < SEQ_CHORD_SLOTS; i += step) {
-            if (seq_chords_is_defined((uint8_t)i)) return SEQ_CHORD_NOTE(i);
+    int next_slot;
+    if (SEQ_NOTE_IS_CHORD_SLOT(note_or_chord)) {
+        next_slot = SEQ_CHORD_SLOT_OF_NOTE(note_or_chord) + step;
+    } else {
+        int next_note = sequencer_core_clamp_melodic_note(note_or_chord) + step;
+        if (next_note >= SEQ_MELODIC_NOTE_MIN && next_note <= SEQ_MELODIC_NOTE_MAX) {
+            return (uint8_t)next_note;
         }
-        return (step > 0) ? SEQ_MEL_NOTE_MIN : SEQ_MEL_NOTE_MAX;
+        next_slot = up ? 0 : SEQ_CHORD_SLOTS - 1;
     }
 
-    /* Plain range. Normalize a stray out-of-range value first. */
-    if (cur < SEQ_MEL_NOTE_MIN) cur = SEQ_MEL_NOTE_MIN;
-    if (cur > SEQ_MEL_NOTE_MAX) cur = SEQ_MEL_NOTE_MAX;
-
-    int next = (int)cur + step;
-    if (next >= SEQ_MEL_NOTE_MIN && next <= SEQ_MEL_NOTE_MAX) return (uint8_t)next;
-
-    /* Off the top: first defined chord, else wrap to the bottom.
-     * Off the bottom: last defined chord, else wrap to the top. */
-    if (step > 0) {
-        for (uint8_t i = 0; i < SEQ_CHORD_SLOTS; i++) {
-            if (seq_chords_is_defined(i)) return SEQ_CHORD_NOTE(i);
-        }
-        return SEQ_MEL_NOTE_MIN;
+    for (; next_slot >= 0 && next_slot < SEQ_CHORD_SLOTS; next_slot += step) {
+        if (seq_chords_is_defined((uint8_t)next_slot)) return SEQ_NOTE_OF_CHORD_SLOT(next_slot);
     }
-    for (int i = SEQ_CHORD_SLOTS - 1; i >= 0; i--) {
-        if (seq_chords_is_defined((uint8_t)i)) return SEQ_CHORD_NOTE(i);
-    }
-    return SEQ_MEL_NOTE_MAX;
+    return up ? SEQ_MELODIC_NOTE_MIN : SEQ_MELODIC_NOTE_MAX;
 }

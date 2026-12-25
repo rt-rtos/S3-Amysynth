@@ -58,26 +58,26 @@ pattern. Abridged to its current field groups:
 typedef struct {
     seq_layer_type_t type;                        // SEQ_LAYER_DRUM | SEQ_LAYER_MELODIC
     uint8_t  num_steps;                           // 16 or 32
-    uint8_t  num_tracks;                          // live rows, SEQ_TRACKS_DEFAULT..SEQ_TRACKS (4 or 5)
-    bool     grid[SEQ_TRACKS][SEQ_MAX_STEPS];     // step on/off
-    uint8_t  step_note[SEQ_TRACKS][SEQ_MAX_STEPS];// per-step MIDI pitch
-    int8_t   step_pitch_ofs[SEQ_TRACKS][SEQ_MAX_STEPS]; // +-24 st from step_note,
+    uint8_t  num_tracks;                          // live rows, SEQ_TRACKS_DEFAULT..SEQ_MAX_TRACKS (4 or 5)
+    bool     grid[SEQ_MAX_TRACKS][SEQ_MAX_STEPS];     // step on/off
+    uint8_t  step_note[SEQ_MAX_TRACKS][SEQ_MAX_STEPS];// per-step MIDI pitch
+    int8_t   step_pitch_ofs[SEQ_MAX_TRACKS][SEQ_MAX_STEPS]; // +-24 st from step_note,
                                                   // 0 = neutral; applied at emit,
                                                   // survives pitch/bank rewrites
-    uint8_t  track_base_note[SEQ_TRACKS];         // base pitch shown on OLED
+    uint8_t  track_base_note[SEQ_MAX_TRACKS];         // base pitch shown on OLED
 
-    voice_params_t vp[SEQ_TRACKS];                // per-row EG0+EG1 envelopes, filter
+    voice_params_t track_vp[SEQ_MAX_TRACKS];          // per-row EG0+EG1 envelopes, filter
                                                   // (key tracking = Layer page Key),
                                                   // LFO, LFO2, distortion (each with a
                                                   // deferred-authority flag) + output
                                                   // trim (Layer page Level)
-    voice_params_t vp_layer;                      // the layer's shared block
-    uint8_t  vp_src[SEQ_TRACKS];                  // per row: own block or vp_layer
-    uint8_t  repeat_rate[SEQ_TRACKS];             // first of every N loops (1/2/4/8)
-    bool     mute[SEQ_TRACKS];                    // per-track mute
-    bool     solo[SEQ_TRACKS];                    // per-track solo (overrides mute;
+    voice_params_t layer_vp;                      // the layer's shared block
+    uint8_t  vp_source[SEQ_MAX_TRACKS];                  // per row: own block or layer_vp
+    uint8_t  loops_per_play[SEQ_MAX_TRACKS];          // first of every N loops (1/2/4/8)
+    bool     mute[SEQ_MAX_TRACKS];                    // per-track mute
+    bool     solo[SEQ_MAX_TRACKS];                    // per-track solo (overrides mute;
                                                   // silences every other layer too)
-    uint8_t  follow[SEQ_TRACKS];                  // seq_follow_t per row
+    uint8_t  follow[SEQ_MAX_TRACKS];                  // seq_follow_t per row
     bool     chord_mode;                          // progression re-voices this layer
     uint8_t  chord_root;                          // chromatic 0-11
     chord_type_t chord_type;
@@ -86,30 +86,30 @@ typedef struct {
     uint16_t portamento_ms;                       // Layer page Glide
     uint8_t  groove_pct;                          // Layer page Groove
 
-    uint8_t  synth_id[SEQ_TRACKS];                // one AMY synth slot per row
+    uint8_t  synth_id[SEQ_MAX_TRACKS];                // one AMY synth slot per row
     uint16_t patch;                               // header timbre: every melodic row's
                                                   // in LAYER scope, else track_patch[0]
     uint8_t  patch_scope;                         // seq_patch_scope_t: LAYER or TRACK
-    uint16_t track_patch[SEQ_TRACKS];             // per-track timbre, authoritative for
+    uint16_t track_patch[SEQ_MAX_TRACKS];             // per-track timbre, authoritative for
                                                   // both layer kinds
-    uint16_t track_pcm_preset[SEQ_TRACKS];        // per-track PCM preset (drum/PCM)
-    voice_unison_t track_unison[SEQ_TRACKS];      // melodic per-row unison
-    uint8_t  wt_frame[SEQ_TRACKS];                // wavetable rows: frame position
+    uint16_t track_pcm_preset[SEQ_MAX_TRACKS];        // per-track PCM preset (drum/PCM)
+    voice_unison_t track_unison[SEQ_MAX_TRACKS];      // melodic per-row unison
+    uint8_t  track_wt_frame[SEQ_MAX_TRACKS];                // wavetable rows: frame position
     uint32_t synth_flags;
     uint8_t  num_voices;
     uint8_t  fm_algo_override;                    // melodic FM patches: live algorithm
                                                   // shadowing the patch's baked one;
-                                                  // SEQ_FM_ALGO_NONE (0xFF) = follow patch
+                                                  // SEQ_FM_ALGO_FROM_PATCH (0xFF) = follow patch
 
     // per-step decorations (100/1/NONE = "plain" step, zero extra cost)
-    uint8_t  step_prob[SEQ_TRACKS][SEQ_MAX_STEPS];      // 0..100 %
-    uint8_t  step_ratchet[SEQ_TRACKS][SEQ_MAX_STEPS];   // 1..SEQ_MAX_RATCHET (6) hits
-    uint8_t  step_every[SEQ_TRACKS][SEQ_MAX_STEPS];     // loop divisor, 1 = every pass
-    uint8_t  step_prev[SEQ_TRACKS][SEQ_MAX_STEPS];      // 1 = only if prev attempt fired
+    uint8_t  step_prob[SEQ_MAX_TRACKS][SEQ_MAX_STEPS];      // 0..100 %
+    uint8_t  step_ratchet[SEQ_MAX_TRACKS][SEQ_MAX_STEPS];   // 1..SEQ_MAX_RATCHET (6) hits
+    uint8_t  step_every_n_loops[SEQ_MAX_TRACKS][SEQ_MAX_STEPS];     // loop divisor, 1 = every pass
+    uint8_t  step_needs_prev_passed[SEQ_MAX_TRACKS][SEQ_MAX_STEPS];      // 1 = only if prev attempt fired
     // further per-step fields: note transform and its scale-snap bypass,
     // velocity offset, micro-timing nudge, ratchet taper (edited in the Step
     // Trig popup), wavetable frame lock
-    uint8_t  step_ratchet_hit[SEQ_TRACKS][SEQ_MAX_STEPS][SEQ_MAX_RATCHET];
+    uint8_t  step_ratchet_hit[SEQ_MAX_TRACKS][SEQ_MAX_STEPS][SEQ_MAX_RATCHET];
                                                   // explicit hits: column (tick in
                                                   // the step) + pitch -3..+3 each;
                                                   // all zero = even spacing
@@ -126,12 +126,12 @@ Two structural points worth noting:
   embedded by the arp (`s_arp.vp`), the drone (`s_d.vp`), each
   ball drop voice and the live voice, so the editors and the deferred-authority
   rules behave identically across the engines. A melodic layer holds one more,
-  `vp_layer`, read by every row whose `vp_src` is LAYER
+  `layer_vp`, read by every row whose `vp_source` is LAYER
   (rules: [ENGINE-SEMANTICS.md](components/synth_core/ENGINE-SEMANTICS.md#voice-blocks-and-deferred-authority)).
 
 ### UI state
 
-The UI-facing state (`seq_state`, owned by `synth_ui/synth_ui_state.c`) wraps
+The UI-facing state (`ui_state`, owned by `synth_ui/synth_ui_state.c`) wraps
 the layer array with cursor / screen-mode / active-layer bookkeeping and is read
 by the pure renderers in `components/display/`. See `display_seq.h`.
 
@@ -139,16 +139,16 @@ by the pure renderers in `components/display/`. See `display_seq.h`.
 
 | Define | Value | Meaning |
 |---|---|---|
-| `SEQ_TRACKS` | 5 | Tracks per layer (array width) |
+| `SEQ_MAX_TRACKS` | 5 | Tracks per layer (array width) |
 | `SEQ_TRACKS_DEFAULT` | 4 | Tracks a new layer starts with |
-| `SEQ_STEPS` | 16 | Default steps for a new layer |
+| `SEQ_STEPS_DEFAULT` | 16 | Default steps for a new layer |
 | `SEQ_MAX_STEPS` | 32 | Maximum per layer |
-| `MAX_LAYERS` | 4 | Maximum simultaneous layers |
+| `SEQ_MAX_LAYERS` | 4 | Maximum simultaneous layers |
 
 ```mermaid
 classDiagram
-    class seq_state {
-        seq_layer_t layers[MAX_LAYERS]
+    class ui_state {
+        seq_layer_t layers[SEQ_MAX_LAYERS]
         uint8_t num_layers
         uint8_t active_layer_idx
         uint8_t current_step
@@ -164,10 +164,10 @@ classDiagram
         bool grid[5][32]
         uint8_t step_note[5][32]
         int8_t step_pitch_ofs[5][32]
-        voice_params_t vp[5]
-        voice_params_t vp_layer
-        uint8_t vp_src[5]
-        uint8_t repeat_rate[5]
+        voice_params_t track_vp[5]
+        voice_params_t layer_vp
+        uint8_t vp_source[5]
+        uint8_t loops_per_play[5]
         bool mute[5]
         bool solo[5]
         uint8_t synth_id[5]
@@ -175,28 +175,28 @@ classDiagram
         uint16_t track_patch[5]
         uint8_t step_prob[5][32]
         uint8_t step_ratchet[5][32]
-        uint8_t step_every[5][32]
-        uint8_t step_prev[5][32]
+        uint8_t step_every_n_loops[5][32]
+        uint8_t step_needs_prev_passed[5][32]
         uint8_t step_ratchet_hit[5][32][6]
         uint8_t fm_algo_override
     }
     class voice_params_t {
-        seq_env_t env
-        seq_env_t env1
+        seq_env_t eg0
+        seq_env_t eg1
         seq_filter_t filter
         seq_lfo_t lfo
         seq_lfo_t lfo2
         seq_dist_t dist
-        bool env_authored
-        bool env1_authored
+        bool eg0_authored
+        bool eg1_authored
         bool filter_authored
         bool lfo_authored
         bool lfo2_authored
         bool dist_authored
         float amp_trim
     }
-    seq_state "1" *-- "0..4" seq_layer_t : layers
-    seq_layer_t "1" *-- "6" voice_params_t : vp per row + vp_layer
+    ui_state "1" *-- "0..4" seq_layer_t : layers
+    seq_layer_t "1" *-- "6" voice_params_t : track_vp per row + layer_vp
 ```
 
 ---
@@ -210,18 +210,17 @@ is owned by the AMY tick engine driven by `amy_update()` in
 
 **Decorated steps take a different path.** A step whose probability is below
 100 %, whose ratchet count exceeds 1 or that has a custom ratchet hit list, or
-which carries a conditional trigger does not get a periodic tag at all: `sequencer_core_service_tick()`
+which carries a conditional trigger does not get a periodic tag at all: `sequencer_core_on_render_tick()`
 (`seq_core_trig.c`) evaluates it once per loop iteration and schedules one-shot
 events instead, so the probability roll and FILL/PREV conditions are decided
 fresh on every pass. The service skips its tick while a transport change or a
-layer delete is rewriting the state it reads (contract of
-`sequencer_core_set_playing()`, `sequencer_core.h`).
+layer delete is rewriting the state it reads.
 
 ```mermaid
 flowchart TD
     Step["step enabled in a layer"] --> Q{"decorated?<br/>prob &lt; 100% / ratchets &gt; 1 / custom hits / cond-trig"}
     Q -->|no| Tag["repeating AMY sequencer event<br/>SEQUENCE_TICK / SEQUENCE_PERIOD<br/>fires autonomously every loop"]
-    Q -->|yes| Svc["sequencer_core_service_tick()<br/>per 48-PPQ tick, on the render task"]
+    Q -->|yes| Svc["sequencer_core_on_render_tick()<br/>per 48-PPQ tick, on the render task"]
     Svc --> Roll["probability roll + FILL/PREV check,<br/>fresh every loop pass"]
     Roll --> Shot["one-shot events (+ ratchet sub-hits),<br/>scheduled off the render task<br/>via the amy_ingest pump"]
     Tag --> Fire["AMY tick engine fires -> note deltas"]
@@ -238,19 +237,19 @@ task, slaved to the sample clock - see
 position:
 
 ```
-ON  tag = layer × (SEQ_TRACKS × SEQ_MAX_STEPS × 2)
+ON  tag = layer × (SEQ_MAX_TRACKS × SEQ_MAX_STEPS × 2)
           + track × SEQ_MAX_STEPS
           + step
 
-OFF tag = ON tag + (SEQ_TRACKS × SEQ_MAX_STEPS)
+OFF tag = ON tag + (SEQ_MAX_TRACKS × SEQ_MAX_STEPS)
 
-Preview = MAX_LAYERS × (SEQ_TRACKS × SEQ_MAX_STEPS × 2)
-          + layer × SEQ_TRACKS + track
+Preview = SEQ_MAX_LAYERS × (SEQ_MAX_TRACKS × SEQ_MAX_STEPS × 2)
+          + layer × SEQ_MAX_TRACKS + track
 
-Preview OFF = Preview + MAX_LAYERS × SEQ_TRACKS
+Preview OFF = Preview + SEQ_MAX_LAYERS × SEQ_MAX_TRACKS
 ```
 
-With `MAX_LAYERS=4`, `SEQ_TRACKS=5`, `SEQ_MAX_STEPS=32` the full map
+With `SEQ_MAX_LAYERS=4`, `SEQ_MAX_TRACKS=5`, `SEQ_MAX_STEPS=32` the full map
 (`seq_core_config.h`) is:
 
 | Range | Owner |
@@ -259,7 +258,7 @@ With `MAX_LAYERS=4`, `SEQ_TRACKS=5`, `SEQ_MAX_STEPS=32` the full map
 | 1280-1319 | one-shot preview events (an ON/OFF pair per layer per track) |
 | 1320-1415 | arpeggiator (`SEQ_ARP_TAG_BASE` .. `SEQ_ARP_TAG_MAX`) |
 | 1416-1419 | ball drop loops (`SEQ_DROP_TAG_BASE` .. `SEQ_DROP_TAG_MAX`) |
-| 1420-1459 | ratchet one-shots for decorated steps, one pair per track (`SEQ_RATCHET_TAG_BASE` ..) |
+| 1420-1459 | ratchet one-shots for decorated steps, one pair per track (`SEQ_TRIG_TAG_BASE` ..) |
 | 1460-1619 | chord one-shots, one pair per track per extra tone (`SEQ_CHORD_TAG_BASE` .. `SEQ_CHORD_TAG_MAX`) |
 | 1620-1779 | chord preview one-shots (`SEQ_CHORD_PREVIEW_TAG_BASE` ..) |
 | 1780-1783 | bounce clip start tags (`SEQ_CLIP_TAG_BASE` .. `SEQ_CLIP_TAG_MAX`) |
@@ -270,9 +269,14 @@ SEQ_AMY_SEQUENCE_SLOTS` (= 2893 as shipped: `SEQ_CLIP_TAG_MAX + 2` plus the
 events beyond their tags' own slots - the drop's, and the decorated-step
 budget `SEQ_TRIG_EVENT_SLOTS` past the ratchet and chord pairs, since every
 sub-hit of a fire accumulates on its track's pair), clearing the highest used
-tag with the margin the layout comment requires (AMY's `sequencer_add_wire()`
+tag with one spare slot, `SEQ_SPARE_SLOTS` (AMY's `sequencer_add_wire()`
 rejects `tag >= max_sequences` - see ARP-ARCHITECTURE.md). Widening a chord
 moves the top tag; deriving it is what keeps the two in step.
+
+That budget covers one fire per track. A second fire, scheduled while the first
+still has note-offs pending, takes free slots; with none left, AMY prints
+`sequencer full` and drops the event, and a dropped note-off leaves its note
+sounding.
 
 ### Period derivation
 
@@ -289,31 +293,31 @@ layer's period (192) divides evenly into the 32-step period (384), so the
 shorter pattern **repeats exactly twice** per longer cycle - it never goes
 silent.
 
-A per-track **repeat rate** (`repeat_rate[track]`, values 1/2/4/8) stretches
+A per-track **repeat rate** (`loops_per_play[track]`, values 1/2/4/8) stretches
 this further: a repeat N row plays its first loop and is silent for N-1 loops
 (a 32-step layer's loop is two bars). Plain steps carry the N-loop period in
-their periodic entries (`sequencer_emit_step`); decorated steps are gated in
+their periodic entries (`seq_emit_step_leaving_previous_note_off`); decorated steps are gated in
 the trig path.
 
 Every periodic source (layer rows, repeat-rate windows, the arp cycle, the
 drop loop) counts its loop from the bar baseline, the first bar line after
 Play (`sequencer_core_loop_pos()`, `sequencer_core.h`). Between Play and that
 bar line the sources play the tail of their loops, or nothing when the
-Settings page's Start row is silent (`sequencer_core_set_silent_start()`: AMY
+Settings page's Start row is silent (`sequencer_core_set_silent_preroll()`: AMY
 holds the periodic entries through the `sequencer_set_periodic_start()` LOCAL
 EDIT in `AMY-EDITS.md`, the trig service holds decorated fires).
 
 ### Freeze horizon
 
-`sequencer_core_freeze_set(end_tick)` stops everything periodic on `end_tick`
+`sequencer_core_block_events_from(end_tick)` stops everything periodic on `end_tick`
 exactly: AMY's repeating entries through the `sequencer_set_periodic_horizon()`
 LOCAL EDIT (`AMY-EDITS.md`) and the trig engine's decorated one-shots through
 its own check; one-shots already scheduled still fire. The loop bounce arms it
 at the end of its recording, which starts on the next boundary of the pattern
 period (`sequencer_core_pattern_period_bars()`,
 `sequencer_core_next_period_tick()`); the transport stop machine takes it for
-its armed stops while the bounce is idle (horizon ownership in
-`transport_stop.h`).
+its armed stops while the bounce is idle (`s_owns_event_block`,
+`transport_stop.c`).
 
 ### Gate widths
 
@@ -363,12 +367,12 @@ an open-ended arena on top.
 | Live play | **9** | live-play patch | 4 |
 | Clip players | **10-11** (`CLIP_SYNTH_BASE`) | bounce clips (runtime PCM) | 1 |
 | Ball drop | **12 / 13** (`DROP_SYNTH` impact / `DROP_SUB_SYNTH` jackpot) | `CONFIG_SEQ_DROP_DEFAULT_PATCH` / `CONFIG_SEQ_DROP_SUB_DEFAULT_PATCH` | 6 (DEV menu, up to 8) / 2 |
-| Melodic layers | **14..`SEQ_MAX_SYNTH`**, contiguous blocks of 5 from `SEQ_MEL_SYNTH_BASE` (14) | `CONFIG_SEQ_MELODIC_PATCH` at creation; one patch for every row in LAYER scope, one per row in TRACK scope (`seq_patch_scope_t`) | `CONFIG_SEQ_MEL_VOICES` per row (default 1) |
-| Shared LFO synths | **68..99** at the defaults (`LFO_SYNTH_BASE`, `LFO_SYNTH_MAX` wide; none without `CONFIG_SEQ_LFO_SHARED`) | one per distinct LFO source, refcounted by the LFO bank (`lfo_bank.h`); no consumer's slot | 1 |
+| Melodic layers | **14..`SEQ_LAST_SYNTH`**, contiguous blocks of 5 from `SEQ_MEL_SYNTH_BASE` (14) | `CONFIG_SEQ_MELODIC_PATCH` at creation; one patch for every row in LAYER scope, one per row in TRACK scope (`seq_patch_scope_t`) | `CONFIG_SEQ_MEL_VOICES` per row (default 1) |
+| Shared LFO synths | **68..99** at the defaults (`LFO_SYNTH_BASE`, `LFO_SYNTH_COUNT` wide; none without `CONFIG_SEQ_LFO_SHARED`) | one per distinct LFO source, refcounted by the LFO bank (`lfo_bank.h`); no consumer's slot | 1 |
 
 `main.c` sets `amy_cfg.max_synths` to `AMY_SYNTH_COUNT`: the app slot map,
 `SYNTH_SLOT_COUNT` (68 with the default `CONFIG_SEQ_MEL_SLOT_COUNT` of 52),
-plus the `LFO_SYNTH_MAX` shared LFO synths above it. The melodic ceiling is
+plus the `LFO_SYNTH_COUNT` shared LFO synths above it. The melodic ceiling is
 `SYNTH_SLOT_COUNT - 1`: no app slot sits above the melodic range, so growing
 melodic capacity is a single-constant change (`CONFIG_SEQ_MEL_SLOT_COUNT`; the
 real limit is AMY's 250-osc pool). A melodic layer added past the ceiling
@@ -418,16 +422,16 @@ void    sequencer_core_set_track_midi_note(uint8_t layer_idx, uint8_t track,
 /* Per-track performance state */
 void sequencer_core_set_track_mute(uint8_t layer_idx, uint8_t track, bool mute);
 void sequencer_core_set_track_solo(uint8_t layer_idx, uint8_t track, bool solo);
-void sequencer_core_set_track_repeat_rate(uint8_t layer_idx, uint8_t track,
-                                          seq_repeat_rate_t rate);
+void sequencer_core_set_track_loops_per_play(uint8_t layer_idx, uint8_t track,
+                                          seq_loops_per_play_t rate);
 
 /* Per-step decorations */
 void sequencer_core_set_step_prob(uint8_t layer_idx, uint8_t track,
                                   uint8_t step, uint8_t prob_pct);
-/* ...ratchet, step_every, step_prev accessors follow the same shape */
+/* ...ratchet, step_every_n_loops, step_needs_prev_passed accessors follow the same shape */
 ```
 
-Mute/solo gating happens in one place - `sequencer_track_audible()`
+Mute/solo gating happens in one place - `seq_track_audible()`
 (`seq_core_engine.c`): while anything is soloed (any track of any layer, the
 arp or a ball drop voice; `sequencer_core_any_solo()`), only soloed tracks
 sound; otherwise un-muted tracks sound. Both the plain emit path and the
@@ -545,7 +549,7 @@ app_main
   ├── xTaskCreatePinnedToCore(amy_usb_render_task, core 1)
   ├── button queue + button_handler_task
   ├── my_buttons_init() + register_cb()
-  └── encoder_init_task (deferred 1 s; starts the status LED)
+  └── deferred_startup_task (deferred 1 s; starts the status LED)
 ```
 
 The same order expressed as a sequence diagram:
@@ -561,7 +565,7 @@ sequenceDiagram
     participant SeqTask as seq_ui task
     participant Render as amy_usb_render_task (Core 1)
     participant Btn as button path
-    participant Enc as encoder_init_task
+    participant Enc as deferred_startup_task
 
     app_main->>OLED: i2c_u8g2_init()
     app_main->>AMY: amy_start() [multicore=0, multithread=0, AMY_AUDIO_IS_NONE]
@@ -575,7 +579,7 @@ sequenceDiagram
     UI->>SeqTask: create seq_ui task
     app_main->>Render: xTaskCreatePinnedToCore(amy_usb_render_task, core 1)
     app_main->>Btn: button queue + button_handler_task + my_buttons_init()
-    app_main->>Enc: encoder_init_task (deferred 1 s, starts the status LED)
+    app_main->>Enc: deferred_startup_task (deferred 1 s, starts the status LED)
 ```
 
 ---
@@ -584,7 +588,7 @@ sequenceDiagram
 
 ### More than 4 layers
 
-Increase `MAX_LAYERS` in `seq_model.h`. The tag formula scales automatically,
+Increase `SEQ_MAX_LAYERS` in `seq_model.h`. The tag formula scales automatically,
 and so does `amy_cfg.max_sequencer_tags` (`SEQ_AMY_SEQUENCE_SLOTS` derives
 from the whole tag map). Memory impact per layer is dominated by the per-step
 decoration arrays; the OLED shows one layer at a time, so display code is
@@ -613,7 +617,7 @@ import are queued as requests and run on the UI task's next frame
 ### AMY `write_samples_fn` / future upstream UAC support
 
 The current audio path is `AMY_AUDIO_IS_NONE` with `amy_usb_render_task`
-manually calling `amy_update()` → `usb_audio_write_stereo()`. If AMY upstream
+manually calling `amy_update()` → `usb_audio_write_from_render_task()`. If AMY upstream
 adds a proper ESP UAC path, migration would involve setting
 `amy_cfg.audio = AMY_AUDIO_IS_USB_GADGET` and pointing
 `amy_cfg.write_samples_fn` to a thin wrapper, eliminating

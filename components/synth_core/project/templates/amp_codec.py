@@ -40,21 +40,21 @@ VER = {'GLOB': 7, 'LAYR': 27, 'ARP ': 18, 'DROP': 5, 'DRON': 8, 'PROG': 2, 'CHRD
        'CLIP': 3, 'MIXR': 4, 'PGEN': 2, 'WTCU': 3, 'FMCU': 2, 'DYNA': 2, 'LIVE': 1}
 REQUIRED = ('GLOB', 'LAYR')   # another version of these refuses the file
 
-MAX_LAYERS = 4
-SEQ_TRACKS = 5
+SEQ_MAX_LAYERS = 4
+SEQ_MAX_TRACKS = 5
 SEQ_MAX_STEPS = 32
 SEQ_MAX_RATCHET = 6
 FX_BUS_COUNT = 4
 ARP_MAX_SLOTS = 8
 DROP_SEG_MAX = 16
 DROP_JACKPOT_BYTES = 15   # one bit per cell of the 15 x 8 field
-DROP_BOUNCE_DEFAULT = 179  # restitution 0.70 in Q8
+DROP_BOUNCE_DEFAULT_Q8 = 179  # restitution 0.70 in Q8
 DROP_VOICES_DEFAULT = 6    # impact voice count (SEQ_DROP_VOICES)
 SEQ_CHORD_SLOTS = 8
 SEQ_CHORD_MAX_NOTES = 5
 CLIP_SLOT_COUNT = 2
 MIX_MISC_COUNT = 5   # ARP, DRONE, LIVE, CLIP0, CLIP1
-SEQ_EGT_COUNT = 5
+SEQ_EG_TARGET_COUNT = 5
 FX_PARAM_UNSET = -32768
 
 
@@ -170,12 +170,13 @@ def default_env():
 
 def default_filter():
     return dict(filter_type=0, cutoff_hz=0.0, resonance=0.0, enabled=False, feedback=0.0,
-                eg_depth=[[0.0] * SEQ_EGT_COUNT for _ in range(2)], ks_duty_ofs=0.0, key_track=0.0)
+                eg_depth=[[0.0] * SEQ_EG_TARGET_COUNT for _ in range(2)],
+                ks_pluck_duty_offset=0.0, key_track=0.0)
 
 
 def default_lfo():
     return dict(enabled=False, mode=0, wave=0, rate=ECHO_DIV['1/8'], depth=0, targets=0,
-                wob_rate=ECHO_DIV['1/8'], wob_depth=0, wob_reach=0, flt_oct_q=0)
+                wobble_rate=ECHO_DIV['1/8'], wobble_depth=0, wobble_reach=0, filter_quarter_octaves=0)
 
 
 def default_lfo2():
@@ -196,7 +197,7 @@ def default_vp():
 
 
 def grid(fill=0):
-    return [[fill] * SEQ_MAX_STEPS for _ in range(SEQ_TRACKS)]
+    return [[fill] * SEQ_MAX_STEPS for _ in range(SEQ_MAX_TRACKS)]
 
 
 def default_layer(kind):
@@ -208,16 +209,17 @@ def default_layer(kind):
                              uni_count=3, uni_detune=0, uni_spread=50, uni_blend=100, uni_stereo=1,
                              uni_bypass=1, uni_shift=100, uni_interval=0, uni_stack=3, uni_phase_random=0,
                              uni_frame_spread=0,
-                             repeat_rate=1, mute=False, solo=False, follow=0, wt_frame=0, vp=default_vp())
-                        for _ in range(SEQ_TRACKS)],
+                             repeat_rate=1, mute=False, solo=False, follow=0, track_wt_frame=0, vp=default_vp())
+                        for _ in range(SEQ_MAX_TRACKS)],
                 grid=grid(0), step_note=grid(60), step_pitch_ofs=grid(0), step_prob=grid(100),
-                step_ratchet=grid(1), step_every=grid(1), step_prev=grid(0), step_transform=grid(0),
-                step_quant_bypass=grid(0), step_nudge=grid(0), step_frame=grid(0), step_velocity_adj=grid(0),
+                step_ratchet=grid(1), step_every_n_loops=grid(1), step_needs_prev_passed=grid(0),
+                step_transform=grid(0),
+                step_quant_bypass=grid(0), step_nudge=grid(0), step_wt_frame=grid(0), step_velocity_adj=grid(0),
                 step_ratchet_taper=grid(0),
                 step_ratchet_hit=[[[0] * SEQ_MAX_RATCHET for _ in range(SEQ_MAX_STEPS)]
-                                  for _ in range(SEQ_TRACKS)],
+                                  for _ in range(SEQ_MAX_TRACKS)],
                 gate_pct=92, portamento_ms=0, groove_pct=100, fm_algo_override=0xFF,
-                vp_src=[0] * SEQ_TRACKS, vp_layer=default_vp(), patch_scope=0, num_tracks=4)
+                vp_source=[0] * SEQ_MAX_TRACKS, layer_vp=default_vp(), patch_scope=0, num_tracks=4)
 
 
 def default_fx():
@@ -226,9 +228,9 @@ def default_fx():
                 echo_delay_ms=FX_PARAM_UNSET, echo_feedback=FX_PARAM_UNSET, echo_tone=FX_PARAM_UNSET,
                 echo_sync=1, echo_div=ECHO_DIV['1/8D'],
                 reverb_liveness=FX_PARAM_UNSET, reverb_damping=FX_PARAM_UNSET,
-                reverb_xover_hz=FX_PARAM_UNSET, chorus_rate=FX_PARAM_UNSET,
-                chorus_depth=FX_PARAM_UNSET, bus_dist_type=0, bus_dist_drive=2, bus_dist_bits=8,
-                bus_dist_rate=8, bus_dist_mix=100, level=100, chorus_delay=FX_PARAM_UNSET)
+                reverb_xover_hz=FX_PARAM_UNSET, chorus_rate_centihz=FX_PARAM_UNSET,
+                chorus_depth=FX_PARAM_UNSET, bus_dist_stage_mask=0, bus_dist_drive=2, bus_dist_bits=8,
+                bus_dist_rate=8, bus_dist_mix=100, level=100, chorus_delay_samples=FX_PARAM_UNSET)
 
 
 def _zero(fields):
@@ -236,7 +238,7 @@ def _zero(fields):
     return {k: (False if t == 'b1' else 0.0 if t == 'f32' else 0) for k, t in fields}
 
 
-# ── record codecs (ser_env / ser_filter / ser_lfo / ser_dist / ser_vp) ──────
+# ── record codecs (write_env / write_filter / write_lfo / write_dist / write_voice_params) ──────
 # Each w_<record>(w, x) writes one block into w; each r_<record>(r, seed)
 # opens the next block of r and fills seed in place.
 
@@ -254,14 +256,14 @@ def r_env(r, e):
 
 FILTER_HEAD = [('filter_type', 'u8'), ('cutoff_hz', 'f32'), ('resonance', 'f32'), ('enabled', 'b1'),
                ('feedback', 'f32')]
-FILTER_TAIL = [('ks_duty_ofs', 'f32'), ('key_track', 'f32')]
+FILTER_TAIL = [('ks_pluck_duty_offset', 'f32'), ('key_track', 'f32')]
 
 
 def w_filter(w, f):
     def body(b):
         b.put(f, FILTER_HEAD)
         for eg in range(2):
-            for t in range(SEQ_EGT_COUNT):
+            for t in range(SEQ_EG_TARGET_COUNT):
                 b.f32(f['eg_depth'][eg][t])
         b.put(f, FILTER_TAIL)
     w.block(_record(body))
@@ -276,8 +278,8 @@ def r_filter(r, f):
 
 
 LFO_FIELDS = [('enabled', 'b1')] + [(k, 'u8') for k in ('mode', 'wave', 'rate', 'depth', 'targets',
-                                                        'wob_rate', 'wob_depth', 'wob_reach',
-                                                        'flt_oct_q')]
+                                                        'wobble_rate', 'wobble_depth', 'wobble_reach',
+                                                        'filter_quarter_octaves')]
 
 
 def w_lfo(w, l):
@@ -323,7 +325,7 @@ def r_vp(r, vp=None):
     return b.fill(vp, [('dist_authored', 'b1')])
 
 
-# voice_unison_t (ser_unison): flat uni_* keys of the owning dict.
+# voice_unison_t (write_unison): flat uni_* keys of the owning dict.
 UNISON_FIELDS = [('uni_count', 'u8'), ('uni_detune', 'u8'), ('uni_spread', 'u8'), ('uni_blend', 'u8'),
                  ('uni_stereo', 'u8'), ('uni_bypass', 'u8'), ('uni_shift', 'u8'), ('uni_interval', 'u8'),
                  ('uni_stack', 'u8'), ('uni_phase_random', 'u8'), ('uni_frame_spread', 'u8')]
@@ -340,16 +342,16 @@ def r_unison(r, d):
 # ── sections ────────────────────────────────────────────────────────────────
 
 GLOB_FIELDS = [('bpm', 'u16'), ('master_volume', 'f32'), ('quant_enabled', 'b1'), ('quant_root', 'u8'),
-               ('quant_scale', 'u8'), ('drum_engine', 'u8'), ('presets_alter_global', 'b1'),
+               ('quant_scale', 'u8'), ('drum_engine', 'u8'), ('patches_may_change_bus_fx', 'b1'),
                ('split_flags', 'u8')]
 GLOB_FX_FIELDS = [('eq_low_db', 'i8'), ('eq_mid_db', 'i8'), ('eq_high_db', 'i8'),
                   ('echo_level', 'u8'), ('chorus_level', 'u8'), ('reverb_level', 'u8'),
                   ('echo_delay_ms', 'i16'), ('echo_feedback', 'i16'), ('echo_tone', 'i16'),
                   ('echo_sync', 'u8'), ('echo_div', 'u8'),
                   ('reverb_liveness', 'i16'), ('reverb_damping', 'i16'), ('reverb_xover_hz', 'i16'),
-                  ('chorus_rate', 'i16'), ('chorus_depth', 'i16'), ('bus_dist_type', 'u8'),
+                  ('chorus_rate_centihz', 'i16'), ('chorus_depth', 'i16'), ('bus_dist_stage_mask', 'u8'),
                   ('bus_dist_drive', 'u8'), ('bus_dist_bits', 'u8'), ('bus_dist_rate', 'u8'),
-                  ('bus_dist_mix', 'u8'), ('level', 'u8'), ('chorus_delay', 'i16')]
+                  ('bus_dist_mix', 'u8'), ('level', 'u8'), ('chorus_delay_samples', 'i16')]
 # Appended after the bus records: transport stop mode (tstop_mode_t), fade
 # length index, silent start, clock phrase index (ui_clock), Drum Bank selector
 # position (0 = 808).
@@ -384,16 +386,16 @@ LAYR_HEAD = [('type', 'u8'), ('num_steps', 'u8'), ('patch', 'u16'), ('synth_flag
              ('swing_pct', 'u8')]
 LAYR_ROW_HEAD = [('base_note', 'u8'), ('patch', 'u16'), ('pcm_preset', 'u16'), ('pcm_mode', 'u8')]
 LAYR_ROW_TAIL = [('repeat_rate', 'u8'), ('mute', 'b1'), ('solo', 'b1'), ('follow', 'u8'),
-                 ('wt_frame', 'u8')]
+                 ('track_wt_frame', 'u8')]
 LAYR_NOTE_FX = [('gate_pct', 'u16'), ('portamento_ms', 'u16'), ('groove_pct', 'u8'),
                 ('fm_algo_override', 'u8')]
 LAYR_TAIL = [('patch_scope', 'u8'), ('num_tracks', 'u8')]
 STEP_ARRAYS = [('grid', 'B'), ('step_note', 'B'), ('step_pitch_ofs', 'b'), ('step_prob', 'B'),
-               ('step_ratchet', 'B'), ('step_every', 'B'), ('step_prev', 'B'),
+               ('step_ratchet', 'B'), ('step_every_n_loops', 'B'), ('step_needs_prev_passed', 'B'),
                ('step_transform', 'B'), ('step_quant_bypass', 'B'), ('step_nudge', 'b'),
-               ('step_frame', 'B'), ('step_velocity_adj', 'b'), ('step_ratchet_taper', 'b')]
+               ('step_wt_frame', 'B'), ('step_velocity_adj', 'b'), ('step_ratchet_taper', 'b')]
 # After STEP_ARRAYS: step_ratchet_hit, SEQ_MAX_RATCHET bytes per step ('B',
-# seq_model.h SEQ_RHIT_* encoding, all zero = even spacing from step_ratchet).
+# seq_model.h SEQ_RATCHET_HIT_* encoding, all zero = even spacing from step_ratchet).
 
 
 def w_layr(L):
@@ -402,27 +404,27 @@ def w_layr(L):
     def row(b, T):
         b.put(T, LAYR_ROW_HEAD)
         w_unison(b, T)
-        b.put(dict(T, wt_frame=T.get('wt_frame', 0)), LAYR_ROW_TAIL)
+        b.put(dict(T, track_wt_frame=T.get('track_wt_frame', 0)), LAYR_ROW_TAIL)
         w_vp(b, T['vp'])
 
     def steps(b):
         for k, fmt in STEP_ARRAYS:
-            for t in range(SEQ_TRACKS):
+            for t in range(SEQ_MAX_TRACKS):
                 b.raw(struct.pack('<%d%s' % (SEQ_MAX_STEPS, fmt), *[int(x) for x in L[k][t]]))
-        for t in range(SEQ_TRACKS):
+        for t in range(SEQ_MAX_TRACKS):
             for s in range(SEQ_MAX_STEPS):
                 b.raw(struct.pack('<%dB' % SEQ_MAX_RATCHET, *[int(x) for x in L['step_ratchet_hit'][t][s]]))
 
     def tail(b):
         b.put(L, LAYR_NOTE_FX)
-        for t in range(SEQ_TRACKS):
-            b.u8(L['vp_src'][t])
-        w_vp(b, L['vp_layer'])
+        for t in range(SEQ_MAX_TRACKS):
+            b.u8(L['vp_source'][t])
+        w_vp(b, L['layer_vp'])
         b.put(L, LAYR_TAIL)
 
     w = W()
     w.block(_record(W.put, L, LAYR_HEAD))
-    for t in range(SEQ_TRACKS):
+    for t in range(SEQ_MAX_TRACKS):
         w.block(_record(row, L['tracks'][t]))
     w.block(_record(steps))
     w.block(_record(tail))
@@ -432,28 +434,28 @@ def w_layr(L):
 def r_layr(r):
     L = default_layer(0)
     r.block().fill(L, LAYR_HEAD)
-    for t in range(SEQ_TRACKS):
+    for t in range(SEQ_MAX_TRACKS):
         b = r.block()
         b.fill(L['tracks'][t], LAYR_ROW_HEAD)
         r_unison(b, L['tracks'][t])
         b.fill(L['tracks'][t], LAYR_ROW_TAIL)
         L['tracks'][t]['vp'] = r_vp(b)
     b = r.block()
-    n = SEQ_TRACKS * SEQ_MAX_STEPS
+    n = SEQ_MAX_TRACKS * SEQ_MAX_STEPS
     for k, fmt in STEP_ARRAYS:
         bs = b.raw(n)
         if bs is not None:
             vals = struct.unpack('<%d%s' % (n, fmt), bs)
-            L[k] = [list(vals[t * SEQ_MAX_STEPS:(t + 1) * SEQ_MAX_STEPS]) for t in range(SEQ_TRACKS)]
+            L[k] = [list(vals[t * SEQ_MAX_STEPS:(t + 1) * SEQ_MAX_STEPS]) for t in range(SEQ_MAX_TRACKS)]
     bs = b.raw(n * SEQ_MAX_RATCHET)
     if bs is not None:
         m = SEQ_MAX_RATCHET
         L['step_ratchet_hit'] = [[list(bs[(t * SEQ_MAX_STEPS + s) * m:(t * SEQ_MAX_STEPS + s + 1) * m])
-                                  for s in range(SEQ_MAX_STEPS)] for t in range(SEQ_TRACKS)]
+                                  for s in range(SEQ_MAX_STEPS)] for t in range(SEQ_MAX_TRACKS)]
     b = r.block()
     b.fill(L, LAYR_NOTE_FX)
-    b.fill_list(L['vp_src'], 'u8')
-    L['vp_layer'] = r_vp(b)
+    b.fill_list(L['vp_source'], 'u8')
+    L['layer_vp'] = r_vp(b)
     return b.fill(L, LAYR_TAIL)
 
 
@@ -463,7 +465,7 @@ ARP_HEAD = [('enabled', 'b1'), ('patch', 'u16'), ('dir', 'u8'), ('octaves', 'u8'
 ARP_MID = [('lfo2_authored', 'b1'), ('quant_mode', 'u8')]
 ARP_TAIL = [('muted', 'b1'), ('solo', 'b1')]
 # Appended after the repeat rate. A record or spec without them is authored
-# (parse_arp's seed), unlike the firmware's default arp.
+# (read_arp's seed), unlike the firmware's default arp.
 ARP_AUTHORED = [(k, 'b1') for k in ('env_authored', 'env2_authored', 'filter_authored',
                                     'lfo_authored', 'dist_authored')]
 
@@ -525,7 +527,7 @@ def w_drop(d):
             s = d['segs'][i] if i < len(d['segs']) else (0, 0, 0, 0, 0, 0, 0)
             b.block(bytes(v & 0xFF for v in s))
         b.raw(bytes(d['jackpot']).ljust(DROP_JACKPOT_BYTES, b'\0')[:DROP_JACKPOT_BYTES])
-        b.u8(d.get('bounce', DROP_BOUNCE_DEFAULT))
+        b.u8(d.get('bounce', DROP_BOUNCE_DEFAULT_Q8))
         b.u8(d.get('voice_count', DROP_VOICES_DEFAULT))
 
     def voice(b, v):
@@ -553,7 +555,7 @@ def r_drop(r):
     jp = b.raw(DROP_JACKPOT_BYTES)
     d['jackpot'] = bytes(jp) if jp is not None else bytes(DROP_JACKPOT_BYTES)
     bounce = b.u8()
-    d['bounce'] = DROP_BOUNCE_DEFAULT if bounce is None else bounce
+    d['bounce'] = DROP_BOUNCE_DEFAULT_Q8 if bounce is None else bounce
     d = b.fill(dict(d, voice_count=DROP_VOICES_DEFAULT), [('voice_count', 'u8')])
     d['voices'] = []
     for _ in range(2):
@@ -568,7 +570,7 @@ def r_drop(r):
 
 
 DRON_FIELDS = [('enabled', 'b1'), ('chord', 'u8'), ('root', 'u8'), ('patch', 'u16'),
-               ('amp_peak', 'f32'), ('amp_duck', 'f32'), ('rate', 'u8'),
+               ('amp_peak', 'f32'), ('duck_depth', 'f32'), ('rate', 'u8'),
                ('sub_enabled', 'b1'), ('sub_interval', 'i8'), ('gate_len', 'f32'),
                ('swing', 'u8'), ('blip', 'f32'), ('pattern', 'u8'), ('follow', 'u8')]
 # Appended after the nested unison record: the stutter gate on/off.
@@ -576,7 +578,7 @@ DRON_TAIL_FIELDS = [('stutter', 'b1')]
 
 
 def default_dron_tail():
-    """drone_params_defaults' tail: stutter on."""
+    """drone_params_file_defaults' tail: stutter on."""
     return dict(stutter=True)
 
 
@@ -677,36 +679,37 @@ def r_clip(r):
 
 
 def w_mixr(m):
-    """Mixer positions (0..100), soft-mute bit masks (layer arrays MAX_LAYERS wide), FADE
+    """Mixer positions (0..100), soft-mute bit masks (layer arrays SEQ_MAX_LAYERS wide), FADE
     length index, link groups (0 = none, 1..3), and the positions faded-out sources fade
-    back to (master_back, layer_back, track_back, misc_back; 0 = none, the value of a
-    missing key). One record, each layer's track_pos row a record nested in it; the link
-    groups, then the return positions, flat at its tail."""
+    back to (master_pos_before_fade_out, layer_pos_before_fade_out, track_pos_before_fade_out,
+    misc_pos_before_fade_out; 0 = none, the value of a missing key). One record, each layer's
+    track_pos row a record nested in it; the link groups, then the return positions,
+    flat at its tail."""
     def body(b):
-        for L in range(MAX_LAYERS):
+        for L in range(SEQ_MAX_LAYERS):
             b.u8(m['layer_pos'][L])
         b.u8(m['layer_mute'])
-        for L in range(MAX_LAYERS):
+        for L in range(SEQ_MAX_LAYERS):
             b.block(bytes(m['track_pos'][L]))
-        for L in range(MAX_LAYERS):
+        for L in range(SEQ_MAX_LAYERS):
             b.u8(m['track_mute'][L])
         for k in range(MIX_MISC_COUNT):
             b.u8(m['misc_pos'][k])
         b.u8(m['misc_mute'])
         b.u8(m['fade_bars_idx'])
         b.u8(m['master_link'])
-        for L in range(MAX_LAYERS):
+        for L in range(SEQ_MAX_LAYERS):
             b.u8(m['layer_link'][L])
-        for L in range(MAX_LAYERS):
-            for t in range(SEQ_TRACKS):
+        for L in range(SEQ_MAX_LAYERS):
+            for t in range(SEQ_MAX_TRACKS):
                 b.u8(m['track_link'][L][t])
         for k in range(MIX_MISC_COUNT):
             b.u8(m['misc_link'][k])
-        b.u8(m.get('master_back', 0))
-        b.raw(m.get('layer_back', [0] * MAX_LAYERS))
-        for row in m.get('track_back', [[0] * SEQ_TRACKS] * MAX_LAYERS):
+        b.u8(m.get('master_pos_before_fade_out', 0))
+        b.raw(m.get('layer_pos_before_fade_out', [0] * SEQ_MAX_LAYERS))
+        for row in m.get('track_pos_before_fade_out', [[0] * SEQ_MAX_TRACKS] * SEQ_MAX_LAYERS):
             b.raw(row)
-        b.raw(m.get('misc_back', [0] * MIX_MISC_COUNT))
+        b.raw(m.get('misc_pos_before_fade_out', [0] * MIX_MISC_COUNT))
     w = W()
     w.block(_record(body))
     return bytes(w.b)
@@ -714,21 +717,21 @@ def w_mixr(m):
 
 def r_mixr(r):
     b = r.block()
-    m = dict(layer_pos=b.fill_list([0] * MAX_LAYERS, 'u8'))
+    m = dict(layer_pos=b.fill_list([0] * SEQ_MAX_LAYERS, 'u8'))
     m['layer_mute'] = b.u8() or 0
-    m['track_pos'] = [b.block().fill_list([0] * SEQ_TRACKS, 'u8') for _ in range(MAX_LAYERS)]
-    m['track_mute'] = b.fill_list([0] * MAX_LAYERS, 'u8')
+    m['track_pos'] = [b.block().fill_list([0] * SEQ_MAX_TRACKS, 'u8') for _ in range(SEQ_MAX_LAYERS)]
+    m['track_mute'] = b.fill_list([0] * SEQ_MAX_LAYERS, 'u8')
     m['misc_pos'] = b.fill_list([0] * MIX_MISC_COUNT, 'u8')
     m['misc_mute'] = b.u8() or 0
     m['fade_bars_idx'] = b.u8() or 0
     m['master_link'] = b.u8() or 0
-    m['layer_link'] = b.fill_list([0] * MAX_LAYERS, 'u8')
-    m['track_link'] = [b.fill_list([0] * SEQ_TRACKS, 'u8') for _ in range(MAX_LAYERS)]
+    m['layer_link'] = b.fill_list([0] * SEQ_MAX_LAYERS, 'u8')
+    m['track_link'] = [b.fill_list([0] * SEQ_MAX_TRACKS, 'u8') for _ in range(SEQ_MAX_LAYERS)]
     m['misc_link'] = b.fill_list([0] * MIX_MISC_COUNT, 'u8')
-    m['master_back'] = b.u8() or 0
-    m['layer_back'] = b.fill_list([0] * MAX_LAYERS, 'u8')
-    m['track_back'] = [b.fill_list([0] * SEQ_TRACKS, 'u8') for _ in range(MAX_LAYERS)]
-    m['misc_back'] = b.fill_list([0] * MIX_MISC_COUNT, 'u8')
+    m['master_pos_before_fade_out'] = b.u8() or 0
+    m['layer_pos_before_fade_out'] = b.fill_list([0] * SEQ_MAX_LAYERS, 'u8')
+    m['track_pos_before_fade_out'] = [b.fill_list([0] * SEQ_MAX_TRACKS, 'u8') for _ in range(SEQ_MAX_LAYERS)]
+    m['misc_pos_before_fade_out'] = b.fill_list([0] * MIX_MISC_COUNT, 'u8')
     return m
 
 
@@ -737,9 +740,9 @@ def r_mixr(r):
 DYNA_ENV = [('attack_x10ms', 'u16'), ('hold_ms', 'u16'), ('release_ms', 'u16'),
             ('rel_sync', 'u8'), ('rel_div', 'u8')]
 DYNA_DUCK = [('duck_on', 'u8'), ('duck_src', 'u8'), ('duck_depth_db', 'u8')]
-DYNA_DUCK_TAIL = [('duck_bus_mask', 'u8'), ('duck_vel', 'u8')]
+DYNA_DUCK_TAIL = [('duck_bus_mask', 'u8'), ('duck_follows_velocity', 'u8')]
 DYNA_COMP = [('on', 'u8'), ('thr_db', 'i8'), ('ratio_x10', 'u8'), ('knee_db', 'u8')]
-DYNA_COMP_TAIL = [('makeup_db', 'u8'), ('mix_pct', 'u8'), ('sc_src', 'u8'), ('sc_filt', 'i8')]
+DYNA_COMP_TAIL = [('makeup_db', 'u8'), ('mix_pct', 'u8'), ('sidechain_src', 'u8'), ('sidechain_filter', 'i8')]
 DYNA_LIM = [('lim_on', 'u8'), ('lim_ceiling_x10db', 'i8'), ('lim_release_ms', 'u16'),
             ('lim_lookahead', 'u8')]
 DYNA_TAIL = [('duck_mode', 'u8')]   # the duck's, appended after the limiter
@@ -768,19 +771,19 @@ def _default_env(attack_x10ms, hold_ms, release_ms):
 
 
 def default_dyna():
-    """bus_dyn_defaults(): every stage off. comp is FX_BUS_COUNT records; the
+    """bus_dyn_file_defaults(): every stage off. comp is FX_BUS_COUNT records; the
     duck's envelope is d['duck_env'], each compressor's c['env']."""
     d = dict(duck_on=0, duck_src=0, duck_depth_db=DYNA_DEF_DUCK_DEPTH_DB,
              duck_env=_default_env(DYNA_DEF_DUCK_ATTACK_X10MS, DYNA_DEF_DUCK_HOLD_MS,
                                    DYNA_DEF_DUCK_RELEASE_MS),
              duck_bus_mask=DYNA_DEF_DUCK_BUS_MASK,
-             duck_vel=0, duck_mode=0, lim_on=0, lim_ceiling_x10db=DYNA_DEF_LIM_CEILING_X10DB,
+             duck_follows_velocity=0, duck_mode=0, lim_on=0, lim_ceiling_x10db=DYNA_DEF_LIM_CEILING_X10DB,
              lim_release_ms=DYNA_DEF_LIM_RELEASE_MS, lim_lookahead=DYNA_DEF_LIM_LOOKAHEAD)
     d['comp'] = [dict(on=0, thr_db=DYNA_DEF_COMP_THR_DB, ratio_x10=DYNA_DEF_COMP_RATIO_X10,
                       knee_db=DYNA_DEF_COMP_KNEE_DB,
                       env=_default_env(DYNA_DEF_COMP_ATTACK_X10MS, DYNA_DEF_COMP_HOLD_MS,
                                        DYNA_DEF_COMP_RELEASE_MS),
-                      makeup_db=0, mix_pct=DYNA_DEF_COMP_MIX_PCT, sc_src=0, sc_filt=0)
+                      makeup_db=0, mix_pct=DYNA_DEF_COMP_MIX_PCT, sidechain_src=0, sidechain_filter=0)
                  for _ in range(FX_BUS_COUNT)]
     return d
 
@@ -825,21 +828,21 @@ def r_dyna(r):
 
 # The live MIDI voice (live_play_params_t, live_play.h): these fields, then
 # its unison (flat uni_* keys) and voice records nested.
-LIVE_FIELDS = [('patch', 'u16'), ('wave_mode', 'b1'), ('mem_wave', 'u16'), ('mem_patch', 'u16'),
-               ('glide_ms', 'u16')]
+LIVE_FIELDS = [('patch', 'u16'), ('wave_group_selected', 'b1'), ('last_wave_patch', 'u16'),
+               ('last_non_wave_patch', 'u16'), ('glide_ms', 'u16')]
 LIVE_DEF_PATCH = 257   # SEQ_PATCH_WAVE_BASE, SINE
 
 
 def default_live():
-    """live_play_params_defaults(): SINE, no glide, unison never set, the
+    """live_play_params_file_defaults(): SINE, no glide, unison never set, the
     unauthored held-key voice block."""
     vp = default_vp()
     vp['env'].update(attack_ms=4, decay_ms=250, sustain_pct=75, release_ms=250)
     vp['env1'].update(attack_ms=15, decay_ms=400, sustain_pct=20, release_ms=300)
     vp['filter'].update(cutoff_hz=800.0, resonance=1.0)
     vp['lfo'].update(rate=ECHO_DIV['1/1'], depth=50, targets=1)   # SINE on the filter
-    return dict(patch=LIVE_DEF_PATCH, wave_mode=True, mem_wave=LIVE_DEF_PATCH, mem_patch=138,
-                glide_ms=0, **dict(_zero(UNISON_FIELDS), uni_stereo=1, uni_shift=100), vp=vp)
+    return dict(patch=LIVE_DEF_PATCH, wave_group_selected=True, last_wave_patch=LIVE_DEF_PATCH,
+                last_non_wave_patch=138, glide_ms=0, **dict(_zero(UNISON_FIELDS), uni_stereo=1, uni_shift=100), vp=vp)
 
 
 def w_live(v):
@@ -903,7 +906,7 @@ def w_fmcu(v):
     """Custom FM voice (fm_voice_t): algorithm, fb_op, then per operator a record
     {targets, ratio, fixed_hz, level, envelope record {rate[4], env_level[4],
     eg_type}}, then
-    feedback and the op_fixed mask, all in one record. op_mute is audition
+    feedback and op_fixed_mask, all in one record. op_mute_mask is audition
     state and is not stored."""
     assert len(v['ops']) == FM_NUM_OPS
 
@@ -915,7 +918,7 @@ def w_fmcu(v):
         b.u8(v['algorithm']); b.u8(v['fb_op'])
         for op in v['ops']:
             b.block(_record(op_body, op))
-        b.f32(v['feedback']); b.u8(v['op_fixed'])
+        b.f32(v['feedback']); b.u8(v['op_fixed_mask'])
     w = W()
     w.block(_record(body))
     return bytes(w.b)
@@ -934,8 +937,8 @@ def r_fmcu(r):
         op['eg_type'] = eb.u8() or 0
         v['ops'].append(op)
     v['feedback'] = 0.0
-    v['op_fixed'] = 0
-    return b.fill(v, [('feedback', 'f32'), ('op_fixed', 'u8')])
+    v['op_fixed_mask'] = 0
+    return b.fill(v, [('feedback', 'f32'), ('op_fixed_mask', 'u8')])
 
 
 # ── whole project ───────────────────────────────────────────────────────────

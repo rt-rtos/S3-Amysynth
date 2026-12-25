@@ -5,164 +5,185 @@
 #include "esp_heap_caps.h"
 #include <assert.h>
 
-/* ── State definitions — owns the core layer table and play state ─── */
 #if CONFIG_SEQ_STATE_IN_PSRAM
-/* Allocated once in sequencer_core_init(), PSRAM-first with internal
- * fallback. NULL only before init; the tick path never dereferences the
- * table while s_num_layers == 0. */
 seq_layer_t *s_layers = NULL;
 #else
-static seq_layer_t s_layers_storage[MAX_LAYERS];
+static seq_layer_t s_layers_storage[SEQ_MAX_LAYERS];
 seq_layer_t *s_layers = s_layers_storage;
 #endif
-uint8_t     s_num_layers   = 0;
-bool        s_playing      = true;
-/* Guards delete_layer()'s ~4 KB s_layers compaction and import_layer()'s
- * wholesale replacement against the sequencer tick, which reads s_layers[]
- * live: the tick early-returns while this is set. */
-volatile bool s_layers_mutating = false;
+uint8_t       s_num_layers                = 0;
+bool          s_playing                   = true;
+volatile bool s_layers_mutating           = false;
+uint16_t      s_last_chosen_melodic_patch = CONFIG_SEQ_MELODIC_PATCH;
 
-/* Single-applier enforcement for structural s_layers edits (contract:
- * sequencer_core_set_layers_applier() in sequencer_core.h). Complements
- * s_layers_mutating: that guard fences the one concurrent READER, this pins all
- * WRITERS to one task. */
-static TaskHandle_t s_layers_applier = NULL;
+static uint8_t      s_next_melodic_synth = SEQ_MEL_SYNTH_BASE;
+static TaskHandle_t s_layer_edit_task    = NULL;
 
-void sequencer_core_set_layers_applier(TaskHandle_t applier)
+void sequencer_core_set_layer_edit_task(TaskHandle_t layer_edit_task)
 {
-    s_layers_applier = applier;
+    s_layer_edit_task = layer_edit_task;
 }
 
-/* Skipped until a handle is registered, so single-threaded boot init passes. */
-void seq_assert_layers_applier(void)
+void seq_assert_on_layer_edit_task(void)
 {
 #if !defined(NDEBUG)
-    configASSERT(s_layers_applier == NULL ||
-                 xTaskGetCurrentTaskHandle() == s_layers_applier);
+    configASSERT(s_layer_edit_task == NULL ||
+                 xTaskGetCurrentTaskHandle() == s_layer_edit_task);
 #endif
 }
-/* Default seed + display fallback, NOT an authoritative global; dual-writer
- * contract at the declaration in seq_core_internal.h. */
-uint16_t    s_melodic_patch = SEQ_MEL_PATCH;
-/* Running allocator for per-row melodic synth slots. Each melodic layer claims
- * a contiguous block of SEQ_TRACKS slots starting here; reset in core_init. */
-uint8_t     s_next_melodic_synth = SEQ_MEL_SYNTH_BASE;
 
-/* Default per-track SYNTH patches by role: raw patch numbers chosen for a
- * 4-on-floor kit. Read through seq_default_row(): row 5 takes row 4's. */
-static const uint16_t SEQ_DRUM_DEFAULT_PATCH[SEQ_TRACKS_DEFAULT] = {
-    58,   /* kick  - Juno Drum Booms, thumpy at low pitch */
-    245,  /* snare - DX7 B.DRM-SNAR                       */
-    221,  /* hat   - DX7 BLOCK, tight tick at high pitch  */
-    220,  /* perc  - DX7 COW BELL accent                  */
+enum { NOTE_C4 = 60, NOTE_E4 = 64, NOTE_G4 = 67, NOTE_B4 = 71, NOTE_D5 = 74 };
+
+static const uint8_t MELODIC_DEFAULT_NOTE[] = {NOTE_C4, NOTE_E4, NOTE_G4, NOTE_B4, NOTE_D5};
+_Static_assert(sizeof(MELODIC_DEFAULT_NOTE) == SEQ_MAX_TRACKS,
+               "one default melodic note per track");
+
+static const seq_env_t MELODIC_ENV_IF_NOT_IN_FILE = {
+    .eg_type = SEQ_ENV_TYPE_NORMAL,
+    .attack_ms = 4, .decay_ms = 100, .sustain_pct = 60, .release_ms = 200,
 };
+#define MELODIC_PATCH_IF_NOT_IN_FILE    SEQ_PATCH_SINE
+#define MELODIC_VOICES_IF_NOT_IN_FILE   1u
+#define MELODIC_GATE_PCT_IF_NOT_IN_FILE 92u
+#define GROOVE_FULL_PCT                 100u
 
-/* Default melodic voicing, one entry per possible row: Cmaj7 (C4 E4 G4 B4)
- * plus D5, the 9th a four-row layer cannot reach. */
-static const uint8_t SEQ_MEL_DEFAULT_NOTE[] = {60, 64, 67, 71, 74};
-_Static_assert(sizeof(SEQ_MEL_DEFAULT_NOTE) == SEQ_TRACKS,
-               "one default melodic note per row");
-
-/* The defaults a grown melodic row takes, apart from the voice params' own
- * init: base note, patch and the boot envelopes (seq_layer_defaults() plus
- * the Kconfig overlay of sequencer_core_add_layer()). */
-static void seq_seed_melodic_row(uint8_t idx, seq_layer_t *layer, uint8_t t,
-                                 uint16_t patch)
+static void set_track_note(seq_layer_t *layer, uint8_t track, uint8_t note)
 {
-    uint8_t n = SEQ_MEL_DEFAULT_NOTE[t];
-    s_track_source_note[idx][t] = n;
-    s_track_prev_plain[idx][t]  = n;
-    layer->track_base_note[t] = n;
-    /* LAYER scope (the memset default) means every row carries the layer
-     * patch; the configure path reads track_patch[] only. */
-    layer->track_patch[t] = patch;
-    for (uint8_t s = 0; s < SEQ_MAX_STEPS; s++) {
-        layer->step_note[t][s] = n;
-    }
-    layer->vp[t].env  = seq_default_melodic_env();
-    layer->vp[t].env1 = seq_default_melodic_env1();
+    layer->track_base_note[track] = note;
+    memset(layer->step_note[track], note, sizeof layer->step_note[track]);
 }
 
-/* Fallback values that stand in for Kconfig at the project format: the
- * shipped defaults of CONFIG_SEQ_MELODIC_ENV_* (amp env), of the melodic
- * patch choice (SINE), of CONFIG_SEQ_MEL_VOICES and of the expressive melodic
- * gate. sequencer_core_add_layer() applies the configured values on top. */
-static const seq_env_t SEQ_MEL_ENV_FALLBACK = {
-    .eg_type = 0, .attack_ms = 4, .decay_ms = 100, .sustain_pct = 60, .release_ms = 200,
-};
-#define SEQ_MEL_PATCH_FALLBACK     SEQ_PATCH_SINE
-#define SEQ_MEL_VOICES_FALLBACK    1u
-#define SEQ_MEL_GATE_FALLBACK_PCT  92u
-
-void seq_layer_defaults(seq_layer_type_t type, seq_layer_t *L)
+void seq_layer_clear_track_steps_except_notes(seq_layer_t *layer, uint8_t track)
 {
-    memset(L, 0, sizeof *L);
-    /* Per-row voice params: unauthored with amp_trim at unity. */
-    for (uint8_t t = 0; t < SEQ_TRACKS; t++) {
-        voice_params_init_defaults(&L->vp[t]);
+#define FILL_LANE(lane, cleared) memset(layer->lane[track], (cleared), sizeof layer->lane[track]);
+    SEQ_STEP_LANES_EXCEPT_NOTES(FILL_LANE)
+#undef FILL_LANE
+}
+
+static void copy_track_steps_except_notes(seq_layer_t *layer, uint8_t to, uint8_t from)
+{
+#define COPY_LANE(lane, cleared) memcpy(layer->lane[to], layer->lane[from], sizeof layer->lane[to]);
+    SEQ_STEP_LANES_EXCEPT_NOTES(COPY_LANE)
+#undef COPY_LANE
+}
+
+static void set_drum_defaults(seq_layer_t *layer)
+{
+    layer->gate_pct   = SEQ_DRUM_GATE_DEFAULT_PCT;
+    layer->num_voices = SEQ_DRUM_VOICES;
+    for (uint8_t track = 0; track < SEQ_MAX_TRACKS; track++) {
+        layer->track_patch[track] = seq_drum_default_patch(track);
+        set_track_note(layer, track, seq_drum_default_note(track));
     }
-    voice_params_init_defaults(&L->vp_layer);
-    /* vp_src[] is TRACK (0) from the memset: every row reads its own block. */
-    /* Unison rows seed with the shared defaults (voice_unison_defaults):
-     * a file that lacks a field loads it from here. */
-    for (uint8_t t = 0; t < SEQ_TRACKS; t++)
-        L->track_unison[t] = voice_unison_defaults();
+    layer->patch = layer->track_patch[0];
+}
 
-    L->type       = type;
-    L->num_steps  = SEQ_STEPS;
-    L->num_tracks = SEQ_TRACKS_DEFAULT;
-    /* Note FX defaults. Required after the memset: a 0% gate would silence
-     * every note and a 0% groove would flatten dynamics. */
-    L->gate_pct       = (type == SEQ_LAYER_DRUM) ? SEQ_DRUM_GATE_DEFAULT_PCT
-                                                 : SEQ_MEL_GATE_FALLBACK_PCT;
-    L->portamento_ms  = 0;
-    L->groove_pct     = 100;   /* full accent curve */
-    /* Required after the memset too: 0 is a real FM algorithm. */
-    L->fm_algo_override = SEQ_FM_ALGO_NONE;
-    L->synth_flags      = 0;
+static void set_melodic_envelope_defaults(voice_params_t *vp)
+{
+    vp->eg0 = MELODIC_ENV_IF_NOT_IN_FILE;
+    vp->eg1 = seq_default_melodic_eg1();
+}
 
-    if (type == SEQ_LAYER_DRUM) {
-        /* Each track its own patch from the curated list, with note-offs
-         * honored (synth_flags = 0) so the patch's release shapes the tail. */
-        for (uint8_t t = 0; t < SEQ_TRACKS; t++) {
-            L->track_patch[t] = SEQ_DRUM_DEFAULT_PATCH[seq_default_row(t)];
-        }
-        L->patch      = L->track_patch[0];  /* display fallback */
-        L->num_voices = SEQ_DRUM_VOICES;
-        /* Role-based pitches: pitch IS timbre for these tuned patches, and also
-         * tunes the samples in PCM mode (render_pcm shifts by midi_note).
-         * Seeded from the boot bank's ear-tuned notes[], the same source the
-         * bank selector re-seeds from. */
-        for (uint8_t t = 0; t < SEQ_TRACKS; t++) {
-            uint8_t n = sequencer_drum_default_note(t);
-            L->track_base_note[t] = n;
-            for (uint8_t s = 0; s < SEQ_MAX_STEPS; s++) L->step_note[t][s] = n;
-        }
-    } else {
-        L->patch      = SEQ_MEL_PATCH_FALLBACK;
-        L->num_voices = SEQ_MEL_VOICES_FALLBACK;
-        for (uint8_t t = 0; t < SEQ_TRACKS; t++) {
-            uint8_t n = SEQ_MEL_DEFAULT_NOTE[t];
-            L->track_base_note[t] = n;
-            /* LAYER scope (the memset default) means every row carries the
-             * layer patch; the configure path reads track_patch[] only. */
-            L->track_patch[t] = L->patch;
-            for (uint8_t s = 0; s < SEQ_MAX_STEPS; s++) L->step_note[t][s] = n;
-            L->vp[t].env  = SEQ_MEL_ENV_FALLBACK;
-            L->vp[t].env1 = seq_default_melodic_env1();
-        }
-        L->vp_layer.env  = SEQ_MEL_ENV_FALLBACK;
-        L->vp_layer.env1 = seq_default_melodic_env1();
+static void set_melodic_defaults(seq_layer_t *layer)
+{
+    layer->gate_pct   = MELODIC_GATE_PCT_IF_NOT_IN_FILE;
+    layer->num_voices = MELODIC_VOICES_IF_NOT_IN_FILE;
+    layer->patch      = MELODIC_PATCH_IF_NOT_IN_FILE;
+    for (uint8_t track = 0; track < SEQ_MAX_TRACKS; track++) {
+        layer->track_patch[track] = MELODIC_PATCH_IF_NOT_IN_FILE;
+        set_track_note(layer, track, MELODIC_DEFAULT_NOTE[track]);
+        set_melodic_envelope_defaults(&layer->track_vp[track]);
+    }
+    set_melodic_envelope_defaults(&layer->layer_vp);
+}
+
+void seq_layer_file_defaults(seq_layer_type_t type, seq_layer_t *layer)
+{
+    memset(layer, 0, sizeof *layer);
+    layer->type             = type;
+    layer->num_steps        = SEQ_STEPS_DEFAULT;
+    layer->num_tracks       = SEQ_TRACKS_DEFAULT;
+    layer->groove_pct       = GROOVE_FULL_PCT;
+    layer->fm_algo_override = SEQ_FM_ALGO_FROM_PATCH;
+
+    voice_params_init_defaults(&layer->layer_vp);
+    for (uint8_t track = 0; track < SEQ_MAX_TRACKS; track++) {
+        voice_params_init_defaults(&layer->track_vp[track]);
+        layer->track_unison[track] = voice_unison_defaults();
+        seq_layer_clear_track_steps_except_notes(layer, track);
     }
 
-    /* step_prob, step_ratchet and step_every need explicit non-zero defaults
-     * (seq_model.h); prev and transform are correct zeroed. */
-    for (uint8_t t = 0; t < SEQ_TRACKS; t++) {
-        for (uint8_t s = 0; s < SEQ_MAX_STEPS; s++) {
-            L->step_prob[t][s]    = 100;
-            L->step_ratchet[t][s] = 1;
-            L->step_every[t][s]   = 1;
-        }
+    if (type == SEQ_LAYER_DRUM) set_drum_defaults(layer);
+    else                        set_melodic_defaults(layer);
+}
+
+static void allocate_layers_or_abort(void)
+{
+#if CONFIG_SEQ_STATE_IN_PSRAM
+    if (s_layers != NULL) return;
+    const size_t bytes = SEQ_MAX_LAYERS * sizeof(seq_layer_t);
+    s_layers = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
+    if (s_layers == NULL) {
+        ESP_LOGW(TAG, "s_layers: PSRAM alloc failed, using internal heap");
+        s_layers = heap_caps_malloc(bytes, MALLOC_CAP_DEFAULT);
+    }
+    if (s_layers == NULL) {
+        ESP_LOGE(TAG, "s_layers: allocation failed (%u B)", (unsigned)bytes);
+        abort();
+    }
+#endif
+}
+
+static void forget_lfo_bank_refs(uint8_t layer_idx)
+{
+#if CONFIG_SEQ_LFO_SHARED
+    memset(s_held_lfo1_synth[layer_idx], LFO_BANK_NONE, sizeof(s_held_lfo1_synth[layer_idx]));
+    memset(s_held_lfo2_synth[layer_idx], LFO_BANK_NONE, sizeof(s_held_lfo2_synth[layer_idx]));
+#else
+    (void)layer_idx;
+#endif
+}
+
+#define PER_LAYER_TABLES(X)    \
+    X(s_layers)                \
+    X(s_last_playhead_step)    \
+    X(s_track_source_note)     \
+    X(s_track_last_plain_note) \
+    X(s_built_voice_count)     \
+    X(s_software_lfo_phase)    \
+    X(s_software_lfo_hz)       \
+    X(s_software_lfo_held_random)
+
+static void clear_per_layer_tables(void)
+{
+#define CLEAR_TABLE(table) memset((table), 0, SEQ_MAX_LAYERS * sizeof((table)[0]));
+    PER_LAYER_TABLES(CLEAR_TABLE)
+#undef CLEAR_TABLE
+    for (uint8_t li = 0; li < SEQ_MAX_LAYERS; li++) forget_lfo_bank_refs(li);
+}
+
+static void remove_from_per_layer_tables(uint8_t layer_idx)
+{
+    const size_t layers_above = s_num_layers - layer_idx - 1u;
+#define CLOSE_GAP(table) \
+    memmove(&(table)[layer_idx], &(table)[layer_idx + 1], layers_above * sizeof((table)[0]));
+    PER_LAYER_TABLES(CLOSE_GAP)
+#if CONFIG_SEQ_LFO_SHARED
+    CLOSE_GAP(s_held_lfo1_synth)
+    CLOSE_GAP(s_held_lfo2_synth)
+#endif
+#undef CLOSE_GAP
+    uint8_t vacated_idx = (uint8_t)(s_num_layers - 1u);
+    forget_lfo_bank_refs(vacated_idx);
+}
+
+static void apply_kconfig_quantizer(void)
+{
+    s_quantizer.enabled     = CONFIG_SEQ_QUANTIZER_DEFAULT_ENABLED;
+    s_quantizer.root_note   = CONFIG_SEQ_QUANTIZER_DEFAULT_ROOT_NOTE;
+    s_quantizer.scale_index = CONFIG_SEQ_QUANTIZER_DEFAULT_SCALE;
+    if (s_quantizer.scale_index >= QUANTIZER_SCALE_COUNT) {
+        s_quantizer.scale_index = 0;
     }
 }
 
@@ -170,220 +191,137 @@ void sequencer_core_init(void)
 {
     amy_helpers_init();
     sequencer_core_trig_pump_init();
-    lfo_bank_init();   /* before any consumer can acquire */
+    lfo_bank_init();
     s_num_layers = 0;
     s_next_melodic_synth = SEQ_MEL_SYNTH_BASE;
-#if CONFIG_SEQ_STATE_IN_PSRAM
-    if (s_layers == NULL) {
-        s_layers = heap_caps_malloc(MAX_LAYERS * sizeof(seq_layer_t),
-                                    MALLOC_CAP_SPIRAM);
-        if (s_layers == NULL) {
-            ESP_LOGW(TAG, "s_layers: PSRAM alloc failed, using internal heap");
-            s_layers = heap_caps_malloc(MAX_LAYERS * sizeof(seq_layer_t),
-                                        MALLOC_CAP_DEFAULT);
-        }
-        if (s_layers == NULL) {
-            /* Core state with no degrade path: fail loudly at boot rather
-             * than NULL-deref on the first layer access. */
-            ESP_LOGE(TAG, "s_layers: allocation failed (%u B)",
-                     (unsigned)(MAX_LAYERS * sizeof(seq_layer_t)));
-            abort();
-        }
-    }
-#endif
-    memset(s_layers, 0, MAX_LAYERS * sizeof(seq_layer_t));
-    memset(s_cached_step, 0, MAX_LAYERS * sizeof(s_cached_step[0]));
-    memset(s_track_source_note, 0, MAX_LAYERS * SEQ_TRACKS * sizeof(s_track_source_note[0][0]));
-    memset(s_track_prev_plain, 0, MAX_LAYERS * SEQ_TRACKS * sizeof(s_track_prev_plain[0][0]));
-    memset(s_voices_applied, 0, MAX_LAYERS * SEQ_TRACKS * sizeof(s_voices_applied[0][0]));
-    s_playing = true;
-    s_bpm     = SEQ_DEFAULT_BPM;
-    s_melodic_patch = SEQ_MEL_PATCH;
+    allocate_layers_or_abort();
+    clear_per_layer_tables();
+    s_playing                   = true;
+    s_bpm                       = SEQ_DEFAULT_BPM;
+    s_last_chosen_melodic_patch = CONFIG_SEQ_MELODIC_PATCH;
     seq_progression_init();
-    /* Kconfig overlay on the quantizer's fallback (sequencer_core.h). */
-    s_quantizer.enabled = CONFIG_SEQ_QUANTIZER_DEFAULT_ENABLED;
-    s_quantizer.root_note = CONFIG_SEQ_QUANTIZER_DEFAULT_ROOT_NOTE;
-    s_quantizer.scale_index = CONFIG_SEQ_QUANTIZER_DEFAULT_SCALE;
-    if (s_quantizer.scale_index >= quantizer_scale_count()) {
-        s_quantizer.scale_index = 0;
-    }
-    memset(s_lfo_phase, 0, MAX_LAYERS * SEQ_TRACKS * sizeof(s_lfo_phase[0][0]));
-    memset(s_lfo_hz,    0, MAX_LAYERS * SEQ_TRACKS * sizeof(s_lfo_hz[0][0]));
-    memset(s_lfo_rnd,   0, MAX_LAYERS * SEQ_TRACKS * sizeof(s_lfo_rnd[0][0]));
-#if CONFIG_SEQ_LFO_SHARED
-    memset(s_lfo_synth, LFO_BANK_NONE, MAX_LAYERS * SEQ_TRACKS * sizeof(s_lfo_synth[0][0]));
-    memset(s_lfo2_synth, LFO_BANK_NONE, MAX_LAYERS * SEQ_TRACKS * sizeof(s_lfo2_synth[0][0]));
-#endif
+    apply_kconfig_quantizer();
     DIAG_HEAP_CHECK("core_init: before push_tempo");
     sequencer_push_tempo(s_bpm);
     DIAG_HEAP_CHECK("core_init: after push_tempo");
     ESP_LOGI(TAG, "sequencer_core initialized");
 }
 
+static uint8_t claim_melodic_synth_block(uint8_t layer_idx)
+{
+    uint8_t base = s_next_melodic_synth;
+    if (base + SEQ_MAX_TRACKS - 1 > SEQ_LAST_SYNTH) {
+        base = (uint8_t)(SEQ_LAST_SYNTH - (SEQ_MAX_TRACKS - 1));
+        ESP_LOGW(TAG, "add_layer[L%d]: melodic synth ceiling reached, "
+                      "reusing slots %u..%u", layer_idx + 1, base, base + SEQ_MAX_TRACKS - 1);
+    } else {
+        s_next_melodic_synth = (uint8_t)(base + SEQ_MAX_TRACKS);
+    }
+    return base;
+}
+
+static void apply_new_melodic_layer_voicing(seq_layer_t *layer)
+{
+    layer->patch        = s_last_chosen_melodic_patch;
+    layer->num_voices   = CONFIG_SEQ_MEL_VOICES;
+    layer->gate_pct     = SEQ_MELODIC_GATE_DEFAULT_PCT;
+    layer->layer_vp.eg0 = seq_default_melodic_eg0();
+    for (uint8_t track = 0; track < SEQ_MAX_TRACKS; track++) {
+        layer->track_patch[track]  = s_last_chosen_melodic_patch;
+        layer->track_vp[track].eg0 = seq_default_melodic_eg0();
+    }
+}
+
+static void set_default_drum_samples(seq_layer_t *layer)
+{
+    for (uint8_t track = 0; track < SEQ_MAX_TRACKS; track++) {
+        layer->track_pcm_preset[track] = seq_drum_default_pcm_preset(track);
+    }
+}
+
+static void set_track_source_note(uint8_t layer_idx, uint8_t track, uint8_t note)
+{
+    s_track_source_note[layer_idx][track]     = note;
+    s_track_last_plain_note[layer_idx][track] = note;
+}
+
+static void expose_new_layer_to_tick(void)
+{
+    s_num_layers++;
+}
+
 uint8_t sequencer_core_add_layer(seq_layer_type_t type, uint8_t num_steps)
 {
-    seq_assert_layers_applier();
-    if (s_num_layers >= MAX_LAYERS) {
-        ESP_LOGW(TAG, "sequencer_core_add_layer: max layers (%d) reached", MAX_LAYERS);
-        return 0xFF;
+    seq_assert_on_layer_edit_task();
+    if (s_num_layers >= SEQ_MAX_LAYERS) {
+        ESP_LOGW(TAG, "sequencer_core_add_layer: max layers (%d) reached", SEQ_MAX_LAYERS);
+        return SEQ_NO_LAYER;
     }
-    /* Claim the slot but do NOT expose it via s_num_layers yet: the tick
-     * iterates 0..s_num_layers-1 and would see a half-initialised layer.
-     * s_num_layers++ waits until sequencer_configure_synth() completes. */
-    uint8_t idx = s_num_layers;
-    seq_layer_t *layer = &s_layers[idx];
-    seq_layer_defaults(type, layer);
-#if CONFIG_SEQ_LFO_SHARED
-    /* No row of a new layer holds a shared-LFO reference. */
-    memset(s_lfo_synth[idx], LFO_BANK_NONE, sizeof(s_lfo_synth[idx]));
-    memset(s_lfo2_synth[idx], LFO_BANK_NONE, sizeof(s_lfo2_synth[idx]));
-#endif
-    layer->num_steps = (num_steps == SEQ_MAX_STEPS) ? SEQ_MAX_STEPS : SEQ_STEPS;
+    uint8_t new_idx = s_num_layers;
+    seq_layer_t *layer = &s_layers[new_idx];
+    seq_layer_file_defaults(type, layer);
+    layer->num_steps = (num_steps == SEQ_MAX_STEPS) ? SEQ_MAX_STEPS : SEQ_STEPS_DEFAULT;
 
+    uint8_t synth_base = SEQ_DRUM_SYNTH_BASE;
     if (type == SEQ_LAYER_DRUM) {
-        /* Per-track drum layer: each track gets a fixed synth slot from the
-         * reserved block. */
-        for (uint8_t t = 0; t < SEQ_TRACKS; t++) {
-            layer->synth_id[t] = (uint8_t)(SEQ_DRUM_SYNTH_BASE + t);
-        }
+        set_default_drum_samples(layer);
     } else {
-        /* Melodic: claim a contiguous block of SEQ_TRACKS slots from the running
-         * allocator, one synth per row, so identical pitches on different rows
-         * land in distinct instruments instead of collapsing into one voice.
-         * Past AMY's synth ceiling, reuse the last valid block - shared synths
-         * degrade the sound but never corrupt state. */
-        uint8_t base = s_next_melodic_synth;
-        if (base + SEQ_TRACKS - 1 > SEQ_MAX_SYNTH) {
-            base = (uint8_t)(SEQ_MAX_SYNTH - (SEQ_TRACKS - 1));
-            ESP_LOGW(TAG, "add_layer[L%d]: melodic synth ceiling reached, "
-                          "reusing slots %u..%u", idx + 1, base, base + SEQ_TRACKS - 1);
-        } else {
-            s_next_melodic_synth = (uint8_t)(base + SEQ_TRACKS);
-        }
-        for (uint8_t t = 0; t < SEQ_TRACKS; t++) {
-            layer->synth_id[t] = (uint8_t)(base + t);
-        }
-        /* Kconfig overlay on seq_layer_defaults(): the configured melodic
-         * patch, voices, gate and amp envelope. */
-        layer->patch      = s_melodic_patch;
-        layer->num_voices = SEQ_MEL_VOICES;
-        layer->gate_pct   = SEQ_MELODIC_GATE_DEFAULT_PCT;
-        for (uint8_t t = 0; t < SEQ_TRACKS; t++) {
-            layer->track_patch[t] = s_melodic_patch;
-            layer->vp[t].env      = seq_default_melodic_env();
-        }
-        layer->vp_layer.env = seq_default_melodic_env();
+        apply_new_melodic_layer_voicing(layer);
+        synth_base = claim_melodic_synth_block(new_idx);
     }
-    for (uint8_t t = 0; t < SEQ_TRACKS; t++) {
-        s_track_source_note[idx][t] = layer->track_base_note[t];
-        s_track_prev_plain[idx][t]  = layer->track_base_note[t];
+    for (uint8_t track = 0; track < SEQ_MAX_TRACKS; track++) {
+        layer->synth_id[track] = (uint8_t)(synth_base + track);
+        set_track_source_note(new_idx, track, layer->track_base_note[track]);
     }
+    forget_lfo_bank_refs(new_idx);
 
     DIAG_HEAP_CHECK("add_layer: before configure_synth");
-    sequencer_configure_synth(idx);
+    seq_configure_layer_synths(new_idx);
     DIAG_HEAP_CHECK("add_layer: after configure_synth");
-    /* Fully initialised: now expose it to the tick path. */
-    s_num_layers++;
-    /* Check the permanent-drum-layer invariant here once rather than trusting
-     * it throughout: slot 0 is the drum layer and every later add is above it. */
+    expose_new_layer_to_tick();
     assert(s_layers[SEQ_DRUM_LAYER_IDX].type == SEQ_LAYER_DRUM);
-    /* Runtime trig bookkeeping is indexed by layer SLOT, not identity, so a
-     * wholesale reset is simpler than shifting it in lockstep and costs only
-     * FILL/PREV continuity - never the persisted per-step data in
-     * seq_layer_t. */
-    sequencer_core_trig_reset_all();
+    sequencer_core_trig_forget_all_history();
     ESP_LOGI(TAG, "add_layer[L%d]: type=%d synth0=%d patch=%d steps=%d",
-             idx + 1, type, layer->synth_id[0], layer->patch, layer->num_steps);
-    return idx;
+             new_idx + 1, type, layer->synth_id[0], layer->patch, layer->num_steps);
+    return new_idx;
+}
+
+static void cancel_schedules_keyed_by_layer_index(void)
+{
+    for (uint8_t li = 0; li < s_num_layers; li++) seq_clear_layer_schedule(li);
+}
+
+static void release_layer_synths(uint8_t layer_idx)
+{
+    const seq_layer_t *layer = &s_layers[layer_idx];
+    for (uint8_t track = 0; track < layer->num_tracks; track++) {
+        seq_free_synth(layer->synth_id[track]);
+    }
+    melodic_drop_layer_lfo_refs(layer_idx);
 }
 
 bool sequencer_core_delete_layer(uint8_t layer_idx)
 {
-    seq_assert_layers_applier();
-    if (s_num_layers <= 1) return false;                  /* must keep at least 1 */
-    if (layer_idx == SEQ_DRUM_LAYER_IDX) return false;    /* drum layer is permanent */
+    seq_assert_on_layer_edit_task();
     if (layer_idx >= s_num_layers) return false;
+    if (layer_idx == SEQ_DRUM_LAYER_IDX) return false;
     if (s_layers[layer_idx].type == SEQ_LAYER_DRUM) return false;
 
-    /* Clear ALL layers' tags before shifting: indices above layer_idx go stale
-     * on compaction and would fire as ghost notes. Ratchet one-shot tags live
-     * in a separate tag space and need the same treatment. */
-    for (uint8_t i = 0; i < s_num_layers; i++) {
-        sequencer_clear_layer_tags(i);
-        sequencer_core_trig_clear_all(i);
-    }
+    cancel_schedules_keyed_by_layer_index();
+    release_layer_synths(layer_idx);
 
-    /* Release AMY oscillator slots for the deleted layer. */
-    const seq_layer_t *dead = &s_layers[layer_idx];
-    for (uint8_t t = 0; t < dead->num_tracks; t++) {
-        sequencer_release_synth(dead->synth_id[t]);
-    }
-    /* Its rows' shared-LFO references go with it. */
-    melodic_lfo_bank_drop_layer(layer_idx);
-
-    /* Raise the mutation guard so the sequencer tick early-returns instead of
-     * reading s_layers[] mid-memmove. Skipped ticks are inaudible - trig state
-     * is reset wholesale below. */
     s_layers_mutating = true;
-    /* Compact all parallel arrays by shifting survivors down by one slot. */
-    uint8_t tail = (uint8_t)(s_num_layers - layer_idx - 1);
-    if (tail > 0) {
-        memmove(&s_layers[layer_idx],
-                &s_layers[layer_idx + 1],
-                tail * sizeof(s_layers[0]));
-        memmove(&s_cached_step[layer_idx],
-                &s_cached_step[layer_idx + 1],
-                tail * sizeof(s_cached_step[0]));
-        memmove(&s_track_source_note[layer_idx],
-                &s_track_source_note[layer_idx + 1],
-                tail * sizeof(s_track_source_note[0]));
-        memmove(&s_track_prev_plain[layer_idx],
-                &s_track_prev_plain[layer_idx + 1],
-                tail * sizeof(s_track_prev_plain[0]));
-        memmove(&s_voices_applied[layer_idx],
-                &s_voices_applied[layer_idx + 1],
-                tail * sizeof(s_voices_applied[0]));
-        memmove(&s_lfo_phase[layer_idx],
-                &s_lfo_phase[layer_idx + 1],
-                tail * sizeof(s_lfo_phase[0]));
-        memmove(&s_lfo_hz[layer_idx],
-                &s_lfo_hz[layer_idx + 1],
-                tail * sizeof(s_lfo_hz[0]));
-        memmove(&s_lfo_rnd[layer_idx],
-                &s_lfo_rnd[layer_idx + 1],
-                tail * sizeof(s_lfo_rnd[0]));
-#if CONFIG_SEQ_LFO_SHARED
-        memmove(&s_lfo_synth[layer_idx],
-                &s_lfo_synth[layer_idx + 1],
-                tail * sizeof(s_lfo_synth[0]));
-        memmove(&s_lfo2_synth[layer_idx],
-                &s_lfo2_synth[layer_idx + 1],
-                tail * sizeof(s_lfo2_synth[0]));
-#endif
-    }
-#if CONFIG_SEQ_LFO_SHARED
-    /* The vacated last layer's references moved down with it. */
-    memset(s_lfo_synth[s_num_layers - 1], LFO_BANK_NONE,
-           sizeof(s_lfo_synth[0]));
-    memset(s_lfo2_synth[s_num_layers - 1], LFO_BANK_NONE,
-           sizeof(s_lfo2_synth[0]));
-#endif
+    remove_from_per_layer_tables(layer_idx);
     s_num_layers--;
-    /* Only the permanent drum layer left: every melodic slot is free again
-     * (AMY released each deleted layer's voices above), so rewind the bump
-     * allocator. Without this, project loads - which delete down to the drum
-     * layer and re-add - creep the counter 4 slots per melodic layer per load
-     * until the arena ceiling's shared-slot degrade kicks in. */
-    if (s_num_layers == 1) s_next_melodic_synth = SEQ_MEL_SYNTH_BASE;
-    /* Table is fully compacted and the count updated; drop the guard. */
+    bool only_drum_layer_left = s_num_layers == 1;
+    if (only_drum_layer_left) s_next_melodic_synth = SEQ_MEL_SYNTH_BASE;
     s_layers_mutating = false;
-    sequencer_core_trig_reset_all();  /* see rationale in sequencer_core_add_layer() */
-    drum_cache_sync();                /* the deleted layer's drum windows go */
+    sequencer_core_trig_forget_all_history();
+    drum_cache_load_used_release_unused_presets();
 
-    /* Resync all surviving layers so their note tags re-register correctly. */
     if (s_playing) {
-        for (uint8_t i = 0; i < s_num_layers; i++) {
-            sequencer_resync_layer(i);
+        for (uint8_t li = 0; li < s_num_layers; li++) {
+            seq_resync_layer(li);
         }
     }
 
@@ -391,128 +329,104 @@ bool sequencer_core_delete_layer(uint8_t layer_idx)
     return true;
 }
 
-/* Row `t` of a growing melodic layer: the next default base note, row
- * `src`'s sound (voice block and its source, unison, and in TRACK scope its
- * patch) so the added chord tone matches its neighbour, and a copy of row
- * `src`'s grid and per-step decoration so the row has a rhythm the moment it
- * exists. */
-static void seq_grow_melodic_row(uint8_t idx, seq_layer_t *layer, uint8_t t,
-                                 uint8_t src)
+static void copy_track_voice(uint8_t layer_idx, uint8_t to, uint8_t from)
 {
-    uint16_t patch = (layer->patch_scope == SEQ_PATCH_SCOPE_TRACK)
-                   ? layer->track_patch[src] : layer->patch;
-    seq_seed_melodic_row(idx, layer, t, patch);
-    /* After the seed, whose default envelopes it replaces. */
-    layer->vp[t]          = layer->vp[src];
-    layer->track_unison[t] = layer->track_unison[src];
-    layer->wt_frame[t]    = layer->wt_frame[src];
-    layer->vp_src[t]      = layer->vp_src[src];
-    layer->repeat_rate[t] = 0;
-    layer->mute[t]        = false;
-    layer->solo[t]        = false;
-    layer->follow[t]      = SEQ_FOLLOW_CHORD;
-    for (uint8_t s = 0; s < SEQ_MAX_STEPS; s++) {
-        layer->grid[t][s]               = layer->grid[src][s];
-        layer->step_pitch_ofs[t][s]     = layer->step_pitch_ofs[src][s];
-        layer->step_prob[t][s]          = layer->step_prob[src][s];
-        layer->step_ratchet[t][s]       = layer->step_ratchet[src][s];
-        layer->step_every[t][s]         = layer->step_every[src][s];
-        layer->step_prev[t][s]          = layer->step_prev[src][s];
-        layer->step_transform[t][s]     = layer->step_transform[src][s];
-        layer->step_quant_bypass[t][s]  = layer->step_quant_bypass[src][s];
-        layer->step_nudge[t][s]         = layer->step_nudge[src][s];
-        layer->step_velocity_adj[t][s]  = layer->step_velocity_adj[src][s];
-        layer->step_ratchet_taper[t][s] = layer->step_ratchet_taper[src][s];
-        layer->step_frame[t][s]         = layer->step_frame[src][s];
-        memcpy(layer->step_ratchet_hit[t][s], layer->step_ratchet_hit[src][s],
-               sizeof layer->step_ratchet_hit[t][s]);
-    }
-    s_lfo_phase[idx][t] = s_lfo_phase[idx][src];
-    s_lfo_hz[idx][t]    = s_lfo_hz[idx][src];
-    s_lfo_rnd[idx][t]   = s_lfo_rnd[idx][src];
+    seq_layer_t *layer = &s_layers[layer_idx];
+    layer->track_vp[to]       = layer->track_vp[from];
+    layer->vp_source[to]      = layer->vp_source[from];
+    layer->track_wt_frame[to] = layer->track_wt_frame[from];
+    s_software_lfo_phase[layer_idx][to]       = s_software_lfo_phase[layer_idx][from];
+    s_software_lfo_hz[layer_idx][to]          = s_software_lfo_hz[layer_idx][from];
+    s_software_lfo_held_random[layer_idx][to] = s_software_lfo_held_random[layer_idx][from];
 }
 
-/* Row `t` of a growing drum layer: row `src`'s sound (patch, PCM preset and
- * mode, voice params, pitch) over an empty, undecorated grid. */
-static void seq_grow_drum_row(uint8_t idx, seq_layer_t *layer, uint8_t t,
-                              uint8_t src)
+static void reset_track_playback(seq_layer_t *layer, uint8_t track)
 {
-    layer->track_patch[t] = layer->track_patch[src];
-    seq_drum_copy_row_sound(idx, t, src);
-    layer->vp[t]          = layer->vp[src];
-    layer->wt_frame[t]    = layer->wt_frame[src];
-    layer->vp_src[t]      = layer->vp_src[src];
-    layer->repeat_rate[t] = 0;
-    layer->mute[t]        = false;
-    layer->solo[t]        = false;
-    layer->follow[t]      = SEQ_FOLLOW_CHORD;
-    uint8_t n = layer->track_base_note[src];
-    s_track_source_note[idx][t] = s_track_source_note[idx][src];
-    s_track_prev_plain[idx][t]  = s_track_prev_plain[idx][src];
-    layer->track_base_note[t]   = n;
-    for (uint8_t s = 0; s < SEQ_MAX_STEPS; s++) {
-        layer->grid[t][s]               = false;
-        layer->step_note[t][s]          = n;
-        layer->step_pitch_ofs[t][s]     = 0;
-        layer->step_prob[t][s]          = 100;
-        layer->step_ratchet[t][s]       = 1;
-        layer->step_every[t][s]         = 1;
-        layer->step_prev[t][s]          = 0;
-        layer->step_transform[t][s]     = SEQ_STEP_TRANSFORM_NONE;
-        layer->step_quant_bypass[t][s]  = 0;
-        layer->step_nudge[t][s]         = 0;
-        layer->step_velocity_adj[t][s]  = 0;
-        layer->step_ratchet_taper[t][s] = 0;
-        layer->step_frame[t][s]         = 0;
-        memset(layer->step_ratchet_hit[t][s], 0, sizeof layer->step_ratchet_hit[t][s]);
+    layer->loops_per_play[track] = SEQ_PLAY_UNSET;
+    layer->mute[track]           = false;
+    layer->solo[track]           = false;
+    layer->follow[track]         = SEQ_FOLLOW_CHORD;
+}
+
+static void add_melodic_track(uint8_t layer_idx, uint8_t new_track, uint8_t top_track)
+{
+    seq_layer_t *layer = &s_layers[layer_idx];
+    uint8_t note = MELODIC_DEFAULT_NOTE[new_track];
+    set_track_note(layer, new_track, note);
+    set_track_source_note(layer_idx, new_track, note);
+    layer->track_patch[new_track] = (layer->patch_scope == SEQ_PATCH_SCOPE_TRACK)
+                                ? layer->track_patch[top_track] : layer->patch;
+    layer->track_unison[new_track] = layer->track_unison[top_track];
+    copy_track_voice(layer_idx, new_track, top_track);
+    copy_track_steps_except_notes(layer, new_track, top_track);
+    reset_track_playback(layer, new_track);
+}
+
+static void add_drum_track(uint8_t layer_idx, uint8_t new_track, uint8_t top_track)
+{
+    seq_layer_t *layer = &s_layers[layer_idx];
+    set_track_note(layer, new_track, layer->track_base_note[top_track]);
+    s_track_source_note[layer_idx][new_track]     = s_track_source_note[layer_idx][top_track];
+    s_track_last_plain_note[layer_idx][new_track] = s_track_last_plain_note[layer_idx][top_track];
+    layer->track_patch[new_track] = layer->track_patch[top_track];
+    layer->track_pcm_preset[new_track] = layer->track_pcm_preset[top_track];
+    layer->track_pcm_mode[new_track]   = layer->track_pcm_mode[top_track];
+    copy_track_voice(layer_idx, new_track, top_track);
+    seq_layer_clear_track_steps_except_notes(layer, new_track);
+    reset_track_playback(layer, new_track);
+}
+
+static void expose_tracks_to_tick(seq_layer_t *layer, uint8_t num_tracks)
+{
+    layer->num_tracks = num_tracks;
+}
+
+static void grow_layer(uint8_t layer_idx, uint8_t num_tracks)
+{
+    seq_layer_t *layer = &s_layers[layer_idx];
+    uint8_t top_track = (uint8_t)(layer->num_tracks - 1);
+    for (uint8_t new_track = layer->num_tracks; new_track < num_tracks; new_track++) {
+        if (layer->type == SEQ_LAYER_DRUM) add_drum_track(layer_idx, new_track, top_track);
+        else                               add_melodic_track(layer_idx, new_track, top_track);
+        s_track_prev_step_passed[layer_idx][new_track] = false;
     }
-    s_lfo_phase[idx][t] = s_lfo_phase[idx][src];
-    s_lfo_hz[idx][t]    = s_lfo_hz[idx][src];
-    s_lfo_rnd[idx][t]   = s_lfo_rnd[idx][src];
+    seq_clear_layer_schedule(layer_idx);
+    seq_configure_layer_synths_up_to(layer_idx, num_tracks);
+    expose_tracks_to_tick(layer, num_tracks);
+    seq_resync_layer(layer_idx);
+}
+
+void seq_silence_and_free_track(uint8_t layer_idx, uint8_t track)
+{
+    const uint8_t synth_id = s_layers[layer_idx].synth_id[track];
+    seq_clear_track_tags(layer_idx, track);
+    sequencer_core_trig_cancel_track(layer_idx, track);
+    seq_kill_synth_voices(synth_id);
+    seq_free_synth(synth_id);
+}
+
+static void shrink_layer(uint8_t layer_idx, uint8_t num_tracks)
+{
+    seq_layer_t *layer = &s_layers[layer_idx];
+    for (uint8_t track = num_tracks; track < layer->num_tracks; track++) {
+        seq_silence_and_free_track(layer_idx, track);
+        melodic_drop_track_lfo_refs(layer_idx, track);
+    }
+    layer->num_tracks = num_tracks;
+    if (layer->type == SEQ_LAYER_DRUM) drum_cache_load_used_release_unused_presets();
 }
 
 bool sequencer_core_set_layer_tracks(uint8_t layer_idx, uint8_t num_tracks)
 {
-    seq_assert_layers_applier();
+    seq_assert_on_layer_edit_task();
     if (layer_idx >= s_num_layers) return false;
-    if (num_tracks < SEQ_TRACKS_DEFAULT || num_tracks > SEQ_TRACKS) return false;
-    seq_layer_t *layer = &s_layers[layer_idx];
-    uint8_t cur = layer->num_tracks;
-    if (num_tracks == cur) return true;
+    if (num_tracks < SEQ_TRACKS_DEFAULT || num_tracks > SEQ_MAX_TRACKS) return false;
+    uint8_t old_num_tracks = s_layers[layer_idx].num_tracks;
+    if (num_tracks == old_num_tracks) return true;
 
-    if (num_tracks < cur) {
-        /* Shrink: the dropped rows stop scheduling and sounding and hand
-         * their voices and oscs back to AMY (a later grow rebuilds them);
-         * their stored data stays for that grow or a save. */
-        for (uint8_t t = num_tracks; t < cur; t++) {
-            sequencer_clear_track_tags(layer_idx, t);
-            sequencer_core_trig_clear_track(layer_idx, t);
-            sequencer_kill_synth_voices(layer->synth_id[t]);
-            sequencer_release_synth(layer->synth_id[t]);
-            melodic_lfo_bank_drop_row(layer_idx, t);
-        }
-        layer->num_tracks = num_tracks;
-        if (layer->type == SEQ_LAYER_DRUM) drum_cache_sync();
-        ESP_LOGI(TAG, "L%u rows %u -> %u", layer_idx + 1u, cur, num_tracks);
-        return true;
-    }
-
-    uint8_t src = (uint8_t)(cur - 1);
-    for (uint8_t t = cur; t < num_tracks; t++) {
-        if (layer->type == SEQ_LAYER_DRUM) seq_grow_drum_row(layer_idx, layer, t, src);
-        else                               seq_grow_melodic_row(layer_idx, layer, t, src);
-        s_track_last_played[layer_idx][t] = false;
-    }
-    /* Whole-layer rebuild under the paused discipline
-     * (sequencer_reconfigure_layer_paused), with the new rows built before
-     * num_tracks exposes them to the tick - the same two-phase order as
-     * add_layer. Sounding notes on the layer stop. */
-    sequencer_clear_layer_tags(layer_idx);
-    sequencer_core_trig_clear_all(layer_idx);
-    sequencer_configure_synth_rows(layer_idx, num_tracks);
-    layer->num_tracks = num_tracks;
-    sequencer_resync_layer(layer_idx);
-    ESP_LOGI(TAG, "L%u rows %u -> %u", layer_idx + 1u, cur, num_tracks);
+    if (num_tracks > old_num_tracks) grow_layer(layer_idx, num_tracks);
+    else                             shrink_layer(layer_idx, num_tracks);
+    ESP_LOGI(TAG, "L%u rows %u -> %u", layer_idx + 1u, old_num_tracks, num_tracks);
     return true;
 }
 

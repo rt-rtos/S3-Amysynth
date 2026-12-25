@@ -16,7 +16,7 @@ into the home for all the OLED rendering as the UI expanded.
 - Display init + power control; hands the app a `u8g2_t*` to draw with
 - Absent-panel recovery: a panel that does not answer the init probe, or
   fails 8 transfers in a row, is marked absent; transfers then become silent
-  no-ops (U8g2 keeps drawing into its buffer) and `i2c_u8g2_service()`
+  no-ops (U8g2 keeps drawing into its buffer) and `i2c_u8g2_reattach_if_back()`
   re-probes every 5 s, re-running the panel init when it answers
 - Configurable via menuconfig (`Kconfig`); default panel is SSD1306 128×64
 
@@ -57,6 +57,8 @@ only draws the flat view structs it is handed)
 | `display_mixer.{c,h}` | mixer screen renderer: rows of name, level bar, mute cell and two 4-char quick cells from a flat view struct, each row underlined out to its last cell; the selected quick cell outlined, or filled while editing |
 | `display_text.{c,h}` | shared value-to-text formatters (`display_hz_label`: a frequency in four characters) |
 | `display_draw.{c,h}` | shared drawing primitives (`display_draw_frame_dotted`: the dotted "unavailable" outline) |
+| `priv_display_widgets.h` | panel layout constants, centred banner, inverted text and row marker |
+| `priv_param_popup.h` | title and label:value rows of the step and segment popups |
 | `display_stepedit.{c,h}` | per-step probability / ratchet / conditional-trig popup |
 | `display_ratchet.{c,h}` | ratchet grid over the Step Trig popup: title band and a tick lane of the step's hits |
 | `display_ticklane.{c,h}` | tick-lane widget: columns by signed rows with marks, dimmed marks and a column cursor, from its own view struct |
@@ -142,14 +144,13 @@ stutter drone's sweep is its LFO's FILTER target.
 
 ```c
 typedef struct {
-    uint8_t filter_type;     /* FGRAPH_FILTER_{NONE,LPF,BPF,HPF,LPF24,NOTCH,PHASER} */
+    uint8_t filter_type;     /* SEQ_FILTER_{NONE,LPF,BPF,HPF,LPF24,NOTCH,PHASER} */
     float   cutoff_norm;     /* 0..1, log-mapped: 0 = 20 Hz, 1 = 16000 Hz */
     float   resonance_norm;  /* 0..1 linear: 0 = 0.51 (min Q), 1 = 8.0 */
-    bool    has_feedback;    /* KS target: the FB and DT cursors and readouts */
-    float   feedback_norm;   /* KS string feedback 0..1 */
+    bool    show_ks_fields;  /* KS target: the FB and DT cursors and readouts */
+    float   ks_feedback_norm; /* KS string feedback 0..1 */
     float   ks_duty;         /* KS pluck duty 0..1 */
-    uint8_t cursor;          /* 0=cutoff, 1=resonance, 2=feedback, 3=duty
-                                (2 and 3 on KS only), 4=type, 5=enable */
+    uint8_t cursor;          /* FGRAPH_FLD_*; the KS fields on KS targets only */
     bool    editing;         /* true while encoder is adjusting this field */
     bool    enabled;         /* false → draw flat line + "OFF" overlay */
     bool    show_toggles;    /* draw the type/enable cursors */
@@ -161,13 +162,13 @@ The header (`filter_graph.h`) is the full definition. Rows 57-63 are
 overwritten by the hint strip after the editor draws.
 
 `synth_core` owns the `filter_graph_t` scratch copy and populates it from the
-live synth state on editor open. The display component has no AMY or
-`synth_core` dependency; all Hz ↔ norm conversions happen on the UI side.
+live synth state on editor open. The display component has no AMY dependency;
+all Hz ↔ norm conversions happen on the UI side.
 
 ### Response model
 
 The curve is computed from the standard second-order biquad magnitude formula,
-evaluated at `FG_NPTS = 24` log-spaced frequency samples:
+evaluated at `FG_CURVE_SAMPLES = 24` log-spaced frequency samples:
 
 | Type | Formula | Notes |
 |------|---------|-------|
@@ -178,7 +179,7 @@ evaluated at `FG_NPTS = 24` log-spaced frequency samples:
 | NOTCH | `|1-r²| / √((1-r²)² + (r/Q)²)` | |
 | PHASER | `|0.5 (1 + Hw)|`, Hw = six first-order allpasses with feedback | absolute frequency at 48 kHz; feedback linear in Q up to 0.85; three notches, the middle one at the cutoff |
 
-Passband is normalised to 75 % of plot height (`FG_PASSBAND_NORM = 0.75`),
+Passband is normalised to 75 % of plot height (`FG_PASSBAND_HEIGHT = 0.75`),
 leaving 25 % headroom for the resonance spike. Q values above ~1.33 push the
 spike to the top of the plot; the exact Q is always shown numerically in the top
 bar regardless.
@@ -186,7 +187,7 @@ bar regardless.
 The response is purely for display. The biquad curves do not derive from AMY's
 actual biquad coefficients — they are a standard textbook approximation with
 the same topology; the phaser curve repeats the engine's coefficient mapping
-as constants (`phaser_mag()` in `filter_graph.c`). This keeps the renderer
+as constants (`phaser_gain()` in `filter_graph.c`). This keeps the renderer
 free of any runtime AMY dependency.
 
 ### Constants
@@ -197,8 +198,8 @@ free of any runtime AMY dependency.
 | `FGRAPH_CUTOFF_HZ_MAX` | 16000 Hz | Right edge of X axis / maximum cutoff |
 | `FGRAPH_RES_MIN` | 0.51 | Minimum Q (AMY biquad hard floor) |
 | `FGRAPH_RES_MAX` | 8.0 | Maximum Q (project cap) |
-| `FG_PASSBAND_NORM` | 0.75 | Passband fraction of plot height |
-| `FG_NPTS` | 24 | Frequency sample count for the curve |
+| `FG_PASSBAND_HEIGHT` | 0.75 | Passband fraction of plot height |
+| `FG_CURVE_SAMPLES` | 24 | Frequency sample count for the curve |
 
 ## HAL quick usage
 
@@ -223,7 +224,7 @@ u8g2_SendBuffer(u8g2);
 - The OLED is full-buffer and a full `SendBuffer` is blocking I2C (~20 ms), so
   the UI task on core 0 renders on change only (signature-compared) and
   flushes once per redraw, not per renderer, through `display_flush()`, which
-  sends only the changed tiles. The UI task calls `i2c_u8g2_service()` every
+  sends only the changed tiles. The UI task calls `i2c_u8g2_reattach_if_back()` every
   frame and forces a full redraw after a panel (re)attaches.
 - For multi-task access, guard U8g2 calls with your own mutex — the project does
   all drawing from the single `synth_ui` task.

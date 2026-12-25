@@ -16,7 +16,7 @@ C_, Db, D, Eb, E, F, Gb, G, Ab, A, Bb, B = range(12)
 # chord_type_t (quantizer.c s_chord_intervals order)
 CHORD_MAJ, CHORD_MIN, CHORD_MAJ7, CHORD_MIN7, CHORD_DOM7, CHORD_SUS2, CHORD_SUS4 = range(7)
 CHORD_DIM, CHORD_AUG, CHORD_MIN9, CHORD_MAJ9, CHORD_MAJ6, CHORD_MIN6, CHORD_DOM9 = range(7, 14)
-CHORD_OFF = 14   # the root alone
+CHORD_ROOT_ONLY = 14   # the root alone
 CHORD_M7B5 = 15  # half-diminished; real types append after OFF
 
 # quantizer.c s_scales[] index
@@ -39,9 +39,9 @@ DIST_CLIP, DIST_FOLD, DIST_CRUSH = 1, 2, 4
 SEQ_LAYER_DRUM, SEQ_LAYER_MELODIC = 0, 1
 SCOPE_LAYER, SCOPE_TRACK = 0, 1
 FOLLOW_CHORD, FOLLOW_ROOT, FOLLOW_OFF = 0, 1, 2
-ARP_UP, ARP_DOWN, ARP_SLOT = 0, 1, 2
+ARP_UP, ARP_DOWN, ARP_SLOT_ORDER = 0, 1, 2
 ARP_QUANT_OWN, ARP_QUANT_GLOBAL, ARP_QUANT_CHORD = 0, 1, 2
-ARP_REST = -2
+ARP_SLOT_REST = -2
 ARP_EMPTY = -1
 DRONE_PAT_FULL, DRONE_PAT_FOUR, DRONE_PAT_OFFBEAT, DRONE_PAT_GALLOP, DRONE_PAT_DUB = range(5)
 DRONE_FOLLOW_OFF, DRONE_FOLLOW_ROOT, DRONE_FOLLOW_CHORD = 0, 1, 2
@@ -102,10 +102,10 @@ def filt(ftype, cutoff, res, eg1_cutoff=0.0, eg1_pitch=0.0):
     return f
 
 
-def lfo(wave, rate, targets, depth=50, flt_oct_q=0, mode=0):
+def lfo(wave, rate, targets, depth=50, filter_quarter_octaves=0, mode=0):
     l = C.default_lfo()
     l.update(enabled=True, mode=mode, wave=wave, rate=rate, depth=depth, targets=targets,
-             flt_oct_q=flt_oct_q)
+             filter_quarter_octaves=filter_quarter_octaves)
     return l
 
 
@@ -140,12 +140,12 @@ def put_steps(L, track, steps, base_note):
         L['step_pitch_ofs'][track][s] = st.get('ofs', 0)
         L['step_velocity_adj'][track][s] = st.get('vel', 0)
         L['step_prob'][track][s] = st.get('prob', 100)
-        L['step_every'][track][s] = st.get('every', 1)
+        L['step_every_n_loops'][track][s] = st.get('every', 1)
         L['step_ratchet'][track][s] = st.get('ratchet', 1)
         L['step_ratchet_taper'][track][s] = st.get('taper', 0)
         L['step_nudge'][track][s] = st.get('nudge', 0)
-        L['step_prev'][track][s] = 1 if st.get('prev') else 0
-        L['step_frame'][track][s] = st.get('frame', 0)
+        L['step_needs_prev_passed'][track][s] = 1 if st.get('prev') else 0
+        L['step_wt_frame'][track][s] = st.get('frame', 0)
         if 'hits' in st:
             hl = st['hits']
             assert 1 <= len(hl) <= C.SEQ_MAX_RATCHET
@@ -196,7 +196,7 @@ def melodic_layer(swing, gate, groove, voices, porta=0, chord=None):
              gate_pct=gate, groove_pct=groove, swing_pct=swing, portamento_ms=porta)
     if chord:
         L.update(chord_mode=True, chord_root=chord[0], chord_type=chord[1])
-    for t in range(C.SEQ_TRACKS):                  # idle rows until a part claims one
+    for t in range(C.SEQ_MAX_TRACKS):                  # idle rows until a part claims one
         L['tracks'][t].update(base_note=57 + 3 * t, patch=P_SINE, vp=vp(trim=1.0))
         put_steps(L, t, {}, 57 + 3 * t)
     return L
@@ -225,10 +225,10 @@ def drum_layer(rows, swing=0, groove=70):
     """rows: [(pcm_preset, note, steps, vp or None)], 4 or 5 of them.
     A None vp leaves the row unauthored, so the firmware seeds its bank's
     defaults (the 808 bank tunes row 0 as the kick and row 2 as the hat)."""
-    assert 4 <= len(rows) <= C.SEQ_TRACKS
+    assert 4 <= len(rows) <= C.SEQ_MAX_TRACKS
     L = C.default_layer(SEQ_LAYER_DRUM)
     L.update(num_steps=16, num_tracks=len(rows), swing_pct=swing, groove_pct=groove, num_voices=1)
-    for t in range(C.SEQ_TRACKS):
+    for t in range(C.SEQ_MAX_TRACKS):
         L['tracks'][t].update(patch=DRUM_SYNTH_PATCHES[t])
     for t, (preset, note, steps, v) in enumerate(rows):
         L['tracks'][t].update(base_note=note, pcm_preset=preset,
@@ -247,7 +247,7 @@ def glob(bpm, key_root, scale, bus0=None, bus1=None, split=SPLIT_DRUMS | SPLIT_C
     fx[0].update(bus0 or {})
     fx[1].update(bus1 or {})
     return dict(bpm=bpm, master_volume=master, quant_enabled=True, quant_root=48 + key_root,
-                quant_scale=scale, drum_engine=1, presets_alter_global=False,
+                quant_scale=scale, drum_engine=1, patches_may_change_bus_fx=False,
                 split_flags=split, fx=fx, **C.default_glob_tail())
 
 
@@ -283,12 +283,12 @@ def drone(enabled, chord, root, patch=P_SAW_DOWN, peak=0.6, duck=0.0, rate=NOTE_
     lfo_rate = bar_rates[min(bar_rates, key=lambda b: abs(b - sweep_bars))]
     oct_q = max(1, min(16, round(4.0 * math.log2(hi / lo) / 2.0)))
     return dict(enabled=enabled, chord=chord, root=root,
-                patch=patch, amp_peak=peak, amp_duck=duck,
+                patch=patch, amp_peak=peak, duck_depth=duck,
                 rate=rate, sub_enabled=sub, sub_interval=-12, gate_len=0.5, swing=0,
                 blip=0.0, pattern=pattern, follow=follow, **C.DRONE_UNISON_SEED,
                 vp=vp(amp_env=amp_env or env(200, 300, 100, 600), eg1=env(15, 400, 25, 400),
                       flt=filt(FILTER_LPF24, math.sqrt(lo * hi), res),
-                      mod=lfo(LFO_SINE, lfo_rate, LFO_TGT_FILTER, flt_oct_q=oct_q),
+                      mod=lfo(LFO_SINE, lfo_rate, LFO_TGT_FILTER, filter_quarter_octaves=oct_q),
                       melodic=False))
 
 

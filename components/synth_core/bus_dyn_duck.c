@@ -1,105 +1,122 @@
-/* bus_dyn_duck.c - the note-keyed duck stage and its Gate mode (bus_dyn.h).
- * The shared envelope is stepped once per sub-block toward the hit's target
- * while its gate is open, then toward 0; the gain is the envelope's
- * reduction (Duck) or the floor less it (Gate), and each masked bus ramps
- * linearly from the previous sub-block's gain to this one's. Render task
- * only. */
-
 #include "bus_dyn_internal.h"
 
-/* log2(10) / 20 in s8.23: dB to the log2 domain exp2_lut takes. */
-#define DUCK_DB_TO_LOG2 1393322
+#define SHIPPED_DUCK_ERROR_S823 4
+#define DUCK_DB_TO_LOG2_S823    (DB_TO_LOG2_S823 + SHIPPED_DUCK_ERROR_S823)
+#define X10MS_PER_SECOND        10000
 
-/* The raw fields as last seen and what is derived from them. */
-static int32_t s_seen[BUS_DYN_DUCK_FIELD_COUNT];
-static int32_t s_seen_split;
-static bool    s_derived;
-static int32_t s_depth_l2;        /* depth, log2 units, s8.23 */
-static int32_t s_depth_ovr;       /* depth / 0.9: the gate's target */
-static int32_t s_gate_subs;       /* the attack time in whole sub-blocks, >= 1 */
-static uint32_t s_mask;           /* buses the envelope acts on */
-static bool    s_take_hits;       /* duck on and the Drums group split */
-static bool    s_gate_mode;       /* duck_mode Gate */
-static bool    s_floor_on;        /* Gate, taking hits, depth > 0: the buses sit below unity */
+static int32_t s_settings[BUS_DYN_DUCK_FIELD_COUNT];
+static int32_t s_drums_split;
+static bool    s_settings_loaded;
+static log2_s823_t s_depth_log2;
+static log2_s823_t s_aim_past_depth_log2;
+static int32_t s_attack_subblocks;
+static uint32_t s_ducked_buses;
+static bool    s_accepts_hits;
+static bool    s_gate_mode;
+static bool    s_attenuates_between_hits;
 
-/* Envelope and per-bus gain state. */
 static dyn_env_t s_env;
-static int32_t s_gate;            /* sub-blocks left with the hit's target */
-static int32_t s_target;          /* -depth / 0.9 x velocity, latched at the hit */
-static int32_t s_floor;           /* -depth x velocity: where the attack stops */
-static int32_t s_gain[FX_BUS_COUNT] = { [0 ... FX_BUS_COUNT - 1] = BUS_DYN_UNITY };
-static bool    s_any_ducked;      /* some s_gain[] is not unity */
+static int32_t s_attack_subblocks_left;
+static log2_s823_t s_hit_aim_gain_log2;
+static log2_s823_t s_hit_lowest_gain_log2;
+static s823_t  s_bus_gain[FX_BUS_COUNT] = { [0 ... FX_BUS_COUNT - 1] = DYN_UNITY_GAIN };
+static bool    s_any_bus_ducked;
 
-static inline int32_t mul_s823(int32_t a, int32_t b)
+static int32_t subblocks_rounded_up(int32_t x10ms)
 {
-    return (int32_t)(((int64_t)a * b) >> 23);
+    const int32_t units_per_subblock = DYN_SUBBLOCK_FRAMES * X10MS_PER_SECOND;
+    return (int32_t)(((int64_t)x10ms * AMY_SAMPLE_RATE + units_per_subblock - 1) / units_per_subblock);
 }
 
-/* Re-derive from the raw fields when one of them changed. */
-static void duck_sync(void)
+static bool reload_settings(void)
 {
-    if (dyn_env_sync(&s_env, BUS_DYN_ENV_DUCK)) {
-        int32_t g = (int32_t)(((int64_t)s_env.seen[0] * AMY_SAMPLE_RATE + BUS_DYN_SUB * 10000 - 1) /
-                              (BUS_DYN_SUB * 10000));
-        s_gate_subs = g > 0 ? g : 1;
+    bool changed = !s_settings_loaded;
+    for (int f = 0; f < BUS_DYN_DUCK_FIELD_COUNT; f++)
+        changed |= dyn_reload_if_changed(&s_settings[f], &g_dyn_ui_to_render.duck[f]);
+    int32_t drums_split = dyn_load(&g_dyn_ui_to_render.drums_split);
+    if (drums_split != s_drums_split) {
+        s_drums_split = drums_split;
+        changed = true;
     }
-    bool changed = !s_derived;
-    for (int f = 0; f < BUS_DYN_DUCK_FIELD_COUNT; f++) {
-        int32_t v = bus_dyn_rt_load(&g_bus_dyn_rt.duck[f]);
-        if (v != s_seen[f]) { s_seen[f] = v; changed = true; }
-    }
-    int32_t split = bus_dyn_rt_load(&g_bus_dyn_rt.split_ok);
-    if (split != s_seen_split) { s_seen_split = split; changed = true; }
-    if (!changed) return;
-    s_derived   = true;
-    s_depth_l2  = s_seen[BUS_DYN_DUCK_DEPTH] * DUCK_DB_TO_LOG2;
-    s_depth_ovr = (int32_t)((int64_t)s_depth_l2 * 10 / 9);
-    s_mask      = (uint32_t)s_seen[BUS_DYN_DUCK_MASK] & ~(uint32_t)BUS_DYN_DUCK_NEVER_MASK;
-    s_take_hits = s_seen[BUS_DYN_DUCK_ON] && s_seen_split;
-    s_gate_mode = s_seen[BUS_DYN_DUCK_MODE] != 0;
-    s_floor_on  = s_gate_mode && s_take_hits && s_depth_l2;
+    if (!changed) return false;
+    s_settings_loaded = true;
+    return true;
 }
 
-void bus_dyn_duck_apply(bus_dyn_block_t *blk, uint32_t key)
+static void refresh_settings(void)
 {
-    duck_sync();
-    /* A hit reopens the gate from where the envelope stands, at this block's
-     * start. Hits are ignored while the duck is off or the Drums group is
-     * not split; an envelope already running finishes. */
-    if (key && s_take_hits) {
-        int32_t vel = s_seen[BUS_DYN_DUCK_VEL]
-                    ? (int32_t)(((int64_t)(key & 0x7F) * BUS_DYN_UNITY) / 127) : BUS_DYN_UNITY;
-        s_gate   = s_gate_subs;
-        s_target = -mul_s823(s_depth_ovr, vel);
-        s_floor  = -mul_s823(s_depth_l2, vel);
+    if (dyn_env_reload_settings(&s_env, BUS_DYN_ENV_DUCK)) {
+        int32_t subblocks = subblocks_rounded_up(s_env.attack_x10ms);
+        s_attack_subblocks = subblocks > 0 ? subblocks : 1;
     }
-    if (!s_floor_on && !s_gate && !s_env.r && !s_env.hold_left && !s_any_ducked) return;
+    if (!reload_settings()) return;
+    s_depth_log2 = s_settings[BUS_DYN_DUCK_DEPTH_DB] * DUCK_DB_TO_LOG2_S823;
+    s_aim_past_depth_log2 = dyn_env_target_reaching_in_set_time(s_depth_log2);
+    s_ducked_buses = (uint32_t)s_settings[BUS_DYN_DUCK_MASK] & ~(uint32_t)DYN_DRUMS_BUS_MASK;
+    s_accepts_hits = s_settings[BUS_DYN_DUCK_ON] && s_drums_split;
+    s_gate_mode = s_settings[BUS_DYN_DUCK_MODE] != BUS_DYN_DUCK_MODE_DUCK;
+    s_attenuates_between_hits = s_gate_mode && s_accepts_hits && s_depth_log2;
+}
 
-    for (int k = 0; k < BUS_DYN_NSUB; k++) {
-        int32_t t = 0;
-        if (s_gate) { s_gate--; t = s_target; }
-        int32_t r0 = s_env.r;
-        if (dyn_env_step(&s_env, t)) {
-            /* The attack stops at the floor, and never pulls r back up to it. */
-            int32_t lo = r0 < s_floor ? r0 : s_floor;
-            if (s_env.r < lo) s_env.r = lo;
+static void start_attack(uint32_t hit)
+{
+    s823_t strength = s_settings[BUS_DYN_DUCK_FOLLOWS_VELOCITY]
+        ? (s823_t)(((int64_t)(hit & DYN_HIT_VELOCITY_MASK) * S823_ONE) / DYN_VELOCITY_MAX) : S823_ONE;
+    s_attack_subblocks_left = s_attack_subblocks;
+    s_hit_aim_gain_log2 = -mul_s823(s_aim_past_depth_log2, strength);
+    s_hit_lowest_gain_log2 = -mul_s823(s_depth_log2, strength);
+}
+
+static void ramp_buses_to(dyn_block_t *block, int subblock, s823_t ducked_gain)
+{
+    for (uint8_t b = 0; b < block->bus_count; b++) {
+        s823_t gain = (s_ducked_buses & (1u << b)) ? ducked_gain : DYN_UNITY_GAIN;
+        if (gain == DYN_UNITY_GAIN && s_bus_gain[b] == DYN_UNITY_GAIN) continue;
+        SAMPLE *left = dyn_subblock_left(block->bus[b], subblock);
+        dyn_gain_ramp_attenuating(left, dyn_right_of(left), s_bus_gain[b], gain);
+        s_bus_gain[b] = gain;
+    }
+}
+
+static void stop_attack_at_lowest_gain(log2_s823_t before)
+{
+    log2_s823_t lowest = before < s_hit_lowest_gain_log2 ? before : s_hit_lowest_gain_log2;
+    if (s_env.gain_log2 < lowest) s_env.gain_log2 = lowest;
+}
+
+static log2_s823_t gate_gain_log2(void)
+{
+    log2_s823_t closed_gain_log2 = -s_depth_log2;
+    log2_s823_t opened_by_hit_log2 = -s_env.gain_log2;
+    return closed_gain_log2 + opened_by_hit_log2;
+}
+
+void dyn_duck_apply(dyn_block_t *block, uint32_t hit)
+{
+    refresh_settings();
+    if (hit && s_accepts_hits) start_attack(hit);
+    bool idle = !s_attenuates_between_hits && !s_attack_subblocks_left && !s_env.gain_log2 &&
+                !s_env.hold_subblocks_left && !s_any_bus_ducked;
+    if (idle) return;
+
+    for (int k = 0; k < DYN_SUBBLOCKS; k++) {
+        log2_s823_t target = 0;
+        if (s_attack_subblocks_left) {
+            s_attack_subblocks_left--;
+            target = s_hit_aim_gain_log2;
         }
-        /* Gate: the floor opened by r, never above unity (r can sit below a
-         * Depth just lowered). Unity while not taking hits. */
-        int32_t x = s_env.r;
+        log2_s823_t before = s_env.gain_log2;
+        bool attacking = dyn_env_step_toward(&s_env, target);
+        if (attacking) stop_attack_at_lowest_gain(before);
+
+        log2_s823_t gain_log2 = s_env.gain_log2;
         if (s_gate_mode) {
-            x = s_take_hits ? -s_depth_l2 - s_env.r : 0;
-            if (x > 0) x = 0;
+            gain_log2 = s_accepts_hits ? gate_gain_log2() : 0;
+            if (gain_log2 > 0) gain_log2 = 0;
         }
-        int32_t g = x ? exp2_lut(x) : BUS_DYN_UNITY;
-        for (uint8_t b = 0; b < blk->nb; b++) {
-            int32_t target = (s_mask & (1u << b)) ? g : BUS_DYN_UNITY;
-            if (target == BUS_DYN_UNITY && s_gain[b] == BUS_DYN_UNITY) continue;
-            int32_t *l = blk->buf[b] + k * BUS_DYN_SUB;
-            dyn_ramp2_cut(l, l + BUS_DYN_BS, s_gain[b], target);
-            s_gain[b] = target;
-        }
+        s823_t gain = gain_log2 ? exp2_lut(gain_log2) : DYN_UNITY_GAIN;
+        ramp_buses_to(block, k, gain);
     }
-    s_any_ducked = false;
-    for (uint8_t b = 0; b < FX_BUS_COUNT; b++) s_any_ducked |= s_gain[b] != BUS_DYN_UNITY;
+    s_any_bus_ducked = false;
+    for (uint8_t b = 0; b < FX_BUS_COUNT; b++) s_any_bus_ducked |= s_bus_gain[b] != DYN_UNITY_GAIN;
 }

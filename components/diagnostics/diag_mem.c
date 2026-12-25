@@ -7,66 +7,59 @@
 
 static const char *TAG = "diag_mem";
 
-#define DIAG_MEM_MAX_ENTRIES 16
+#define MAX_TRACKED_ALLOCATIONS 16
 
 typedef struct {
     const char *name;
-    const void *ptr;
+    const void *address;
     size_t      bytes;
-} mem_entry_t;
+} tracked_allocation_t;
 
-static mem_entry_t s_entries[DIAG_MEM_MAX_ENTRIES];
-static uint8_t s_num_entries = 0;
+static tracked_allocation_t s_allocations[MAX_TRACKED_ALLOCATIONS];
+static uint8_t s_num_allocations = 0;
 
-const char *diag_mem_region(const void *p)
+const char *diag_mem_region(const void *address)
 {
-    if (p == NULL)                        return "(null)";
-    // Order matters: the data-RAM tests are the cheap common case, and
-    // esp_ptr_executable() must come last because it is the broadest - it
-    // accepts IRAM and RTC IRAM as well as the flash text window.
-    if (esp_ptr_in_dram(p))               return "DRAM";
-    if (esp_ptr_external_ram(p))          return "PSRAM";
-    if (esp_ptr_in_iram(p))               return "IRAM";
-    if (esp_ptr_in_drom(p))               return "DROM/flash";
-    if (esp_ptr_in_rtc_dram_fast(p))      return "RTC-DRAM";
-    if (esp_ptr_in_rtc_iram_fast(p))      return "RTC-IRAM";
-    if (esp_ptr_in_rtc_slow(p))           return "RTC-slow";
-    if (esp_ptr_executable(p))            return "text/flash-XIP";
+    if (address == NULL) return "(null)";
+    if (esp_ptr_in_dram(address)) return "DRAM";
+    if (esp_ptr_external_ram(address)) return "PSRAM";
+    if (esp_ptr_in_iram(address)) return "IRAM";
+    if (esp_ptr_in_drom(address)) return "DROM/flash";
+    if (esp_ptr_in_rtc_dram_fast(address)) return "RTC-DRAM";
+    if (esp_ptr_in_rtc_iram_fast(address)) return "RTC-IRAM";
+    if (esp_ptr_in_rtc_slow(address)) return "RTC-slow";
+    if (esp_ptr_executable(address)) return "text/flash-XIP";
     return "?";
 }
 
-bool diag_mem_track(const char *name, const void *p, size_t bytes)
+bool diag_mem_track(const char *static_name, const void *address, size_t bytes)
 {
-    if (s_num_entries >= DIAG_MEM_MAX_ENTRIES) {
+    if (s_num_allocations >= MAX_TRACKED_ALLOCATIONS) {
         ESP_LOGW(TAG, "table full (%d), not tracking '%s'",
-                 DIAG_MEM_MAX_ENTRIES, name ? name : "?");
+                 MAX_TRACKED_ALLOCATIONS, static_name ? static_name : "?");
         return false;
     }
-    s_entries[s_num_entries].name  = name ? name : "?";
-    s_entries[s_num_entries].ptr   = p;
-    s_entries[s_num_entries].bytes = bytes;
-    s_num_entries++;
+    s_allocations[s_num_allocations].name    = static_name ? static_name : "?";
+    s_allocations[s_num_allocations].address = address;
+    s_allocations[s_num_allocations].bytes   = bytes;
+    s_num_allocations++;
     return true;
 }
 
 void diag_mem_report(void)
 {
     ESP_LOGI(TAG, "placement map: name              addr       region        size");
-    for (uint8_t i = 0; i < s_num_entries; i++) {
-        const mem_entry_t *e = &s_entries[i];
-        if (e->ptr == NULL) {
-            // A NULL entry means the allocation failed and the owner degraded
-            // gracefully - worth a warning, since the feature is silently off.
-            ESP_LOGW(TAG, "  %-16s (failed - allocation returned NULL)", e->name);
+    for (uint8_t i = 0; i < s_num_allocations; i++) {
+        const tracked_allocation_t *allocation = &s_allocations[i];
+        if (allocation->address == NULL) {
+            ESP_LOGW(TAG, "  %-16s (failed - allocation returned NULL)", allocation->name);
             continue;
         }
         ESP_LOGI(TAG, "  %-16s %p %-13s %6u KB",
-                 e->name, e->ptr, diag_mem_region(e->ptr),
-                 (unsigned)(e->bytes / 1024u));
+                 allocation->name, allocation->address, diag_mem_region(allocation->address),
+                 (unsigned)(allocation->bytes / 1024u));
     }
 
-    // Aggregate free space per cap, for budgeting against actual steady state
-    // rather than the boot-time pool sizes.
     ESP_LOGI(TAG,
              "placement heap: internal free=%u largest=%u | psram free=%u largest=%u"
              " | dma free=%u",

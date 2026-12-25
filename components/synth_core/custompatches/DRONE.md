@@ -23,8 +23,8 @@ global BPM.
 |---|---|
 | `custompatches/drone_core.c` / `include/custompatches/drone_core.h` | The engine: state, AMY synth config, note scheduling, tempo-locked service. |
 | `../synth_ui/ui_screen_drone.c` | The screen's input handling and view building. |
-| `../../display/display_drone.{c,h}` | The screen renderer (scrollable label:value list, with the PATTERN row's step glyph). |
-| `custompatches/drone_common.{c,h}` | Note emitter, chord voicing and truncation, envelope store. |
+| `../../display/display_drone.{c,h}` | The screen renderer (scrollable label:value list, with the PATTERN row's step mask). |
+| `custompatches/drone_common.{c,h}` | Note emitter, chord voicing and truncation. |
 | `main/main.c` | Sets `amy_cfg.max_synths` from `AMY_SYNTH_COUNT` (the slot map plus the shared LFO synths). |
 | `main/input_dispatch.c` | Routes drone-screen input. |
 
@@ -36,7 +36,7 @@ understand this.
 
 ```mermaid
 flowchart TD
-  MENU["Main menu<br/>(Drones)"] --> MODE["seq_state.ui_mode = UI_MODE_DRONE"]
+  MENU["Main menu<br/>(Drones)"] --> MODE["ui_state.ui_mode = UI_MODE_DRONE"]
   MODE --> SCREEN["Drone screen<br/>(display_drone, param list)"]
   SCREEN -->|encoder / button| GLUE["ui_screen_drone handlers"]
   GLUE --> CORE["drone_core (setters)"]
@@ -55,15 +55,15 @@ flowchart TD
 The main synth plays one `SEQ_PATCH_*` id from the unified patch list,
 applied through the shared apply path (`sequencer_core_configure_synth_slot()`,
 the one a melodic row, the arp and the live voice use) at as many voices as the
-patch's osc budget allows (`drone_voices_for()`), up to
-`DRONE_CHORD_MAX_NOTES`. The domain is `drone_patch_excluded()`: everything
+patch's osc budget allows (`drone_voice_count_for_patch()`), up to
+`DRONE_CHORD_MAX_NOTES`. The domain is `drone_cannot_play_patch()`: everything
 this build compiles in except NOISE and KS, minus the patches the gate has no
 osc for (the piano).
 
 The gate, the filter and the LFO wiring address the oscs of the patch's
 **target map** - the
 voice mask the LFO wiring uses: osc 0 on a wave voice
-(`sequencer_core_lfo_wave_layout()`), and for a patch string the
+(`sequencer_core_has_voice_layout()`), and for a patch string the
 `lfo_targets_of_patch()` voice mask, which is the SILENT head on a Juno (its
 VCA and filter), the ALGO control osc on a DX7 or FM voice, the partials'
 parent on an additive voice, and both oscs of a bass preset (each gate level
@@ -103,7 +103,7 @@ gate, no filter.
 
 ### The stutter gate
 
-`drone_core_service()` schedules the gate (`drone_gate_schedule()`,
+`drone_core_service()` schedules the gate (`drone_send_upcoming_gate_edges()`,
 `drone_core.c`) as amp CONST writes on the sequencer tick grid. Each UI frame it sends every edge between the last frame's
 horizon and `sequencer_ticks()` plus two frames' worth of ticks (100 ms at the
 current tick length), each stamped with its AMY time
@@ -155,27 +155,25 @@ while off (the screen shows them in parentheses). Default on.
 ### How the amplitude / stutter math works
 
 On screen the two amplitude controls are **LEVEL** (`amp_peak`) and **DUCK**
-(`amp_duck`). The levels come from one set of helpers in `drone_core.c` (the
+(`duck_depth`). The levels come from one set of helpers in `drone_core.c` (the
 single source of truth - never inline the formula):
 
 | Helper | Value |
 |---|---|
-| `s_amp_peak_lin()` | on level `peak_lin = clamp01(amp_peak · amp_trim)` |
-| `s_amp_duck_db()` | `duck_db = amp_duck · 40` |
-| `s_amp_off_lin()` | off level `peak_lin · 10^(−duck_db/20)` |
+| `drone_open_level()` | on level `peak_lin = clamp01(amp_peak · amp_trim)` |
+| `drone_ducked_level()` | off level `peak_lin · 10^(−duck_db/20)`, `duck_db = duck_depth · 40` |
 
 The gate writes those two values as the target oscs' amp CONST. AMY's amp
 combine (`amp_combine_controls`, `amy.c`) is a dB model that reads a lone
 CONST back as that linear level (EG0 = 1), so on-beat the drone sits at
 `peak_lin` and off-beat `duck_db` below it. The duck is **unipolar and
-downward only**: `amp_duck = 1.0` is a 40 dB floor, not silence; a level
+downward only**: `duck_depth = 1.0` is a 40 dB floor, not silence; a level
 below AMY's `AMP_THRESH_PLUS` hard-mutes. LEVEL 0 is written as a tiny
-positive CONST: AMY skips a coefficient that is exactly 0, which would read
-as full level (`DRONE_AMP_MUTE`, `drone_common.h`). The screen shows the
-LEVEL and DUCK knob values (`drone_get_amp_peak()`, `drone_get_amp_duck()`),
+positive CONST (`SILENT_LEVEL_THAT_KEEPS_OSC_RUNNING`). The screen shows the
+LEVEL and DUCK knob values (`drone_get_amp_peak()`, `drone_get_duck_depth()`),
 not a derived level meter.
 
-The ADSR (`vp.env`, EG0) rides the same dB sum rather than multiplying the
+The ADSR (`vp.eg0`, EG0) rides the same dB sum rather than multiplying the
 result, so it shapes the swell and fade around the chop instead of scaling it.
 
 ## Chords
@@ -187,7 +185,7 @@ table — the same table used by the Prog screen and the scale quantizer.
 
 **Root** is a drone-local MIDI note (24–72, C1–C5; default 45 = A2); all chord
 intervals are computed relative to it. **Chord type** is any of the shared
-chord types (`chord_types.h`; `CHORD_OFF`, the boot default, is root only):
+chord types (`chord_types.h`; `CHORD_ROOT_ONLY`, the boot default, is root only):
 
 | Type | Intervals (semitones from root) |
 |---|---|
@@ -209,7 +207,7 @@ chord types (`chord_types.h`; `CHORD_OFF`, the boot default, is root only):
 
 The main synth holds as many voices as the patch allows, so a chord change
 never rebuilds it: the drone keeps a record of the notes it has sounding and
-`drone_reconcile()` (through `drone_apply_enabled()`, `drone_common.h`)
+`drone_revoice_ui_task_only()` (through `drone_notes_change_to()`, `drone_common.h`)
 releases the ones the new voicing drops, attacks the ones it adds, and holds
 the notes both share without a retrigger. When fewer voices fit than the chord
 has tones, it keeps the root, then the fifth (interval 7) if present, then the
@@ -230,7 +228,7 @@ progression's applied chord, the one the melodic rows are playing:
 - **CHORD** — as ROOT, with the progression chord's type.
 
 With no progression chord applied, ROOT and CHORD sound as OFF. A follow change
-goes out from the progression service (`drone_core_follow_changed()`) with its
+goes out from the progression service (`drone_core_progression_chord_changed()`) with its
 note events timed (`amy_event.time`) for the bar line the chord change is due
 on, so the drone moves with the rows instead of at the service's lead point.
 Every later drone note event is sent no earlier than that time, which keeps
@@ -279,8 +277,8 @@ with the tempo-set envelope.
 The drone reuses the shared ADSR **graph_popup** editor (the same widget the
 melodic layers and the arp use). On the drone screen, SHIFT + `MY_BUTTON_1`
 opens the editor bound to the drone; commit calls
-`drone_set_envelope()`. The drone's editable state lives in the same shared
-`voice_params_t` block (`s_d.vp`) as the other instruments.
+`drone_set_eg0()`. The drone's editable state lives in the same shared
+`voice_params_t` block (`s_drone.vp`) as the other instruments.
 
 - The envelope is **deferred-authority**: an un-edited drone holds at full
   sustain (EG0 = 1.0 on a held note); once authored it is re-applied after any
@@ -321,8 +319,8 @@ no interaction with the sequencer/arp/ratchet tag windows.
 
 ## Persistence
 
-The drone is saved with the project in the `DRON` section (`ser_drone()` /
-`parse_drone()`, `project/project_snapshot.c`), a record of its
+The drone is saved with the project in the `DRON` section (`write_drone()` /
+`read_drone()`, `project/project_snapshot.c`), a record of its
 `drone_params_t` fields with the unison spec, then the whole voice-params
 block with its authored flags. The
 stutter on/off flag is appended after the unison spec in `DRON` (no version

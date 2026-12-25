@@ -76,8 +76,8 @@ config AMYSYNTH_DROPOUT_TS
     help
         Records an esp_timer microsecond timestamp for every wire_zlp
         increment (dropout_stats) into a small DRAM ring holding the most
-        recent 128 events, readable via dropout_ts_snapshot() and the serial
-        harness st.dropts command. Event-level timing distinguishes
+        recent 128 events, readable via dropout_copy_zlp_times() and the
+        serial harness st.dropts command. Event-level timing distinguishes
         contiguous stall bursts (one ZLP per 1 ms USB frame) from sparse
         isolated events, which per-second counter polling cannot resolve.
         Also compiles in usb_device_uac's mic pull-cadence counters

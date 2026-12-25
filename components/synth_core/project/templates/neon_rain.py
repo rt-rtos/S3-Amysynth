@@ -93,14 +93,14 @@ def pads():
     L['patch_scope'] = SCOPE_TRACK
     v = vp(amp_env=env(900, 0, 100, 1800), flt=filt(FILTER_LPF24, 1800, 0.9),
            mod=lfo(LFO_SAW_UP, NOTE_DIV_1_4, LFO_TGT_AMP, depth=30), trim=0.32)
-    v['lfo2'] = lfo(LFO_SINE, NOTE_DIV_16BAR, LFO_TGT_FILTER, depth=60, flt_oct_q=4)
+    v['lfo2'] = lfo(LFO_SINE, NOTE_DIV_16BAR, LFO_TGT_FILTER, depth=60, filter_quarter_octaves=4)
     v['lfo2_authored'] = True
     chord_rows(L, P_SAW_DOWN, [65, 68, 72, 75], v, {0: {}})   # F4 Ab4 C5 Eb5 anchors
     for T in L['tracks'][:4]:
         T.update(uni_count=4, uni_detune=14, uni_spread=100, uni_blend=80)
     # Rain on the fifth row: FOLLOW_OFF keeps it out of the chord voicing.
     rain = vp(amp_env=env(400, 0, 100, 1500), flt=filt(FILTER_BPF, 5000, 1.2),
-              mod=lfo(LFO_SINE, NOTE_DIV_8BAR, LFO_TGT_FILTER, depth=70, flt_oct_q=5), trim=0.12)
+              mod=lfo(LFO_SINE, NOTE_DIV_8BAR, LFO_TGT_FILTER, depth=70, filter_quarter_octaves=5), trim=0.12)
     rain['lfo2'] = lfo(LFO_TRI, NOTE_DIV_2BAR, LFO_TGT_PAN, depth=60)
     rain['lfo2_authored'] = True
     claim(L, 4, P_NOISE, 72, rain, {0: {}}, follow=FOLLOW_OFF)
@@ -117,11 +117,11 @@ def arpeggio():
     f['eg_depth'][1][EGT_MIX] = 0.2
     f['eg_depth'][1][EGT_SCAN] = -0.4
     f['key_track'] = 0.85
-    a = arp(True, P_WT_CUSTOM, ARP_SLOT, NOTE_DIV_1_16, [65, 68, 72, 53], octaves=2, gate=100,
+    a = arp(True, P_WT_CUSTOM, ARP_SLOT_ORDER, NOTE_DIV_1_16, [65, 68, 72, 53], octaves=2, gate=100,
             quant=ARP_QUANT_OWN, root=65, scale=SCALE, porta=2,
             amp_env=env(2, 152, 4, 235, ENV_DX7), flt=f,
             mod=lfo(LFO_SINE, NOTE_DIV_16BAR, LFO_TGT_FILTER | LFO_TGT_PAN, depth=70,
-                    flt_oct_q=6), amp=0.75)
+                    filter_quarter_octaves=6), amp=0.75)
     a['env2'] = env(5, 129, 24, 406)
     a['dist'] = dist(DIST_CRUSH, 2, 25, bits=4, rate=2)
     a['lfo2'] = lfo(LFO_SINE, NOTE_DIV_2BAR,
@@ -133,7 +133,7 @@ def arpeggio():
 def bass():
     """The stutter drone carries the bass: its bus is the only dry one a
     pitched voice can reach (melodic rows and the arp render on bus 0)."""
-    d = drone(True, CHORD_OFF, 41, patch=P_SAW_DOWN, peak=1.0, duck=0.45,
+    d = drone(True, CHORD_ROOT_ONLY, 41, patch=P_SAW_DOWN, peak=1.0, duck=0.45,
               rate=NOTE_DIV_1_16, sweep=(150.0, 500.0), sweep_bars=16, res=1.2,
               pattern=DRONE_PAT_OFFBEAT, amp_env=env(2, 120, 40, 60), sub=True,
               follow=DRONE_FOLLOW_ROOT)
@@ -146,11 +146,11 @@ PARTS = ('drums', 'pulse', 'pads', 'arp', 'drone')
 
 def build(mutes=()):
     g = glob(BPM, KEY, SCALE,
-             bus0=dict(chorus_level=75, chorus_rate=75, chorus_depth=35, chorus_delay=256,
+             bus0=dict(chorus_level=75, chorus_rate_centihz=75, chorus_depth=35, chorus_delay_samples=256,
                        reverb_level=50, reverb_liveness=45, reverb_damping=75,
                        echo_level=35, echo_feedback=69, echo_tone=15,
                        echo_div=NOTE_DIV_1_16D, eq_low_db=6, eq_mid_db=4, eq_high_db=-2,
-                       bus_dist_type=DIST_CRUSH, bus_dist_drive=1, bus_dist_bits=24,
+                       bus_dist_stage_mask=DIST_CRUSH, bus_dist_drive=1, bus_dist_bits=24,
                        bus_dist_rate=2, bus_dist_mix=25),
              bus1=dict(level=200),
              split=SPLIT_DRUMS | SPLIT_DRONES | SPLIT_CLIPS)

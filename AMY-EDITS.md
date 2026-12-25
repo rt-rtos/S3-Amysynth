@@ -13,6 +13,30 @@ edits are permanent (upstream has no concept of IRAM/DRAM placement or
 FreeRTOS task signatures); the fixes listed under "Dropped" were merged
 upstream and are no longer carried here.
 
+The app repeats some of AMY's tables and formulas, and no build step compares
+them. After an AMY update, check:
+
+| App | AMY | Must agree |
+|---|---|---|
+| `lfo_targets.c`; `JUNO_MAIN_PULSE_OSC`, `JUNO_MAIN_SAW_OSC` in `voice_config.c` | `patches.h` | Osc order. Juno: head, patch LFO, pulse, saw, sub pulse, noise. DX7: ALGO osc 0, patch LFO 1 |
+| `s_dx7_patch_algorithm` in `seq_core_synth.c` | `patches.h` | Algorithm of each DX7 patch (command below) |
+| `JUNO_` and `DX7_` patch numbers in `seq_core_synth.c` | `patches.h` | Patch numbers |
+| `s_drum_banks` in `seq_core_synth.c` | `pcm_gamma808.h`, `pcm_gamma9001.h` | First preset, size and default presets of each kit |
+| `patch_names.c` | `patches.h`, `pcm_gamma808.h`, `pcm_gamma9001.h` | Order of the names |
+| `eg_shape_eval()` in `eg_shape.c` | `compute_breakpoint_scale()` in `envelope.c` | Segment curves. If one changed, recompute `s_time_share_covering_99pct` in `ui_editors.c` |
+| `phaser_gain()` in `filter_graph.c` | `filters.c` | Phaser coefficients |
+| `dist_pass_*` in `display_dist.c` | `dist_pass_*` in `filters.c` | Distortion curves |
+| `amy_fx_predict_mixdown_gain_ramp()` in `amy_fx.c` | bus gain ramp in `amy.c` | Gain and step |
+| `clip_player_amy_us_per_tick()` in `clip_player.c` | `us_per_tick` in `sequencer.c` | Tick length and its minimum |
+| `AMY_PCM_INDEX_BITS` in `clip_player.c` | `PCM_INDEX_BITS` in `pcm.c` | Value |
+| operator flags and `render_algo_supports()` in `fm_graph.c` | `FmOperatorFlags` and `render_algo()` in `algorithms.c` | Flag values and bus rules |
+
+This prints the DX7 algorithms in table order:
+
+```sh
+grep -E '/\* (12[89]|1[3-9][0-9]|2[0-4][0-9]|25[0-5]):' components/amy/src/patches.h | sed -E 's/^[^"]*"[^o]*o([0-9]+).*/\1/'
+```
+
 ```mermaid
 %%{init: {"theme": "base", "themeCSS": ".mindmap-node polygon { fill: #afb8c1 !important; }", "themeVariables": {
   "primaryColor": "#0969da", "primaryTextColor": "#ffffff", "lineColor": "#8c959f",
@@ -96,7 +120,7 @@ mindmap
 | [#1049](https://github.com/shorepine/amy/pull/1049) (v1.2.122) | Ingest/tick split: `flush_due_deltas()` settles due deltas without running the rendering-context-only sequencer tick service (amy.c) - our own PR, merged upstream. |
 | [#1106](https://github.com/shorepine/amy/pull/1106) + [#1107](https://github.com/shorepine/amy/pull/1107) (v1.2.149) | Free a released voice's oscs (`RESET_FREE_OSC`, non-allocating describe paths) and the `ram_caps_oscs` config field for the per-osc state arena. Ours, vendored ahead of merge in the v1.2.145 base; `main/main.c` still points `ram_caps_oscs` at PSRAM. |
 | [#1116](https://github.com/shorepine/amy/pull/1116) (v1.2.157) | Per-osc distortion stage: the `dist_block`/`dist_process` kernels and `dist_config_t`/`dist_state_t` split, the `G` wire sub-commands, distortion on the SILENT chained-osc head, the 10 Hz DC blocker on `DIST_CRUSH`'s wet path, the `SMULR6` pre-gain. |
-| [#1134](https://github.com/shorepine/amy/pull/1134) (v1.2.160) | Distortion follow-ups: stage stacking (`dist_stages` bitmask), drive/mix on the control-coef rail, the per-bus stage. Merged in its POST-review shape - one set of `dist_*` event fields serves both scopes and the event decides which (an osc named means that osc, none means the bus the event addresses), so the separate `bus_dist_*` event fields, the `J` bus wire letter and `DIST_OFF` are gone. `fx_push_dist()` (amy_fx.c) authors the shared fields with no osc named. |
+| [#1134](https://github.com/shorepine/amy/pull/1134) (v1.2.160) | Distortion follow-ups: stage stacking (`dist_stages` bitmask), drive/mix on the control-coef rail, the per-bus stage. Merged in its POST-review shape - one set of `dist_*` event fields serves both scopes and the event decides which (an osc named means that osc, none means the bus the event addresses), so the separate `bus_dist_*` event fields, the `J` bus wire letter and `DIST_OFF` are gone. `amy_fx_push_dist()` (amy_fx.c) authors the shared fields with no osc named. |
 | [#1135](https://github.com/shorepine/amy/pull/1135) (v1.2.158) | `amy_update_handle` registered in `amy_platform_init()` gated on the audio config, fixing the multithread + non-I2S first-block deadlock. Contract: `amy_start()` must run on the task that calls `amy_update()`. Our config (`audio = AMY_AUDIO_IS_NONE`, `multithread = 0`) registers the init task's handle but nothing notifies it - benign. |
 | [#1137](https://github.com/shorepine/amy/pull/1137) (v1.2.158) | Second-core render-done semaphore in `i2s.c`'s fill task; dormant here (`multicore = 0`). |
 | [#1159](https://github.com/shorepine/amy/pull/1159) (v1.2.171) | `chorus_max_delay` bounds the chorus sweep: `delay_line_in_out()`, `config_chorus()`, `CHORUS_DEFAULT_MAX_DELAY` 320 -> 512 (delay.c, amy.c, amy.h) - our own PR. |
@@ -661,9 +685,9 @@ which selects:
   + presets at `GAMMA9001_PRESET_BASE`+, NULL-guarded and inert until a blob
   is provided, e.g. mmapped from a flash partition).
 
-PCM preset numbering differs between banks; the sequencer drum defaults in
-`components/synth_core/sequencer_core/seq_core_synth.c` follow
-`CONFIG_AMY_PCM_GAMMA808`. Wavetable presets are unaffected (addressed via
+PCM preset numbering differs between banks, and the 808 kit (`s_drum_banks` in
+`components/synth_core/sequencer_core/seq_core_synth.c`) is written for
+`pcm_gamma808.h`: with the option off, its numbers select the wrong samples. Wavetable presets are unaffected (addressed via
 `pcm_wavetable_base`). Cost ≈ +268 KB flash `.rodata` (XIP-cached, never
 RAM-copied); zero DRAM/PSRAM/IRAM.
 
@@ -729,7 +753,7 @@ Returns a patch's oscs per voice (`patch_oscs[]` for built-in patches,
 `memory_patch_oscs[]` for user patches, 0 for undefined or reserved numbers),
 so an embedder can budget `num_voices` before a load instead of finding the
 osc pool exhausted partway through allocation. Consumer:
-`seq_clamp_patch_voices()` (`components/synth_core/sequencer_core/seq_core_synth.c`).
+`voices_within_osc_budget()` (`components/synth_core/sequencer_core/seq_core_synth.c`).
 Not posted upstream.
 
 ### `instrument.c` - `instrument_get_num_voices()` clamps the voice-list copy
@@ -789,7 +813,7 @@ Track local, project-specific changes made against the upstream AMY component he
     marked edit. Non-`src/` files (docs, Python, tests) are upstream's.
   - **Upstream behavior new to this build:** bus gain ramps per sample
     across a block, gain and step in `bus_state` (the app's limiter,
-    compressor and clip bounce read it through `amy_fx_mix_gain()`);
+    compressor and clip bounce read it through `amy_fx_predict_mixdown_gain_ramp()`);
     `fx_lowcut` per bus, off by default; `freq=0` is 0 Hz, no longer 440
     (`clip_player` sends 440 for its exact-rate path); mod oscs at or above
     half a cycle per block hold their phase (the app's mod oscs top out at
@@ -929,7 +953,7 @@ Track local, project-specific changes made against the upstream AMY component he
   - **Kept:** everything in the diagram at the top of this file. The PCM
     retrig fade-restart moved inside #1129's `want_stretch`/`fresh_start`
     branch of `pcm_note_on()`; every other edit rebased unchanged.
-  - **First-party fallout:** `fx_push_dist()` (`components/synth_core/amy_fx.c`)
+  - **First-party fallout:** `amy_fx_push_dist()` (`components/synth_core/amy_fx.c`)
     rewritten to the scope-by-event rule - the shared `dist_*` event fields
     with no osc named, so the event lands at bus scope. `voice_config.c`
     already used the per-osc shape and is unchanged.
@@ -950,7 +974,7 @@ Track local, project-specific changes made against the upstream AMY component he
   `num_voices` BEFORE a load instead of discovering exhaustion via "cannot
   find N oscs" partway through allocation. Purely additive read API, same
   family as `amy_voice_base_osc()`. **Upstream PR candidate.** Consumer:
-  `seq_clamp_patch_voices()` (seq_core_synth.c, `SEQ_TRACK_OSC_BUDGET` 32).
+  `voices_within_osc_budget()` (seq_core_synth.c, `SEQ_TRACK_OSC_BUDGET` 32).
 
 ## 2026-08-07 — PSRAM fallback for wire-string allocations (post-sync fix)
 
@@ -1042,7 +1066,7 @@ Track local, project-specific changes made against the upstream AMY component he
 
 - **Keep the sequencer tick service out of event ingest** (`components/amy/src/amy.c`)
   - **What:** the due-delta flush (lock, play deltas whose time has arrived, unlock) is split out of `amy_execute_deltas()` into a static `flush_due_deltas()`, and the pre-patch-load call in `amy_event_to_deltas_queue()` now calls the flush instead of the full function. `amy_execute_deltas()` itself is unchanged in behaviour (tick service + CV poll + flush) and keeps running in rendering contexts (`amy_render_audio()`, `amy_simple_fill_buffer()`).
-  - **Motivation:** `amy_event_to_deltas_queue()` runs in whatever thread sent the event, so any patch/voice event executed the sequencer tick service (`sequencer_check_and_fill()`) in that thread. Two concrete defects: (1) the tick decision is an unguarded 64-bit read-modify-write of `amy_global.next_amy_tick_us`, so an ingest-thread call racing the audio thread's per-block call can process the same tick twice (audible double step-advance) or tear the accumulator; (2) the app's `amy_external_sequencer_hook` runs on a thread the app never registered for it - this project's hook (`sequencer_core_service_tick()`) reads sequencer layer state lock-free under a documented "render task only" contract, and it was the root entanglement behind the decorated-step re-entry assert family (an event *send* could re-enter event *emission*). The flush before a patch load only ever wanted "settle pending deltas so the load sees applied state" - that half is thread-agnostic (everything under `amy_queue_lock`) and is all that remains on the ingest path.
+  - **Motivation:** `amy_event_to_deltas_queue()` runs in whatever thread sent the event, so any patch/voice event executed the sequencer tick service (`sequencer_check_and_fill()`) in that thread. Two concrete defects: (1) the tick decision is an unguarded 64-bit read-modify-write of `amy_global.next_amy_tick_us`, so an ingest-thread call racing the audio thread's per-block call can process the same tick twice (audible double step-advance) or tear the accumulator; (2) the app's `amy_external_sequencer_hook` runs on a thread the app never registered for it - this project's hook (`sequencer_core_on_render_tick()`) reads sequencer layer state lock-free under a documented "render task only" contract, and it was the root entanglement behind the decorated-step re-entry assert family (an event *send* could re-enter event *emission*). The flush before a patch load only ever wanted "settle pending deltas so the load sees applied state" - that half is thread-agnostic (everything under `amy_queue_lock`) and is all that remains on the ingest path.
   - **Risk:** Low. Rendering-context behaviour is bit-identical; the only change is that a patch load no longer advances the sequencer clock early from the sender's thread - ticks now advance solely at the per-block cadence, which is the designed clock. A tick that would have fired during the load fires at most one block (5.33 ms) later, exactly as it does when no event is in flight.
   - **Upstream:** merged as #1049 (v1.2.122), so this is upstream code now, not a local edit - see the Dropped table. Framing that carried it: "event ingest should not run the sequencer".
   - **Rollback:** revert the call in `amy_event_to_deltas_queue()` to `amy_execute_deltas()` and fold `flush_due_deltas()` back into it.

@@ -8,45 +8,43 @@
 extern "C" {
 #endif
 
-/* Step Trig popup for the step under the sequencer grid cursor: eight fields
- * (nine with Frame, present only on a wavetable track) in a four-row window
- * that scrolls with the cursor, a triangle marking the hidden direction.
- * Controls: CONTROLS.md. */
-
 typedef enum {
-    SE_FIELD_PITCH   = 0,
-    SE_FIELD_PROB    = 1,
-    SE_FIELD_RATCHET = 2,
-    SE_FIELD_EVERY   = 3,
-    SE_FIELD_PREV    = 4,
-    SE_FIELD_VEL     = 5,   /* velocity_adj, signed percentage points */
-    SE_FIELD_NUDGE   = 6,   /* signed ticks */
-    SE_FIELD_TAPER   = 7,   /* ratchet taper, signed percent per sub-hit */
-    SE_FIELD_FRAME   = 8,   /* wavetable frame lock; only while has_frame */
+    SE_FIELD_PITCH         = 0,
+    SE_FIELD_PROB          = 1,
+    SE_FIELD_RATCHET       = 2,
+    SE_FIELD_EVERY_N_LOOPS = 3,
+    SE_FIELD_NEEDS_PREV    = 4,
+    SE_FIELD_VEL           = 5,
+    SE_FIELD_NUDGE         = 6,
+    SE_FIELD_TAPER         = 7,
+    SE_FIELD_WT_FRAME      = 8,
     SE_FIELD_COUNT,
 } stepedit_field_t;
 
-/* Rows that fit between the yellow header and the hint strip. */
+#define SE_FIELD_COUNT_WITHOUT_WT_FRAME SE_FIELD_WT_FRAME
+_Static_assert(SE_FIELD_WT_FRAME == SE_FIELD_COUNT - 1, "only the last field can be left off the list");
+
 #define SE_VISIBLE_ROWS 4
 
 typedef struct {
-    uint8_t layer_idx;    /* 0-based; rendered as 1-based */
-    uint8_t track_idx;    /* 0-based; rendered as 1-based */
-    uint8_t step_idx;     /* 0-based; rendered as 1-based */
-    int8_t  pitch_ofs;    /* -SEQ_STEP_PITCH_OFS_MAX..+, semitones, 0 neutral */
-    uint8_t prob;         /* 0..100 */
-    uint8_t ratchet;      /* 1..SEQ_MAX_RATCHET */
-    uint8_t every;        /* 1..SEQ_STEP_EVERY_MAX; 1 = every loop */
-    uint8_t prev;         /* 0/1 */
-    uint8_t field_cursor; /* stepedit_field_t */
-    uint8_t editing;      /* 1 = adjust mode (cursored row inverted) */
-    int8_t  vel_adj;      /* -SEQ_STEP_VEL_ADJ_MAX..+, percentage points, 0 neutral */
-    int8_t  nudge;        /* -SEQ_STEP_NUDGE_MAX..+, ticks, 0 on-grid */
-    int8_t  taper;        /* -SEQ_STEP_TAPER_MAX..+, percent per sub-hit, 0 flat */
-    uint8_t first_row;    /* stepedit_field_t drawn on the top visible row */
-    uint8_t has_frame;    /* 1 = the track plays a wavetable: Frame is listed */
-    uint8_t frame;        /* frame lock: 0 = none ("--"), 1..64 = frame 0..63 */
+    uint8_t layer_idx;
+    uint8_t track_idx;
+    uint8_t step_idx;
+    int8_t  pitch_ofs;
+    uint8_t prob;
+    uint8_t ratchet;
+    uint8_t every_n_loops;
+    bool    needs_prev_played;
+    uint8_t field_cursor;
+    bool    editing;
+    int8_t  vel_adj;
+    int8_t  nudge;
+    int8_t  ratchet_taper_pct_per_hit;
+    uint8_t first_visible_field;
+    bool    track_plays_wavetable;
+    uint8_t wt_frame_lock;
 } stepedit_view_t;
+_Static_assert(_Alignof(stepedit_view_t) == 1, "hashed byte for byte, so no padding");
 
 void display_stepedit_draw_frame(u8g2_t *u8g2, const stepedit_view_t *view);
 

@@ -79,8 +79,7 @@ m = count / G copies. A remainder is not rendered.
 
 ### Effective count
 
-`sequencer_core_unison_copies_for()` (`sequencer_core/seq_core_synth.c`,
-contract in `include/sequencer_core.h`) is the one clamp every owner calls
+`sequencer_core_unison_copies_for()` (`sequencer_core/seq_core_synth.c`) is the one clamp every owner calls
 before a build. It returns 1 under bypass or count 1. A Juno patch string
 (`sequencer_core_is_juno_patch()`) gets the count capped at 6
 (`VOICE_UNISON_JUNO_MAX_COPIES`) on every build, whatever its voices and
@@ -96,9 +95,9 @@ The build, the live push and the LFO layout all derive from this one clamp.
 
 `voice_build_wave()` (`voice_config.c`) builds the audible oscs of a wave
 voice. With an effective count n of 2 or more each audible osc gets its
-unison fields from `unison_engine_coefs()`; the osc index map (which copy
-sits in which osc, the pool shape, the osc masks) is the "Unison index map"
-contract in `include/voice_config.h`. With D = `detune_cents` / 1200
+unison fields from `unison_set_cluster_osc()`; the osc index map (which copy
+sits in which osc, the pool shape, the osc masks) comes from the
+`voice_unison_*` functions in `voice_config.c`. With D = `detune_cents` / 1200
 octaves, s = (`shift` - 100) / 100 and m = n / G:
 
 - Every cluster osc gets `unison_groups` = G (cut to n), the stack's
@@ -131,14 +130,14 @@ octaves, s = (`shift` - 100) / 100 and m = n / G:
   single-osc build exactly, with no unison, pan or phase terms.
 
 A Detune, Stack, Shift, Spread, Blend, Frame or Phase change on a voice that carries
-copies goes out live through `voice_push_unison_live()`, which re-sends these
+copies goes out live through `voice_push_unison_in_place()`, which re-sends these
 fields to the cluster oscs. A change of the effective count, or of Stereo
 while the voice carries copies, moves the pool shape and rebuilds the slot;
 sounding notes stop, as on a patch change.
 
-A Juno patch string adds no osc: `sequencer_apply_patch_kind()`
+A Juno patch string adds no osc: `apply_patch()`
 (`seq_core_synth.c`) loads the string and then calls
-`voice_push_unison_live()` with the effective spec, and the same call
+`voice_push_unison_in_place()` with the effective spec, and the same call
 carries the live changes. For a Juno patch the push writes only the unison
 fields of the centred cluster above (`unison_count`, spacing, offset, blend,
 frame spread, groups, intervals, random) to voice-relative oscs 2 and 3, the pulse and saw
@@ -151,8 +150,8 @@ flowchart TD
     V --> O["owner setter, clamps and stores voice_unison_t<br/>row / arp / live / drone / drop"]
     O --> C{"effective count or stereo moved?<br/>sequencer_core_unison_copies_for()"}
     C -->|"yes: pool shape moves"| B["owner rebuild<br/>voice_build_wave()"]
-    C -->|"no, copies > 1"| L["voice_push_unison_live()"]
-    B --> E["unison_engine_coefs()<br/>amy_event: unison_count, spacing, offset, blend,<br/>groups, interval1..3, random, pan, amp, trigger_phase"]
+    C -->|"no, copies > 1"| L["voice_push_unison_in_place()"]
+    B --> E["unison_set_cluster_osc()<br/>amy_event: unison_count, spacing, offset, blend,<br/>groups, interval1..3, random, pan, amp, trigger_phase"]
     L --> E
     E --> A["AMY synthinfo unison_* on osc 0, or the L/R pair 0 and 1"]
     A --> R["unison_prepare(): one osc renders its copies,<br/>dealt into the stack's groups"]
@@ -164,16 +163,16 @@ Each owner keeps its own `voice_unison_t`, applies the same clamps and the
 same rebuild-or-push rule, and builds through the sequencer's slot
 configurators. The page is one: the Layer page's Unison dive
 (`synth_ui/ui_screen_layer_sub.c`), whose target is the Layer page's entry
-(`layermenu_menu_kind()`); `vt_get_unison()`, `vt_set_unison()` and
-`vt_unison_max()` (`synth_ui/ui_voice_target.c`) dispatch to the owner.
+(`layermenu_menu_voice_target()`); `vt_get_unison()`, `vt_set_unison()` and
+`vt_unison_max_copies()` (`synth_ui/ui_voice_target.c`) dispatch to the owner.
 
 | Voice | Owner state | Get / set | Built by | Page entry | Saved in |
 |---|---|---|---|---|---|
-| Melodic row | `seq_layer_t.track_unison[]`, one per track | `sequencer_core_get_track_unison()`, `sequencer_core_set_track_unison()`, `sequencer_core_set_layer_unison()` (`seq_core_synth.c`) | `sequencer_configure_synth_rows()` | the layer's entry; LAYER patch scope writes every track, TRACK scope the Layer page's track | LAYR, per row |
-| Arp | `s_arp.unison` (`arp_core.c`) | `arp_get_unison()`, `arp_set_unison()` | `arp_rebuild()` -> `sequencer_core_arp_configure()` | ARP | ARP |
-| Live BLE voice (`CONFIG_SYNTH_WIRELESS`) | `s_unison` (`live_play.c`) | `live_play_get_unison()`, `live_play_set_unison()` | `live_rebuild()` -> `sequencer_core_configure_synth_slot()` | LIVE | LIVE |
-| Drone, main synth | `s_d.unison` (`custompatches/drone_core.c`) | `drone_get_unison()`, `drone_set_unison()` | `drone_rebuild()` | DRONE | DRON |
-| Ball drop impact and jackpot voices | `s_drop.voice[w].unison` (`drop_core.c`) | `drop_get_unison()`, `drop_set_unison()`, per `drop_which_t` | `drop_rebuild()` -> `sequencer_core_drop_configure()` | DROP or SUB, the focused synth | DROP, per voice |
+| Melodic row | `seq_layer_t.track_unison[]`, one per track | `sequencer_core_get_track_unison()`, `sequencer_core_set_track_unison()`, `sequencer_core_set_layer_unison()` (`seq_core_synth.c`) | `seq_configure_layer_synths_up_to()` | the layer's entry; LAYER patch scope writes every track, TRACK scope the Layer page's track | LAYR, per row |
+| Arp | `s_arp.unison` (`arp_core.c`) | `arp_get_unison()`, `arp_set_unison()` | `arp_rebuild_synth()` -> `sequencer_core_arp_configure()` | ARP | ARP |
+| Live BLE voice (`CONFIG_SYNTH_WIRELESS`) | `s_unison` (`live_play.c`) | `live_play_get_unison()`, `live_play_set_unison()` | `live_rebuild_synth()` -> `sequencer_core_configure_synth_slot()` | LIVE | LIVE |
+| Drone, main synth | `s_drone.unison` (`custompatches/drone_core.c`) | `drone_get_unison()`, `drone_set_unison()` | `drone_rebuild_synths()` | DRONE | DRON |
+| Ball drop impact and jackpot voices | `s_drop.voice[which].unison` (`drop_core.c`) | `drop_get_unison()`, `drop_set_unison()`, per `drop_voice_id_t` | `drop_rebuild_synth()` -> `sequencer_core_drop_configure()` | DROP or SUB, the focused synth | DROP, per voice |
 
 The drone sub stays a single sine (built with no unison spec). On the drone
 the rebuild happens at the next service frame (`drone_core_service()`).
@@ -219,21 +218,21 @@ so every LFO rail - pitch, filter, amp, pan, scan, dist - reaches each
 cluster osc, and `lfo_targets.h` leaves raw waves and wavetables unmapped for
 that reason. An LFO PAN target writes pan CONST 0.5 on the cluster oscs and
 flattens the pair's spread until the next unison push (contract of
-`voice_push_unison_live()`). On a melodic row, putting an LFO's targets back
+`voice_push_unison_in_place()`). On a melodic row, putting an LFO's targets back
 to their resting values re-pushes the unison afterwards
-(`lfo_restore_target_neutrals()`, `seq_core_lfo.c`), since the AMP and PAN
+(`overwrite_targets_with_track_values()`, `seq_core_lfo.c`), since the AMP and PAN
 neutrals overwrite the cluster oscs' gain and pan.
 
 ## Persistence
 
-Every saved owner writes the same record: `ser_unison()` / `de_unison()`
+Every saved owner writes the same record: `write_unison()` / `read_unison()`
 (`project/project_snapshot.c`), one length-prefixed block of eleven u8 (count,
 detune, spread, blend, stereo, bypass, shift, the retired interval written as
 0, stack, phase_random, frame_spread_pct), mirrored by `UNISON_FIELDS` in `project/templates/amp_codec.py`.
 It nests in the LAYR row records, the ARP section, each DROP voice, the
-DRON section and the LIVE section. `de_unison()` clamps every field and keeps count 0
+DRON section and the LIVE section. `read_unison()` clamps every field and keeps count 0
 (never set) through the round trip. A field the file lacks keeps the seed
 its owner's defaults left in place: `voice_unison_defaults()` for rows
-(`seq_layer_defaults()`) and the drone, and count 0 with stereo 1 and shift 100
+(`seq_layer_file_defaults()`) and the drone, and count 0 with stereo 1 and shift 100
 for the arp, the drop voices and the live voice, whose getters then serve
 `voice_unison_defaults()`.

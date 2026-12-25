@@ -6,54 +6,63 @@
 #include "fx_bus.h"
 #include "amy_helpers.h"
 #include "sequencer_core.h"
-#include "seq_core_config.h"   /* SEQ_TICKS_PER_BAR */
-#include "sequencer.h"         /* sequencer_ticks */
+#include "seq_core_config.h"
+#include "sequencer.h"
 #include "custompatches/clip_bounce.h"
-#include "synth_ui/synth_ui_internal.h"   /* seq_state.playing, the UI play mirror */
+#include "synth_ui/synth_ui_internal.h"
 #include "esp_log.h"
-
-/* State machine: contract in transport_stop.h. */
 
 static const char *TAG = "transport_stop";
 
-/* Cut ramp: TSTOP_RAMP_WAKES wakes of -6 dB each (about 3 dB per render
- * block), the last one exactly 0. The recovery ramp climbs at the same slope
- * from TSTOP_RAMP_FLOOR (-60 dB). */
-#define TSTOP_RAMP_WAKES  10u
-#define TSTOP_RAMP_DOWN   0.5011872f
-#define TSTOP_RAMP_UP     1.9952623f
-#define TSTOP_RAMP_FLOOR  0.001f
+#define GAIN_DOWN_6DB   0.5011872f
+#define GAIN_UP_6DB     1.9952623f
+#define GAIN_MINUS_60DB 0.001f
 
-typedef enum { TS_IDLE = 0, TS_ARMED, TS_CUT_RAMP } ts_phase_t;
+#define CUT_RAMP_STEPS 10u
 
-static const uint32_t s_fade_ticks[TSTOP_FADE_COUNT] = {
-    AMY_SEQUENCER_PPQ, SEQ_TICKS_PER_BAR, 2u * SEQ_TICKS_PER_BAR, 4u * SEQ_TICKS_PER_BAR,
+#define TICKS_PER_QUARTER_NOTE AMY_SEQUENCER_PPQ
+
+static const uint32_t FADE_LENGTH_TICKS[TSTOP_FADE_COUNT] = {
+    [TSTOP_FADE_QUARTER_NOTE] = TICKS_PER_QUARTER_NOTE,
+    [TSTOP_FADE_1_BAR]        = SEQ_TICKS_PER_BAR,
+    [TSTOP_FADE_2_BARS]       = 2u * SEQ_TICKS_PER_BAR,
+    [TSTOP_FADE_4_BARS]       = 4u * SEQ_TICKS_PER_BAR,
 };
 
-static uint8_t    s_mode     = TSTOP_RING;
-static uint8_t    s_fade_idx = 1;
+typedef enum {
+    PHASE_IDLE = 0,
+    PHASE_ARMED,
+    PHASE_CUTTING,
+    PHASE_ONE_SLICE_FOR_NOTE_CUT,
+} stop_phase_t;
+_Static_assert(SYNTH_UI_SLICE_MS * 1000u > AMY_BLOCK_US,
+               "a slice must outlast the audio block that applies the note cut");
 
-static ts_phase_t s_phase;
-static uint8_t    s_armed_mode;   /* the mode the arm was taken in */
-static uint32_t   s_q;            /* FADE: first tick of the ramp */
-static uint32_t   s_x;            /* the stop tick */
-static bool       s_own;          /* the periodic end horizon is ours */
-static bool       s_recovering;   /* factor climbing back to 1 */
-static bool       s_pending_play; /* Play pressed during the cut ramp */
-static uint8_t    s_ramp_n;       /* cut-ramp wakes done */
-static float      s_factor = 1.0f;
+static tstop_mode_t s_mode     = TSTOP_LET_RING;
+static uint8_t      s_fade_idx = TSTOP_FADE_1_BAR;
 
-void transport_stop_defaults(transport_stop_params_t *out)
+static stop_phase_t s_phase;
+static tstop_mode_t s_armed_mode;
+static uint32_t     s_fade_start_tick;
+static uint32_t     s_cut_tick;
+static uint8_t      s_cut_step;
+static bool         s_owns_event_block;
+static bool         s_play_after_cut;
+
+static float s_level = 1.0f;
+static bool  s_level_recovering;
+
+void transport_stop_file_defaults(transport_stop_params_t *out)
 {
-    out->mode     = TSTOP_RING;
-    out->fade_idx = 1;
+    out->mode     = TSTOP_LET_RING;
+    out->fade_idx = TSTOP_FADE_1_BAR;
 }
 
-tstop_mode_t transport_stop_get_mode(void) { return (tstop_mode_t)s_mode; }
+tstop_mode_t transport_stop_get_mode(void) { return s_mode; }
 
 void transport_stop_set_mode(uint8_t mode)
 {
-    s_mode = (mode < TSTOP_MODE_COUNT) ? mode : (uint8_t)(TSTOP_MODE_COUNT - 1);
+    s_mode = (tstop_mode_t)((mode < TSTOP_MODE_COUNT) ? mode : TSTOP_MODE_COUNT - 1);
 }
 
 uint8_t transport_stop_get_fade_idx(void) { return s_fade_idx; }
@@ -65,221 +74,261 @@ void transport_stop_set_fade_idx(uint8_t idx)
 
 uint32_t transport_stop_fade_ticks(uint8_t idx)
 {
-    return s_fade_ticks[(idx < TSTOP_FADE_COUNT) ? idx : TSTOP_FADE_COUNT - 1];
+    return FADE_LENGTH_TICKS[(idx < TSTOP_FADE_COUNT) ? idx : TSTOP_FADE_COUNT - 1];
 }
 
-bool transport_stop_is_armed(void) { return s_phase == TS_ARMED; }
+bool transport_stop_is_armed(void) { return s_phase == PHASE_ARMED; }
 
-static inline bool tick_reached(uint32_t now, uint32_t t)
+static inline bool tick_reached(uint32_t now, uint32_t tick)
 {
-    return (int32_t)(now - t) >= 0;
+    return (int32_t)(now - tick) >= 0;
 }
 
-static bool sequenced_present(uint8_t synth)
+static uint32_t next_quarter_note_tick(uint32_t now)
 {
-    /* The drop voices have no mixer source and are configured from boot. */
-    if (synth == DROP_SYNTH || synth == DROP_SUB_SYNTH) return true;
-    return mixer_synth_present(synth);
+    return (now / TICKS_PER_QUARTER_NOTE + 1u) * TICKS_PER_QUARTER_NOTE;
 }
 
-/* fn on every present sequenced synth. */
-static void for_each_sequenced(void (*fn)(uint8_t))
+static bool loop_bounce_in_progress(void)
 {
-    static const uint8_t fixed[] = {
+    return clip_bounce_get_state() != CLIP_BOUNCE_IDLE;
+}
+
+static bool synth_has_instrument(uint8_t synth)
+{
+    bool always_configured = synth == DROP_SYNTH || synth == DROP_SUB_SYNTH;
+    return always_configured || mixer_synth_present(synth);
+}
+
+typedef void (*synth_action_t)(uint8_t synth);
+
+static void for_each_track_synth(synth_action_t action)
+{
+    uint8_t layers = sequencer_core_get_num_layers();
+    if (layers > SEQ_MAX_LAYERS) layers = SEQ_MAX_LAYERS;
+    for (uint8_t layer = 0; layer < layers; layer++) {
+        uint8_t tracks = sequencer_core_get_layer_tracks(layer);
+        if (tracks > SEQ_MAX_TRACKS) tracks = SEQ_MAX_TRACKS;
+        for (uint8_t track = 0; track < tracks; track++) {
+            uint8_t synth = sequencer_core_get_track_synth(layer, track);
+            if (synth >= SYNTH_SLOT_COUNT || synth == LIVE_SYNTH) continue;
+            if (synth_has_instrument(synth)) action(synth);
+        }
+    }
+}
+
+static void for_each_sequenced_synth(synth_action_t action)
+{
+    static const uint8_t arp_drop_and_drone[] = {
         SEQ_ARP_SYNTH, DROP_SYNTH, DROP_SUB_SYNTH,
         DRONE_SYNTH_MAIN, DRONE_SYNTH_SUB,
     };
-    uint8_t n = sequencer_core_get_num_layers();
-    if (n > MAX_LAYERS) n = MAX_LAYERS;
-    for (uint8_t L = 0; L < n; L++) {
-        uint8_t tracks = sequencer_core_get_layer_tracks(L);
-        if (tracks > SEQ_TRACKS) tracks = SEQ_TRACKS;
-        for (uint8_t t = 0; t < tracks; t++) {
-            uint8_t s = sequencer_core_get_track_synth(L, t);
-            if (s >= SYNTH_SLOT_COUNT || s == LIVE_SYNTH || !sequenced_present(s)) continue;
-            fn(s);
-        }
+    for_each_track_synth(action);
+    for (unsigned i = 0; i < sizeof arp_drop_and_drone / sizeof arp_drop_and_drone[0]; i++) {
+        if (synth_has_instrument(arp_drop_and_drone[i])) action(arp_drop_and_drone[i]);
     }
-    for (unsigned i = 0; i < sizeof fixed / sizeof fixed[0]; i++) {
-        if (sequenced_present(fixed[i])) fn(fixed[i]);
-    }
-    for (uint8_t c = 0; c < CLIP_SLOT_COUNT; c++) {
-        uint8_t s = (uint8_t)(CLIP_SYNTH_BASE + c);
-        if (sequenced_present(s)) fn(s);
+    for (uint8_t clip = 0; clip < CLIP_SLOT_COUNT; clip++) {
+        uint8_t synth = (uint8_t)(CLIP_SYNTH_BASE + clip);
+        if (synth_has_instrument(synth)) action(synth);
     }
 }
 
-static void send_cut(uint8_t synth)
+static void cut_notes(uint8_t synth)
 {
     amy_event *e = amy_helpers_event_begin();
     e->synth     = synth;
     e->reset_osc = RESET_NOTE_CUT;
-    amy_helpers_config_send(e);
+    amy_helpers_event_send_unscheduled(e);
 }
 
-/* New transport factor, reasserted on every present sequenced synth when it
- * changed. */
-static void set_factor(float f)
+static void set_level(float level)
 {
-    if (f == s_factor) return;
-    s_factor = f;
-    synth_level_set_transport(f);
-    for_each_sequenced(synth_level_reassert);
+    if (level == s_level) return;
+    s_level = level;
+    synth_level_store_transport(level);
+    for_each_sequenced_synth(synth_level_send);
 }
 
-static void begin_recovery(void)
+static void start_level_recovery(void)
 {
-    if (s_factor < 1.0f) s_recovering = true;
+    if (s_level < 1.0f) s_level_recovering = true;
 }
 
-static void plain_stop(void)
+static float next_recovery_level(float target)
 {
-    seq_state.playing = false;
-    sequencer_core_set_playing(false);
+    float raised = (s_level < GAIN_MINUS_60DB) ? GAIN_MINUS_60DB : s_level * GAIN_UP_6DB;
+    if (raised < target) return raised;
+    s_level_recovering = false;
+    return target;
 }
 
-static void plain_start(void)
+void transport_set_playing(bool playing)
 {
-    seq_state.playing = true;
-    sequencer_core_set_playing(true);
+    ui_state.playing = playing;
+    sequencer_core_set_playing(playing);
 }
 
-static void release_horizon(void)
+static void block_sequenced_events_from(uint32_t tick)
 {
-    if (!s_own) return;
-    sequencer_core_freeze_clear();
-    s_own = false;
+    sequencer_core_block_events_from(tick);
+    s_owns_event_block = true;
 }
 
-/* One wake of the cut ramp. Wake TSTOP_RAMP_WAKES lands the factor at 0 and
- * hard-stops; the factor returns to 1 only on the wake after. synth_level
- * applies at ingest while the hard stop runs at the next block's deltas on
- * the render core, so a 1 sent in the same burst could reach a block that
- * still holds the released notes. The next wake also starts the drains and
- * runs a pending Play. */
-static void ramp_step(void)
+static void unblock_sequenced_events(void)
 {
-    s_ramp_n++;
-    if (s_ramp_n < TSTOP_RAMP_WAKES) {
-        set_factor(s_factor * TSTOP_RAMP_DOWN);
-        return;
-    }
-    if (s_ramp_n == TSTOP_RAMP_WAKES) {
-        set_factor(0.0f);
-        for_each_sequenced(send_cut);
-        return;
-    }
-    set_factor(1.0f);
-    amy_fx_drain_begin(FX_BUS_HOME);
+    if (!s_owns_event_block) return;
+    sequencer_core_unblock_events();
+    s_owns_event_block = false;
+}
+
+static void drain_active_fx_buses(void)
+{
+    amy_fx_begin_tail_drain(FX_BUS_MAIN);
     for (uint8_t bus = 0; bus < FX_BUS_COUNT; bus++) {
-        if (bus != FX_BUS_HOME && fx_bus_is_active(bus)) amy_fx_drain_begin(bus);
-    }
-    s_phase = TS_IDLE;
-    if (s_pending_play) {
-        s_pending_play = false;
-        plain_start();
+        if (bus != FX_BUS_MAIN && fx_bus_is_active(bus)) amy_fx_begin_tail_drain(bus);
     }
 }
 
-static void cut_begin(void)
+static void advance_cut(void)
 {
-    plain_stop();
-    release_horizon();
-    s_phase      = TS_CUT_RAMP;
-    s_recovering = false;
-    s_ramp_n     = 0;
+    s_cut_step++;
+    if (s_cut_step < CUT_RAMP_STEPS) {
+        set_level(s_level * GAIN_DOWN_6DB);
+        return;
+    }
+    set_level(0.0f);
+    for_each_sequenced_synth(cut_notes);
+    s_phase = PHASE_ONE_SLICE_FOR_NOTE_CUT;
+}
+
+static void finish_cut(void)
+{
+    set_level(1.0f);
+    drain_active_fx_buses();
+    s_phase = PHASE_IDLE;
+    if (s_play_after_cut) {
+        s_play_after_cut = false;
+        transport_set_playing(true);
+    }
+}
+
+static void begin_cut(void)
+{
+    transport_set_playing(false);
+    unblock_sequenced_events();
+    s_phase            = PHASE_CUTTING;
+    s_level_recovering = false;
+    s_cut_step         = 0;
     ESP_LOGI(TAG, "cut at tick %u", (unsigned)sequencer_ticks());
-    ramp_step();
+    advance_cut();
 }
 
-/* Back to playing: the horizon released, the factor climbing back to 1. */
-static void cancel_arm(void)
+static void disarm_and_keep_playing(void)
 {
-    release_horizon();
-    s_phase = TS_IDLE;
-    begin_recovery();
+    unblock_sequenced_events();
+    s_phase = PHASE_IDLE;
+    start_level_recovery();
+}
+
+static void leave_event_block_to_loop_bounce(void)
+{
+    s_owns_event_block = false;
+}
+
+static void cut_with_new_events_blocked(void)
+{
+    block_sequenced_events_from(sequencer_ticks());
+    begin_cut();
+}
+
+static void arm(tstop_mode_t mode)
+{
+    uint32_t now = sequencer_ticks();
+    s_fade_start_tick = next_quarter_note_tick(now);
+    s_cut_tick        = s_fade_start_tick;
+    if (mode == TSTOP_FADE) s_cut_tick += transport_stop_fade_ticks(s_fade_idx);
+    s_armed_mode = mode;
+    block_sequenced_events_from(s_cut_tick);
+    s_phase = PHASE_ARMED;
+    ESP_LOGI(TAG, "stop armed: mode %u, tick %u -> %u",
+             (unsigned)mode, (unsigned)now, (unsigned)s_cut_tick);
 }
 
 void transport_stop_press(void)
 {
-    if (s_phase == TS_CUT_RAMP) return;
-    if (s_phase == TS_ARMED) {
-        cancel_arm();
+    if (s_phase == PHASE_CUTTING || s_phase == PHASE_ONE_SLICE_FOR_NOTE_CUT) return;
+    if (s_phase == PHASE_ARMED) {
+        disarm_and_keep_playing();
         return;
     }
-    uint8_t m = s_mode;
-    if (m == TSTOP_RING || clip_bounce_get_state() != CLIP_BOUNCE_IDLE) {
-        plain_stop();
+    if (s_mode == TSTOP_LET_RING || loop_bounce_in_progress()) {
+        transport_set_playing(false);
         return;
     }
-    uint32_t now = sequencer_ticks();
-    s_q = (now / AMY_SEQUENCER_PPQ + 1u) * AMY_SEQUENCER_PPQ;
-    s_x = (m == TSTOP_CUT) ? now
-        : (m == TSTOP_CUT_QUARTER) ? s_q
-        : s_q + transport_stop_fade_ticks(s_fade_idx);
-    s_armed_mode = m;
-    sequencer_core_freeze_set(s_x);
-    s_own   = true;
-    s_phase = TS_ARMED;
-    if (m == TSTOP_CUT) {
-        cut_begin();
+    if (s_mode == TSTOP_CUT) {
+        cut_with_new_events_blocked();
         return;
     }
-    ESP_LOGI(TAG, "stop armed: mode %u, tick %u -> %u", (unsigned)m, (unsigned)now, (unsigned)s_x);
+    arm(s_mode);
 }
 
 void transport_stop_play_press(void)
 {
     switch (s_phase) {
-        case TS_ARMED:
-            cancel_arm();
+        case PHASE_ARMED:
+            disarm_and_keep_playing();
             return;
-        case TS_CUT_RAMP:
-            s_pending_play = true;
+        case PHASE_CUTTING:
+        case PHASE_ONE_SLICE_FOR_NOTE_CUT:
+            s_play_after_cut = true;
             return;
         default:
-            plain_start();
+            transport_set_playing(true);
             return;
     }
+}
+
+static float fade_level_at(uint32_t now)
+{
+    bool fading = s_phase == PHASE_ARMED && s_armed_mode == TSTOP_FADE &&
+                  tick_reached(now, s_fade_start_tick);
+    if (!fading) return 1.0f;
+    bool done;
+    uint8_t position = mixer_fade_pos((uint8_t)MIXER_POS_MAX, 0u, s_fade_start_tick,
+                                      s_cut_tick - s_fade_start_tick, now, &done);
+    return mixer_pos_gain(position);
 }
 
 void transport_stop_service(void)
 {
-    if (s_phase == TS_IDLE && !s_recovering) return;
-    if (s_phase == TS_CUT_RAMP) {
-        ramp_step();
+    if (s_phase == PHASE_IDLE && !s_level_recovering) return;
+    if (s_phase == PHASE_CUTTING) {
+        advance_cut();
+        return;
+    }
+    if (s_phase == PHASE_ONE_SLICE_FOR_NOTE_CUT) {
+        finish_cut();
         return;
     }
     uint32_t now = sequencer_ticks();
-    if (s_phase == TS_ARMED) {
-        if (clip_bounce_get_state() != CLIP_BOUNCE_IDLE) {
-            /* The bounce set its own horizon over ours: leave it. */
-            s_own   = false;
-            s_phase = TS_IDLE;
-            begin_recovery();
-        } else if (tick_reached(now, s_x)) {
-            cut_begin();
+    if (s_phase == PHASE_ARMED) {
+        if (loop_bounce_in_progress()) {
+            leave_event_block_to_loop_bounce();
+            disarm_and_keep_playing();
+        } else if (tick_reached(now, s_cut_tick)) {
+            begin_cut();
             return;
         }
     }
-    float target = 1.0f;
-    if (s_phase == TS_ARMED && s_armed_mode == TSTOP_FADE && tick_reached(now, s_q)) {
-        bool done;
-        target = mixer_pos_gain(mixer_fade_pos((uint8_t)MIXER_POS_MAX, 0u, s_q, s_x - s_q, now, &done));
-    }
-    if (s_recovering) {
-        float r = (s_factor < TSTOP_RAMP_FLOOR) ? TSTOP_RAMP_FLOOR : s_factor * TSTOP_RAMP_UP;
-        if (r >= target) s_recovering = false;
-        else             target = r;
-    }
-    set_factor(target);
+    float level = fade_level_at(now);
+    set_level(s_level_recovering ? next_recovery_level(level) : level);
 }
 
 void transport_stop_reset(void)
 {
-    release_horizon();
-    s_phase        = TS_IDLE;
-    s_recovering   = false;
-    s_pending_play = false;
-    set_factor(1.0f);
+    unblock_sequenced_events();
+    s_phase            = PHASE_IDLE;
+    s_level_recovering = false;
+    s_play_after_cut   = false;
+    set_level(1.0f);
 }

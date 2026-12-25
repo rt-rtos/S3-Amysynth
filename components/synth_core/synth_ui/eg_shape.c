@@ -1,45 +1,67 @@
 #include "synth_ui/eg_shape.h"
+#include "amy.h"
 #include <math.h>
 
-#define EG_SHAPE_EPS 0.0002f   /* BREAKPOINT_EPS: floor for the log-domain types */
+#define AMY_ENVELOPE_TYPE_MASK 3u
+#define AMY_BREAKPOINT_EPS     0.0002f
+#define AMY_EXP_RATE           (-4.328085f)
+#define DX7_LEVEL_AT_UNITY     12.375f
+#define DX7_ATTACK_MIN_LEVEL   4.25f
+#define DX7_ATTACK_LEVEL_RANGE 9.375f
+#define DX7_ATTACK_MIN_SPAN    1e-6f
 
-float eg_shape_eval(uint8_t eg_type, float v0, float v1, float t)
+static float false_exponential(float start, float end, float progress)
 {
-    eg_type = (uint8_t)(eg_type & 3u);
+    float overshoot = 1.0f / (1.0f - exp2f(AMY_EXP_RATE));
+    float level     = start + (end - start) * overshoot * (1.0f - exp2f(AMY_EXP_RATE * progress));
+    return (level < 0.0f) ? 0.0f : level;
+}
 
-    if (eg_type == 1) {         /* ENVELOPE_LINEAR */
-        return v0 + (v1 - v0) * t;
+static float true_exponential(float start, float end, float progress)
+{
+    float log2_start = log2f(start);
+    float log2_end   = log2f(end);
+    return exp2f(log2_start + (log2_end - log2_start) * progress);
+}
+
+static float dx7_attack_distance_to_top(float amp)
+{
+    float dx7_level   = log2f(amp) + DX7_LEVEL_AT_UNITY;
+    float above_floor = (dx7_level > DX7_ATTACK_MIN_LEVEL) ? (dx7_level - DX7_ATTACK_MIN_LEVEL)
+                                                           : 0.0f;
+    return 1.0f - above_floor / DX7_ATTACK_LEVEL_RANGE;
+}
+
+static float dx7_attack(float start, float end, float progress)
+{
+    float log2_start_distance = log2f(dx7_attack_distance_to_top(start));
+    float log2_end_distance   = log2f(dx7_attack_distance_to_top(end));
+    float log2_span           = log2_start_distance - log2_end_distance;
+    if (log2_span > DX7_ATTACK_MIN_SPAN) {
+        float time_constant  = 1.0f / log2_span;
+        float start_time     = -time_constant * log2_start_distance;
+        float curve_position = 1.0f - exp2f(-(start_time + progress) / time_constant);
+        float dx7_level      = DX7_ATTACK_MIN_LEVEL + DX7_ATTACK_LEVEL_RANGE * curve_position;
+        return exp2f(dx7_level - DX7_LEVEL_AT_UNITY);
     }
+    return true_exponential(start, end, progress);
+}
 
-    if (eg_type == 2 || eg_type == 3) {   /* DX7 / TRUE_EXPONENTIAL */
-        float a = (v0 > EG_SHAPE_EPS) ? v0 : EG_SHAPE_EPS;
-        float b = (v1 > EG_SHAPE_EPS) ? v1 : EG_SHAPE_EPS;
-        if (eg_type == 2 && b > a) {
-            /* DX7 attack law: levels map linear->DX7 (log2 + 12.375) then
-             * through the attack-range curve; time is normalised so only the
-             * ratio matters. Degenerate spans fall through to true-exp. */
-            float l0 = log2f(a) + 12.375f;
-            float l1 = log2f(b) + 12.375f;
-            float m0 = 1.0f - ((l0 > 4.25f) ? (l0 - 4.25f) : 0.0f) / 9.375f;
-            float m1 = 1.0f - ((l1 > 4.25f) ? (l1 - 4.25f) : 0.0f) / 9.375f;
-            float dl = log2f(m0) - log2f(m1);
-            if (dl > 1e-6f) {
-                float t_const = 1.0f / dl;
-                float my_t0   = -t_const * log2f(m0);
-                float level   = 4.25f
-                    + 9.375f * (1.0f - exp2f(-(my_t0 + t) / t_const));
-                return exp2f(level - 12.375f);
-            }
-        }
-        /* TRUE_EXPONENTIAL, and DX7 decay/release (also plain true-exp). */
-        float la = log2f(a), lb = log2f(b);
-        return exp2f(la + (lb - la) * t);
+float eg_shape_eval(uint8_t eg_type, float start_level, float end_level, float progress)
+{
+    float audible_start = (start_level > AMY_BREAKPOINT_EPS) ? start_level : AMY_BREAKPOINT_EPS;
+    float audible_end   = (end_level > AMY_BREAKPOINT_EPS) ? end_level : AMY_BREAKPOINT_EPS;
+
+    switch (eg_type & AMY_ENVELOPE_TYPE_MASK) {
+    case ENVELOPE_LINEAR:
+        return start_level + (end_level - start_level) * progress;
+    case ENVELOPE_DX7:
+        if (audible_end > audible_start) return dx7_attack(audible_start, audible_end, progress);
+        return true_exponential(audible_start, audible_end, progress);
+    case ENVELOPE_TRUE_EXPONENTIAL:
+        return true_exponential(audible_start, audible_end, progress);
+    case ENVELOPE_NORMAL:
+    default:
+        return false_exponential(start_level, end_level, progress);
     }
-
-    /* ENVELOPE_NORMAL: overshoot-compensated "false exponential". */
-    const float rate      = -4.328085f;   /* EXP_RATE_VAL */
-    const float overshoot = 1.0f / (1.0f - exp2f(rate));
-    float y = v0 + (v1 - v0) * overshoot * (1.0f - exp2f(rate * t));
-    if (y < 0.0f) y = 0.0f;
-    return y;
 }

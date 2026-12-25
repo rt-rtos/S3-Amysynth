@@ -8,56 +8,63 @@
 
 static const char *TAG = "display_flush";
 
-#define DISPLAY_FLUSH_SHADOW_BYTES 1024
-#define DISPLAY_FLUSH_MAX_TILES    16
+#define SHADOW_TILE_ROWS 8
+#define SHADOW_BYTES     (DISPLAY_FLUSH_MAX_COLUMNS * SHADOW_TILE_ROWS * DISPLAY_TILE_BYTES)
 
-static uint8_t *s_shadow;
-static bool s_valid;
-static uint16_t s_len;
+static uint8_t *s_panel_shadow;
+static bool s_shadow_matches_panel;
 
 void display_flush_init(void)
 {
-    if (s_shadow != NULL) return;
-    s_shadow = heap_caps_malloc(DISPLAY_FLUSH_SHADOW_BYTES, MALLOC_CAP_SPIRAM);
-    if (s_shadow == NULL) {
+    if (s_panel_shadow != NULL) return;
+    s_panel_shadow = heap_caps_malloc(SHADOW_BYTES, MALLOC_CAP_SPIRAM);
+    if (s_panel_shadow == NULL) {
         ESP_LOGW(TAG, "no shadow buffer; flushing full frames");
-        s_len = 0;
-    } else {
-        s_len = DISPLAY_FLUSH_SHADOW_BYTES;
     }
-    s_valid = false;
+    s_shadow_matches_panel = false;
+}
+
+static void send_changed_tiles(u8g2_t *u8g2, const uint8_t *frame, uint8_t columns, uint8_t rows)
+{
+    const size_t row_bytes = columns * DISPLAY_TILE_BYTES;
+    display_tile_run_t runs[DISPLAY_FLUSH_MAX_RUNS];
+
+    for (uint8_t row = 0; row < rows; row++) {
+        const size_t row_offset = row * row_bytes;
+        const uint8_t run_count = display_flush_find_changed_runs(
+            frame + row_offset, s_panel_shadow + row_offset, columns, runs);
+        for (uint8_t i = 0; i < run_count; i++) {
+            u8g2_UpdateDisplayArea(u8g2, runs[i].first_column, row, runs[i].columns, 1);
+        }
+    }
 }
 
 void display_flush(u8g2_t *u8g2)
 {
-    uint8_t tiles = u8g2_GetBufferTileWidth(u8g2);
-    uint8_t rows = u8g2_GetBufferTileHeight(u8g2);
-    uint16_t rowbytes = (uint16_t)(tiles * 8u);
-    uint8_t *shadow = s_shadow;
-    if (tiles > DISPLAY_FLUSH_MAX_TILES || (uint32_t)rows * rowbytes > s_len) {
-        shadow = NULL;      /* geometry exceeds the shadow: full sends only */
-    }
-    uint8_t *buf = u8g2_GetBufferPtr(u8g2);
+    const uint8_t columns = u8g2_GetBufferTileWidth(u8g2);
+    const uint8_t rows = u8g2_GetBufferTileHeight(u8g2);
+    const uint8_t *frame = u8g2_GetBufferPtr(u8g2);
+    const size_t frame_bytes = (size_t)rows * columns * DISPLAY_TILE_BYTES;
 
-    bool full = (shadow == NULL) || !s_valid;
-    /* Set before sending: a failed transfer clears it from the byte callback. */
-    s_valid = (shadow != NULL);
-    if (full) {
-        u8g2_SendBuffer(u8g2);
+    const bool frame_fits_shadow = s_panel_shadow != NULL
+                                && columns <= DISPLAY_FLUSH_MAX_COLUMNS
+                                && frame_bytes <= SHADOW_BYTES;
+    const bool changes_suffice = frame_fits_shadow && s_shadow_matches_panel;
+
+    /* Set before sending: a failed transfer calls display_flush_invalidate() from inside the send. */
+    s_shadow_matches_panel = frame_fits_shadow;
+    if (changes_suffice) {
+        send_changed_tiles(u8g2, frame, columns, rows);
     } else {
-        display_flush_run_t runs[DISPLAY_FLUSH_MAX_RUNS];
-        for (uint8_t r = 0; r < rows; r++) {
-            uint8_t n = display_flush_row_runs(buf + r * rowbytes, shadow + r * rowbytes,
-                                               tiles, runs);
-            for (uint8_t i = 0; i < n; i++) {
-                u8g2_UpdateDisplayArea(u8g2, runs[i].tx, r, runs[i].tw, 1);
-            }
-        }
+        u8g2_SendBuffer(u8g2);
     }
-    if (s_valid) memcpy(shadow, buf, (size_t)rows * rowbytes);
+
+    if (s_shadow_matches_panel) {
+        memcpy(s_panel_shadow, frame, frame_bytes);
+    }
 }
 
 void display_flush_invalidate(void)
 {
-    s_valid = false;
+    s_shadow_matches_panel = false;
 }

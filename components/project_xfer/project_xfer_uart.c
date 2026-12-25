@@ -1,7 +1,3 @@
-/* Project transfer device transport: the UART0 RX driver and the reader task
- * that splits input into "P>" lines for project_xfer_line() and everything
- * else for the caller's line handler (contract in include/project_xfer.h). */
-
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
@@ -15,29 +11,42 @@
 
 static const char *TAG = "project_xfer";
 
-#define XFER_UART        UART_NUM_0
-#define XFER_RX_BUF      1024
-#define XFER_TASK_STACK  6144
-#define XFER_TASK_PRIO   3
+#define XFER_UART            UART_NUM_0
+#define XFER_RX_BUF_BYTES    1024
+#define XFER_READ_TIMEOUT_MS 100
+#define XFER_TASK_STACK      6144
+#define XFER_TASK_PRIO       3
+#define XFER_TASK_CORE       0
 
-static project_xfer_line_fn s_other = NULL;
+static project_xfer_line_fn s_handle_non_request_line = NULL;
 static bool                 s_started = false;
 
-/* Replies go through printf: raw lines on the console UART, no ESP_LOG
- * prefix, so the host keys on "P<" lines regardless of interleaved logs.
- * Console TX busy-waits on the FIFO (no UART driver on the TX side), so a
- * get's data lines, ~17 ms each at 115200, would keep this task runnable
- * for seconds and starve IDLE0 into the task watchdog; one tick after each
- * lets it run. */
+static bool starts_with(const char *line, const char *prefix)
+{
+    return strncmp(line, prefix, strlen(prefix)) == 0;
+}
+
+static void let_idle_task_feed_watchdog(void)
+{
+    vTaskDelay(1);
+}
+
 static void reply_console(const char *line)
 {
     printf("%s\n", line);
-    if (strncmp(line, "P< d ", 5) == 0) vTaskDelay(1);
+    if (starts_with(line, PROJECT_XFER_DATA_REPLY_PREFIX)) let_idle_task_feed_watchdog();
 }
 
-static bool is_xfer_line(const char *line)
+static void dispatch_line(const char *line, bool truncated)
 {
-    return line[0] == 'P' && line[1] == '>';
+    const bool is_request = starts_with(line, PROJECT_XFER_REQUEST_PREFIX);
+    if (is_request && truncated) {
+        reply_console("P< err line too long");
+    } else if (is_request) {
+        project_xfer_handle_request(line, reply_console);
+    } else if (!truncated && s_handle_non_request_line != NULL) {
+        s_handle_non_request_line(line);
+    }
 }
 
 static void reader_task(void *arg)
@@ -45,52 +54,45 @@ static void reader_task(void *arg)
     (void)arg;
     static char line[PROJECT_XFER_LINE_MAX];
     size_t len = 0;
-    bool overflow = false;
+    bool truncated = false;
 
     for (;;) {
         uint8_t ch;
-        int n = uart_read_bytes(XFER_UART, &ch, 1, pdMS_TO_TICKS(100));
-        if (n != 1) continue;
-        if (ch == '\r') continue;
+        int read_count = uart_read_bytes(XFER_UART, &ch, 1, pdMS_TO_TICKS(XFER_READ_TIMEOUT_MS));
+        if (read_count != 1 || ch == '\r') continue;
         if (ch != '\n') {
             if (len < sizeof(line) - 1) {
                 line[len++] = (char)ch;
             } else {
-                overflow = true;   /* keep line[0..1] for the "P>" test */
+                truncated = true;
             }
             continue;
         }
         line[len] = '\0';
-        if (overflow) {
-            if (is_xfer_line(line)) reply_console("P< err line too long");
-        } else if (is_xfer_line(line)) {
-            project_xfer_line(line, reply_console);
-        } else if (len > 0 && s_other != NULL) {
-            s_other(line);
-        }
+        if (len > 0) dispatch_line(line, truncated);
         len = 0;
-        overflow = false;
+        truncated = false;
     }
 }
 
-esp_err_t project_xfer_init(project_xfer_line_fn other)
+esp_err_t project_xfer_start_uart0_reader(project_xfer_line_fn handle_non_request_line)
 {
     if (s_started) return ESP_ERR_INVALID_STATE;
 
-    /* RX driver only: console TX (logs, replies via printf) keeps using the
-     * default non-driver path; both coexist on UART0. */
-    esp_err_t err = uart_driver_install(XFER_UART, XFER_RX_BUF, 0, 0, NULL, 0);
+    const int no_tx_buffer = 0, no_event_queue = 0, default_intr_flags = 0;
+    esp_err_t err = uart_driver_install(XFER_UART, XFER_RX_BUF_BYTES, no_tx_buffer,
+                                        no_event_queue, NULL, default_intr_flags);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "uart_driver_install failed: %s", esp_err_to_name(err));
         return err;
     }
 
-    s_other = other;
+    s_handle_non_request_line = handle_non_request_line;
     if (xTaskCreatePinnedToCore(reader_task, "uart0_rx",
                                 XFER_TASK_STACK, NULL,
-                                XFER_TASK_PRIO, NULL, 0) != pdPASS) {
+                                XFER_TASK_PRIO, NULL, XFER_TASK_CORE) != pdPASS) {
         uart_driver_delete(XFER_UART);
-        s_other = NULL;
+        s_handle_non_request_line = NULL;
         return ESP_ERR_NO_MEM;
     }
     s_started = true;

@@ -15,7 +15,7 @@ config SEQ_STATE_IN_PSRAM
 	default y
 	help
 		Allocate the sequencer core layer table (s_layers, ~7.5 KB) and the
-		UI mirror state (seq_state, ~7.5 KB) from PSRAM at init instead of
+		UI mirror state (ui_state, ~7.5 KB) from PSRAM at init instead of
 		static internal DRAM, freeing ~15 KB of internal RAM. Accesses run
 		through the data cache; the sequencer tick reads the layer table
 		per block, so disable this if a render-path regression is ever
@@ -413,7 +413,7 @@ config SEQ_DROP_DEFAULT_ENABLED
 		segments of its field; every impact plays a note on the DROP synth
 		and a jackpot crossing one on the SUB synth, as a loop that repeats
 		in sync with the global tempo. The field boots with the layout from
-		drop_params_defaults(): a floor segment under the spawner and one
+		drop_params_file_defaults(): a floor segment under the spawner and one
 		jackpot cell above it in the same column, so an enabled drop sounds
 		without any field editing.
 
@@ -469,7 +469,7 @@ config SEQ_FX_DEFAULT_CHORUS
 		0 = off, 100 = full wet. Adjustable at runtime via the FX menu.
 		Applies to bus 0 (Bus 1 Main); split-off buses start at 0.
 		Note: every AMY built-in Juno patch string overwrites the chorus of
-		the bus it loads onto; synth_ui_fx_reassert() re-imposes this value
+		the bus it loads onto; amy_fx_restore_bus_of_synth() re-imposes this value
 		after each patch load when "Preset FX" is off.
 
 endmenu

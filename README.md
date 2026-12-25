@@ -296,6 +296,16 @@ synth-agnostic (files, TLV container, mount); the serializer that knows the
 instrument model lives in `synth_core/project/`. The user-facing side is the
 Projects page described under [Usage Guide](#projects-menu--projects).
 
+The built-in templates are written at build time by a second copy of the format
+in Python, `components/synth_core/project/templates/amp_codec.py`. Give a new
+field the same place in both: the build compares section versions and some
+constants, not fields.
+
+`components/project_xfer/amp_xfer.py` copies project files to and from the slots
+over the UART0 serial port (`put`, `get`, `ls`). There is no flow control: any
+other client has to wait for the `P<` reply to each line before it sends the
+next, or it can overrun the 1 KB receive buffer.
+
 The `drums` partition feeds AMY's Gamma9001 drum banks: 136 PCM samples
 (TR-909, Linn 9000, MR-12, synthetic and acoustic percussion) as presets
 256-391, on top of the 19-sample TR-808 bank baked into the app. The blob
@@ -530,7 +540,7 @@ cheap heartbeat and the status LED active, so shipping firmware pays effectively
 ### Controls
 
 Buttons are named by their firmware enum (`my_button_id_t`): `MY_BUTTON_0`
-to `MY_BUTTON_3`, the encoder push `MY_BUTTON_ENC`, `MY_BUTTON_SHOULDER` and
+to `MY_BUTTON_3`, the encoder push `MY_BUTTON_ENCODER`, `MY_BUTTON_SHOULDER` and
 the hold-modifier `MY_BUTTON_SHIFT`. Pin assignments are in
 `s_button_gpios[]` in `components/my_buttons/my_buttons.c`.
 
@@ -540,7 +550,7 @@ and button behavior of every screen, overlay and editor) is in
 
 | Control | Description |
 |---|---|
-| Encoder turn / `MY_BUTTON_ENC` | Navigate; click to toggle a step or enter and leave editing |
+| Encoder turn / `MY_BUTTON_ENCODER` | Navigate; click to toggle a step or enter and leave editing |
 | `MY_BUTTON_0` | Tap: cycle active layer. Hold: play / stop. In an editor: tap commits, hold cancels |
 | `MY_BUTTON_1` / `MY_BUTTON_2` (hold + encoder) | Cycle patch / transpose the selected track |
 | `MY_BUTTON_3` | Open / close the menu. In an editor: next editor page |
@@ -860,8 +870,13 @@ With `CONFIG_SYNTH_WIRELESS` the device runs a NimBLE peripheral exposing the
 standard BLE-MIDI service under the name **Amysynth**, so any BLE-MIDI host
 (a DAW's Bluetooth MIDI, a phone app, a hardware controller) can pair and
 play it. Incoming note on/off (with velocity) drive a dedicated **live
-voice** on its own synth slot, independent of the sequencer rows; CC,
-pitch bend and aftertouch are parsed but not yet routed.
+voice** on its own synth slot, independent of the sequencer rows.
+Control changes and program changes are routed by channel: 1 the live voice, 2
+the arp, 3 the drone, 4-7 the layers in order, 10 the first drum layer, 16 the
+row under the mixer cursor. CC 74 sets the cutoff, 71 the resonance, 73 / 75 / 72
+the attack, decay and release, 5 the glide and 7 the mixer level (the only one a
+drum layer takes); a program change loads patch CC 32 x 128 + program. Pitch bend
+and aftertouch are received and ignored.
 
 | Row | Meaning |
 |---|---|

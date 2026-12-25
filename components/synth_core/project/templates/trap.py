@@ -22,7 +22,7 @@ HAT = merge(hits('x.x.x.x.x.x.x.x.', vel=-10),
 CLAP = hits('........x.......', vel=-10)
 
 BASS = line('x.....x..x....x.', [0, 0, 12, 7])
-MOTIF = [69, 72, 76, ARP_REST, 74, 72, ARP_REST, 71]   # A4 C5 E5 - D5 C5 - B4
+MOTIF = [69, 72, 76, ARP_SLOT_REST, 74, 72, ARP_SLOT_REST, 71]   # A4 C5 E5 - D5 C5 - B4
 
 
 def drums():
@@ -48,7 +48,7 @@ def bass808():
 
 
 def melody():
-    return arp(True, P_TRIANGLE, ARP_SLOT, NOTE_DIV_1_8, MOTIF, gate=60,
+    return arp(True, P_TRIANGLE, ARP_SLOT_ORDER, NOTE_DIV_1_8, MOTIF, gate=60,
                quant=ARP_QUANT_GLOBAL, root=57, scale=SCALE,
                amp_env=env(8, 300, 40, 250), flt=filt(FILTER_LPF, 3000, 0.8), amp=0.8)
 

@@ -1,43 +1,39 @@
 #include "sdkconfig.h"
 #if CONFIG_SYNTH_DEV_MENU
 
-/* DEV: KS riff A/B. A fixed six-string Karplus-Strong riff, played two ways
- * so a bare KS string and the device's own melodic voice can be heard on the
- * same hardware:
- *
- *   A - bare strings: six fresh synths, one voice and one KS osc each
- *       (one string per synth), feedback 0.996, amp = velocity, no envelope,
- *       duty 0.50 or 0.37; a string's next note cuts its last one, and nothing
- *       else releases until the tail ends. The synths are the six slots after
- *       the first melodic layer's block, free while only layers 1 and 2 exist.
- *   B - the same notes and timing on the first melodic layer's row synths,
- *       with their live voice (patch, envelope, filter, FX bus). Each note is
- *       released after the layer's gate % of one step at the current BPM, as
- *       the sequencer would; string i plays on row i % rows, so a 4-row layer
- *       needs 2 voices per row for the final six-string strum.
- *
- * Both passes stop the transport and schedule every event on AMY's clock at
- * the press, so nothing runs afterwards. Both render on the melodic bus, so
- * that bus's FX apply to both. */
-
 #include "synth_ui/synth_ui_internal.h"
 #include "synth_ui.h"
 #include "sequencer_core.h"
 #include "synth_slots.h"
+#include "transport_stop.h"
 #include "amy_helpers.h"
 #include "amy.h"
 
-#define RIFF_EIGHTH_MS  220u
-#define RIFF_STRUM_MS   15u
-#define RIFF_TAIL_MS    2600u
-#define RIFF_LEAD_MS    150u     /* scheduling headroom after the press */
-#define RIFF_STRINGS    6u
-#define RIFF_FEEDBACK   0.996f
+#define RIFF_STRINGS            6u
+#define RIFF_EIGHTH_MS          220u
+#define RIFF_STRUM_STEP_MS      15u
+#define RIFF_RING_OUT_MS        2600u
+#define RIFF_SCHEDULE_AHEAD_MS  150u
 
-typedef struct { uint8_t t8; uint8_t string; uint8_t note; float vel; } riff_ev_t;
+#define STRING_FEEDBACK             0.996f
+#define KS_DUTY_AT_BRIDGE           0.5f
+#define PLUCK_ALONG_STRING_FRACTION 0.13f
+#define PLUCK_ALONG_STRING_DUTY     (KS_DUTY_AT_BRIDGE - PLUCK_ALONG_STRING_FRACTION)
 
-/* Riff events: 8th-note offset, string, MIDI note, velocity. */
-static const riff_ev_t s_evs[] = {
+#define SYNTHS_PER_MELODIC_LAYER SEQ_MAX_TRACKS
+
+#define STEPS_PER_BEAT          4u
+#define STEP_MS_AT_1_BPM        (60000u / STEPS_PER_BEAT)
+#define FALLBACK_BPM            120
+
+typedef struct {
+    uint8_t eighth;
+    uint8_t string;
+    uint8_t midi_note;
+    float   velocity;
+} riff_note_t;
+
+static const riff_note_t s_riff[] = {
     { 0, 0, 40, 0.8f }, { 0, 1, 47, 0.8f }, { 0, 2, 52, 0.8f },
     { 2, 3, 55, 0.7f }, { 3, 3, 57, 0.7f }, { 4, 4, 59, 0.7f }, { 5, 3, 55, 0.7f },
     { 6, 0, 40, 0.8f }, { 6, 1, 47, 0.8f }, { 6, 2, 52, 0.8f },
@@ -47,191 +43,205 @@ static const riff_ev_t s_evs[] = {
     { 16, 0, 40, 0.9f }, { 16, 1, 47, 0.9f }, { 16, 2, 52, 0.9f },
     { 16, 3, 55, 0.9f }, { 16, 4, 59, 0.9f }, { 16, 5, 64, 0.9f },
 };
-#define RIFF_NEV (sizeof s_evs / sizeof *s_evs)
+#define RIFF_NOTES (sizeof s_riff / sizeof *s_riff)
 
-static float    s_duty = 0.5f;
-static uint32_t s_busy_until;    /* amy_sysclock() ms; 0 = idle */
+static float    s_pluck_duty = KS_DUTY_AT_BRIDGE;
+static uint32_t s_riff_end_clock_ms;
 
-/* Offset in ms of event i from the riff start: its 8th, plus STRUM per
- * string below it in the same shape (its rank). */
-static uint32_t riff_on_ms(unsigned i)
+static uint32_t note_on_ms(unsigned index)
 {
-    unsigned rank = 0;
-    for (unsigned j = 0; j < i; j++)
-        if (s_evs[j].t8 == s_evs[i].t8) rank++;
-    return (uint32_t)s_evs[i].t8 * RIFF_EIGHTH_MS + rank * RIFF_STRUM_MS;
+    unsigned earlier_in_chord = 0;
+    for (unsigned i = 0; i < index; i++)
+        if (s_riff[i].eighth == s_riff[index].eighth) earlier_in_chord++;
+    return (uint32_t)s_riff[index].eighth * RIFF_EIGHTH_MS + earlier_in_chord * RIFF_STRUM_STEP_MS;
 }
 
-/* Offset of the next note on event i's string, or 0 if it is the last. */
-static uint32_t riff_next_on_ms(unsigned i)
+static bool next_note_on_string_ms(unsigned index, uint32_t *on_ms)
 {
-    for (unsigned j = i + 1; j < RIFF_NEV; j++)
-        if (s_evs[j].string == s_evs[i].string) return riff_on_ms(j);
-    return 0;
+    for (unsigned i = index + 1; i < RIFF_NOTES; i++) {
+        if (s_riff[i].string == s_riff[index].string) {
+            *on_ms = note_on_ms(i);
+            return true;
+        }
+    }
+    return false;
 }
 
-static void riff_note(uint8_t synth, uint8_t note, float vel, uint32_t at)
+static uint32_t riff_length_ms(void)
 {
-    amy_event *e = amy_helpers_event_begin();
-    e->synth     = synth;
-    e->midi_note = note;
-    e->velocity  = vel;
-    e->time      = at;
-    amy_helpers_event_send(e);
+    return (uint32_t)s_riff[RIFF_NOTES - 1].eighth * RIFF_EIGHTH_MS + RIFF_RING_OUT_MS;
 }
 
-static int riff_first_melodic_layer(void)
+static void schedule_velocity(uint8_t synth_id, uint8_t midi_note, float velocity,
+                              uint32_t clock_ms)
 {
-    for (uint8_t li = 0; li < sequencer_core_get_num_layers(); li++)
-        if (sequencer_core_get_layer_type(li) == SEQ_LAYER_MELODIC) return li;
+    amy_event *event = amy_helpers_event_begin();
+    event->synth     = synth_id;
+    event->midi_note = midi_note;
+    event->velocity  = velocity;
+    event->time      = clock_ms;
+    amy_helpers_event_send(event);
+}
+
+static void schedule_note(uint8_t synth_id, const riff_note_t *note,
+                          uint32_t on_clock_ms, uint32_t off_clock_ms)
+{
+    schedule_velocity(synth_id, note->midi_note, note->velocity, on_clock_ms);
+    schedule_velocity(synth_id, note->midi_note, 0.0f, off_clock_ms);
+}
+
+static int first_melodic_layer(void)
+{
+    for (uint8_t layer = 0; layer < sequencer_core_get_num_layers(); layer++)
+        if (sequencer_core_get_layer_type(layer) == SEQ_LAYER_MELODIC) return layer;
     return -1;
+}
+
+static uint8_t first_synth_after_layer_block(uint8_t layer)
+{
+    return (uint8_t)(sequencer_core_get_track_synth(layer, 0) + SYNTHS_PER_MELODIC_LAYER);
 }
 
 bool synth_ui_dev_riff_busy(void)
 {
-    return s_busy_until && !AMY_TIME_GEQ(amy_sysclock(), s_busy_until);
+    return s_riff_end_clock_ms && !AMY_TIME_GEQ(amy_sysclock(), s_riff_end_clock_ms);
 }
 
-/* Stop the transport so the grid does not play over the riff. */
-static void riff_stop_transport(void)
+static void stop_transport(void)
 {
-    if (seq_state.playing) {
-        seq_state.playing = false;
-        sequencer_core_set_playing(false);
-    }
+    if (ui_state.playing) transport_set_playing(false);
 }
 
-float synth_ui_dev_riff_duty(void) { return s_duty; }
+float synth_ui_dev_riff_pluck_duty(void) { return s_pluck_duty; }
 
-void synth_ui_dev_riff_toggle_duty(void)
+void synth_ui_dev_riff_toggle_pluck_duty(void)
 {
-    s_duty = (s_duty > 0.45f) ? 0.37f : 0.5f;
+    s_pluck_duty = s_pluck_duty == KS_DUTY_AT_BRIDGE ? PLUCK_ALONG_STRING_DUTY
+                                                     : KS_DUTY_AT_BRIDGE;
 }
 
-void synth_ui_dev_riff_play_a(void)
+static void turn_synth_into_string(uint8_t synth_id)
 {
-    int li = riff_first_melodic_layer();
-    if (li < 0 || synth_ui_dev_riff_busy()) return;
-    uint8_t base = (uint8_t)(sequencer_core_get_track_synth((uint8_t)li, 0) + SEQ_TRACKS);
-    if (base + RIFF_STRINGS - 1u > SEQ_MAX_SYNTH) return;
-    riff_stop_transport();
+    amy_event *allocate = amy_helpers_event_begin();
+    allocate->synth          = synth_id;
+    allocate->num_voices     = 1;
+    allocate->oscs_per_voice = 1;
+    amy_helpers_event_send(allocate);
 
-    for (uint8_t s = 0; s < RIFF_STRINGS; s++) {
-        amy_event *e = amy_helpers_event_begin();
-        e->synth          = (uint8_t)(base + s);
-        e->num_voices     = 1;
-        e->oscs_per_voice = 1;
-        amy_helpers_event_send(e);
+    amy_event *string = amy_helpers_event_begin();
+    string->synth                  = synth_id;
+    string->osc                    = 0;
+    string->wave                   = KS;
+    string->feedback               = STRING_FEEDBACK;
+    string->freq_coefs[COEF_NOTE]  = 1.0f;
+    string->amp_coefs[COEF_CONST]  = 1.0f;
+    string->amp_coefs[COEF_VEL]    = 1.0f;
+    string->amp_coefs[COEF_EG0]    = 0.0f;
+    string->duty_coefs[COEF_CONST] = s_pluck_duty;
+    amy_helpers_event_send(string);
+}
 
-        e = amy_helpers_event_begin();
-        e->synth                  = (uint8_t)(base + s);
-        e->osc                    = 0;
-        e->wave                   = KS;
-        e->feedback               = RIFF_FEEDBACK;
-        e->freq_coefs[COEF_NOTE]  = 1.0f;
-        /* amp = velocity: the same dB-model gain as a per-note
-         * COEF_CONST = vel with COEF_VEL 0 (amp_combine_controls; a CONST
-         * of 1 adds 0 dB). CONST must stay nonzero: render_osc_wave skips
-         * an osc whose amp CONST is 0. */
-        e->amp_coefs[COEF_CONST]  = 1.0f;
-        e->amp_coefs[COEF_VEL]    = 1.0f;
-        e->amp_coefs[COEF_EG0]    = 0.0f;
-        e->duty_coefs[COEF_CONST] = s_duty;
-        amy_helpers_event_send(e);
+void synth_ui_dev_riff_play_bare_strings(void)
+{
+    int layer = first_melodic_layer();
+    if (layer < 0 || synth_ui_dev_riff_busy()) return;
+    uint8_t first_string_synth = first_synth_after_layer_block((uint8_t)layer);
+    if (first_string_synth + RIFF_STRINGS - 1u > SEQ_LAST_SYNTH) return;
+    stop_transport();
+
+    for (uint8_t string = 0; string < RIFF_STRINGS; string++) {
+        turn_synth_into_string((uint8_t)(first_string_synth + string));
     }
 
-    uint32_t t0 = amy_sysclock() + RIFF_LEAD_MS;
-    uint32_t end = (uint32_t)s_evs[RIFF_NEV - 1].t8 * RIFF_EIGHTH_MS + RIFF_TAIL_MS;
-    for (unsigned i = 0; i < RIFF_NEV; i++) {
-        uint8_t synth = (uint8_t)(base + s_evs[i].string);
-        riff_note(synth, s_evs[i].note, s_evs[i].vel, t0 + riff_on_ms(i));
-        /* A string's next note cuts this one, 1 ms ahead so the voice is free;
-         * the last note on each string rings to the end of the tail. */
-        uint32_t next = riff_next_on_ms(i);
-        riff_note(synth, s_evs[i].note, 0.0f, t0 + (next ? next - 1u : end));
+    uint32_t start_clock_ms = amy_sysclock() + RIFF_SCHEDULE_AHEAD_MS;
+    uint32_t riff_end_ms = riff_length_ms();
+    for (unsigned i = 0; i < RIFF_NOTES; i++) {
+        uint32_t off_ms = riff_end_ms;
+        uint32_t next_on_ms;
+        if (next_note_on_string_ms(i, &next_on_ms)) off_ms = next_on_ms - 1u;
+        schedule_note((uint8_t)(first_string_synth + s_riff[i].string), &s_riff[i],
+                      start_clock_ms + note_on_ms(i), start_clock_ms + off_ms);
     }
-    s_busy_until = t0 + end;
+    s_riff_end_clock_ms = start_clock_ms + riff_end_ms;
 }
 
-void synth_ui_dev_riff_play_b(void)
+static uint32_t layer_gate_ms(uint8_t layer)
 {
-    int li = riff_first_melodic_layer();
-    if (li < 0 || synth_ui_dev_riff_busy()) return;
-    uint8_t rows = sequencer_core_get_layer_tracks((uint8_t)li);
-    if (rows == 0) return;
-    riff_stop_transport();
     uint16_t bpm = seq_get_bpm();
-    if (bpm == 0) bpm = 120;
-    /* One 16th step at the current tempo, held for the layer's gate %, capped
-     * at one step (the riff is a one-step audition). */
-    uint32_t pct = sequencer_core_get_layer_gate_pct((uint8_t)li);
-    if (pct > 100u) pct = 100u;
-    uint32_t gate = 15000u * pct / 100u / bpm;
-    if (gate < 1u) gate = 1u;
-
-    uint32_t t0 = amy_sysclock() + RIFF_LEAD_MS;
-    uint32_t end = (uint32_t)s_evs[RIFF_NEV - 1].t8 * RIFF_EIGHTH_MS + RIFF_TAIL_MS;
-    for (unsigned i = 0; i < RIFF_NEV; i++) {
-        uint8_t synth = sequencer_core_get_track_synth((uint8_t)li,
-                                                       (uint8_t)(s_evs[i].string % rows));
-        uint32_t on = riff_on_ms(i);
-        uint32_t off = on + gate;
-        uint32_t next = riff_next_on_ms(i);
-        if (next && off >= next) off = next - 1u;
-        riff_note(synth, s_evs[i].note, s_evs[i].vel, t0 + on);
-        riff_note(synth, s_evs[i].note, 0.0f, t0 + off);
-    }
-    s_busy_until = t0 + end;
+    if (bpm == 0) bpm = FALLBACK_BPM;
+    uint32_t gate_pct = sequencer_core_get_layer_gate_pct(layer);
+    if (gate_pct > 100u) gate_pct = 100u;
+    uint32_t gate_ms = STEP_MS_AT_1_BPM * gate_pct / 100u / bpm;
+    return gate_ms < 1u ? 1u : gate_ms;
 }
 
-extern uint16_t *voice_to_base_osc;   /* patches.c */
+void synth_ui_dev_riff_play_on_melodic_layer(void)
+{
+    int layer = first_melodic_layer();
+    if (layer < 0 || synth_ui_dev_riff_busy()) return;
+    uint8_t rows = sequencer_core_get_layer_tracks((uint8_t)layer);
+    if (rows == 0) return;
+    stop_transport();
+    uint32_t gate_ms = layer_gate_ms((uint8_t)layer);
 
-/* Every osc of every voice of one synth, as AMY holds it. */
-static void riff_dump_synth(uint8_t slot)
+    uint32_t start_clock_ms = amy_sysclock() + RIFF_SCHEDULE_AHEAD_MS;
+    for (unsigned i = 0; i < RIFF_NOTES; i++) {
+        uint8_t row = (uint8_t)(s_riff[i].string % rows);
+        uint32_t on_ms = note_on_ms(i);
+        uint32_t off_ms = on_ms + gate_ms;
+        uint32_t next_on_ms;
+        if (next_note_on_string_ms(i, &next_on_ms) && off_ms >= next_on_ms) {
+            off_ms = next_on_ms - 1u;
+        }
+        schedule_note(sequencer_core_get_track_synth((uint8_t)layer, row), &s_riff[i],
+                      start_clock_ms + on_ms, start_clock_ms + off_ms);
+    }
+    s_riff_end_clock_ms = start_clock_ms + riff_length_ms();
+}
+
+/* Never under amy_grab_lock(): printing to the UART would stall the render task. */
+static void dump_voice(uint16_t voice)
+{
+    uint16_t base_osc;
+    if (!amy_voice_base_osc(voice, &base_osc)) return;
+    for (uint16_t osc = base_osc; osc < AMY_OSCS && osc_to_voice[osc] == voice; osc++) {
+        print_osc_debug(osc, true);
+        if (synth[osc] != NULL && synth[osc]->dist != NULL)
+            fprintf(stderr, "  voice %u dist stages=%u bits=%u rate=%u\n",
+                    (unsigned)voice, (unsigned)synth[osc]->dist->stages,
+                    (unsigned)synth[osc]->dist->bits, (unsigned)synth[osc]->dist->rate);
+    }
+}
+
+static void dump_synth(uint8_t synth_id)
 {
     uint16_t voices[MAX_VOICES_PER_INSTRUMENT];
-    int nv = instrument_get_num_voices(slot, voices);
-    fprintf(stderr, "synth %u: %d voices, bus %d, level %.3f\n", (unsigned)slot, nv,
-            nv ? instrument_get_bus(slot) : -1,
-            nv ? (double)instrument_get_level(slot) : 0.0);
-    for (int v = 0; v < nv; v++) {
-        uint16_t base = voice_to_base_osc[voices[v]];
-        if (AMY_IS_UNSET(base)) continue;
-        for (uint16_t o = base; o < AMY_OSCS && osc_to_voice[o] == voices[v]; o++) {
-            print_osc_debug(o, true);
-            /* Fields print_osc_debug leaves out: the dist stage (allocated
-             * on first use, NULL until then). */
-            if (synth[o] != NULL && synth[o]->dist != NULL)
-                fprintf(stderr, "  voice %u dist stages=%u bits=%u rate=%u\n",
-                        (unsigned)voices[v], (unsigned)synth[o]->dist->stages,
-                        (unsigned)synth[o]->dist->bits, (unsigned)synth[o]->dist->rate);
-        }
-    }
+    int num_voices = instrument_get_num_voices(synth_id, voices);
+    fprintf(stderr, "synth %u: %d voices, bus %d, level %.3f\n", (unsigned)synth_id, num_voices,
+            num_voices ? instrument_get_bus(synth_id) : -1,
+            num_voices ? (double)instrument_get_level(synth_id) : 0.0);
+    for (int i = 0; i < num_voices; i++) dump_voice(voices[i]);
 }
 
-/* Console dump of AMY's own state for both riffs' synths and the global KS
- * settings, to compare against what the app believes it configured. Reads
- * without amy_queue_lock: holding it through a UART dump would stall the
- * render, and synth[] entries are never freed, so the worst a racing edit
- * does is print a torn value. */
 void synth_ui_dev_riff_dump(void)
 {
     float soft, hard, pick, shape, comb;
     ks_excite_get(&soft, &hard, &pick, &shape, &comb);
     fprintf(stderr, "==== RIFF AMY DUMP ks excite soft=%g hard=%g pick=%g shape=%g comb=%g ====\n",
             (double)soft, (double)hard, (double)pick, (double)shape, (double)comb);
-    int li = riff_first_melodic_layer();
-    if (li >= 0) {
-        uint8_t rows = sequencer_core_get_layer_tracks((uint8_t)li);
-        fprintf(stderr, "-- B: L%d rows\n", li + 1);
-        for (uint8_t r = 0; r < rows; r++)
-            riff_dump_synth(sequencer_core_get_track_synth((uint8_t)li, r));
-        uint8_t base = (uint8_t)(sequencer_core_get_track_synth((uint8_t)li, 0) + SEQ_TRACKS);
+    int layer = first_melodic_layer();
+    if (layer >= 0) {
+        uint8_t rows = sequencer_core_get_layer_tracks((uint8_t)layer);
+        fprintf(stderr, "-- B: L%d rows\n", layer + 1);
+        for (uint8_t row = 0; row < rows; row++)
+            dump_synth(sequencer_core_get_track_synth((uint8_t)layer, row));
+        uint8_t first_string_synth = first_synth_after_layer_block((uint8_t)layer);
         fprintf(stderr, "-- A: strings\n");
-        for (uint8_t s = 0; s < RIFF_STRINGS && base + s <= SEQ_MAX_SYNTH; s++)
-            riff_dump_synth((uint8_t)(base + s));
+        for (uint8_t string = 0;
+             string < RIFF_STRINGS && first_string_synth + string <= SEQ_LAST_SYNTH; string++)
+            dump_synth((uint8_t)(first_string_synth + string));
     }
     fprintf(stderr, "==== RIFF AMY DUMP END ====\n");
 }
 
-#endif /* CONFIG_SYNTH_DEV_MENU */
+#endif

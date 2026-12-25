@@ -1,185 +1,162 @@
 #include "display_dist.h"
+#include "display_draw.h"
+#include "seq_clamp.h"
 #include <math.h>
 #include <stdio.h>
 
-/* Two-panel layout (128x64), geometry deliberately matched to display_lfo.c so
- * the editors read as siblings: left panel a live transfer curve, right column
- * the five parameter rows. All three distortion types are static waveshapers,
- * so the curve IS the effect - the soft knee of CLIP, the fold count of FOLD,
- * the quantization staircase of CRUSH.
- *
- * The curve shows the shaper alone at full wet, against a dotted unity
- * diagonal: Mix is not drawn, so the picture stays still while Mix is swept.
- * CRUSH's sample-hold rate has memory and no transfer-curve form; it is not
- * drawn either. */
-#define DIST_DIV_X      60      /* vertical divider between the two panels */
-#define DIST_RCOL_X     64      /* right-column text x                     */
+#define DIST_DIVIDER_X      60
+#define DIST_ROW_TEXT_X     64
+#define DIST_ROW_RIGHT_X   127
+#define DIST_EDIT_CARET_X  123
 
-/* Curve box: a square-ish plot inside the left panel, centred on its own
- * origin so the identity diagonal runs corner to corner. */
-#define DIST_CV_X0       4      /* left edge of the plot                   */
-#define DIST_CV_HW      25      /* half width in pixels (x = -1 .. +1)     */
-#define DIST_CV_CY      35      /* vertical centre = output 0              */
-#define DIST_CV_HH      19      /* half height in pixels (y = -1 .. +1)    */
+#define DIST_PLOT_LEFT       4
+#define DIST_PLOT_HALF_W    25
+#define DIST_PLOT_CENTER_Y  35
+#define DIST_PLOT_HALF_H    19
+#define DIST_PLOT_TOP       (DIST_PLOT_CENTER_Y - DIST_PLOT_HALF_H)
+#define DIST_PLOT_BOTTOM    (DIST_PLOT_CENTER_Y + DIST_PLOT_HALF_H)
 
+static float hard_limit(float v) { return SEQ_CLAMP_F32(v, -1.0f, 1.0f); }
 
-/* Float mirror of AMY's dist_process() shaping (components/amy/src/filters.c),
- * minus the wet/dry blend - see the file header on why Mix stays out. Kept in
- * float for the display only: the point is the shape, not bit equivalence with
- * the fixed-point render path. */
-static float dist_transfer(const seq_dist_t *d, float x)
+static float dist_pass_clip(float x, float drive)
 {
-    if (d->type == 0) return x;            /* OFF: every stage bypassed */
-
-    /* Enabled stages compose in the engine's fixed clip -> fold -> crush
-     * order, each re-applying drive as its own pre-gain - exactly what the
-     * stacked passes in dist_block do at mix = 1. */
-    float drive = (float)d->drive;
-    float y = x;
-    if (d->type & 1u) {                    /* CLIP: cubic soft knee */
-        float v = y * drive;
-        if (v >  1.0f) v =  1.0f;
-        if (v < -1.0f) v = -1.0f;
-        y = v * (1.0f - v * v * 0.33333334f);
-    }
-    if (d->type & 2u) {                    /* FOLD: triangle wavefolder */
-        float v = y * drive;
-        float w = v + 1.0f;
-        w -= 4.0f * floorf(w * 0.25f);
-        y = 1.0f - fabsf(w - 2.0f);
-    }
-    if (d->type & 4u) {                    /* CRUSH: saturate then quantize */
-        float v = y * drive;
-        if (v >  1.0f) v =  1.0f;
-        if (v < -1.0f) v = -1.0f;
-        /* bits == 0 would make the shift below undefined. Every store path
-         * clamps to >= 1, but the renderer must not depend on that. */
-        if (d->bits >= 1u && d->bits <= 23u) {
-            float qscale = (float)(1u << (d->bits - 1u));
-            v = floorf(v * qscale + 0.5f) / qscale;
-        }
-        y = v;
-    }
-    return y;
+    float v = hard_limit(x * drive);
+    return v * (1.0f - v * v * (1.0f / 3.0f));
 }
 
-static void draw_curve(u8g2_t *u8g2, const seq_dist_t *d)
+static float dist_pass_fold(float x, float drive)
 {
-    const uint8_t cx = DIST_CV_X0 + DIST_CV_HW;
-    const uint8_t y_top = DIST_CV_CY - DIST_CV_HH;
-    const uint8_t y_bot = DIST_CV_CY + DIST_CV_HH;
+    float phase = x * drive + 1.0f;
+    phase -= 4.0f * floorf(phase * 0.25f);
+    return 1.0f - fabsf(phase - 2.0f);
+}
 
-    /* Unity diagonal (y = x), dotted so the curve stays the dominant mark; it
-     * also carries the zero point, so no separate horizontal axis. */
-    for (int i = 0; i <= 2 * DIST_CV_HW; i += 3) {
-        int px = DIST_CV_X0 + i;
-        int py = DIST_CV_CY + DIST_CV_HH - (i * DIST_CV_HH) / DIST_CV_HW;
-        u8g2_DrawPixel(u8g2, px, py);
+static float dist_pass_crush(float x, float drive, uint8_t bits)
+{
+    float v = hard_limit(x * drive);
+    if (bits >= DIST_BITS_MIN && bits < DIST_BITS_MAX) {
+        float steps_per_unit = (float)(1u << (bits - 1u));
+        v = floorf(v * steps_per_unit + 0.5f) / steps_per_unit;
     }
+    return v;
+}
 
-    int prev_x = 0, prev_y = 0;
-    bool have_prev = false;
-    for (int i = 0; i <= 2 * DIST_CV_HW; i++) {
-        float xn = (float)(i - DIST_CV_HW) / (float)DIST_CV_HW;
-        float yn = dist_transfer(d, xn);
+static float engine_dist_block_fully_wet(const seq_dist_t *d, float x)
+{
+    const float drive = (float)d->drive;
+    if (d->stages & SEQ_DIST_STAGE_CLIP)  x = dist_pass_clip(x, drive);
+    if (d->stages & SEQ_DIST_STAGE_FOLD)  x = dist_pass_fold(x, drive);
+    if (d->stages & SEQ_DIST_STAGE_CRUSH) x = dist_pass_crush(x, drive, d->bits);
+    return x;
+}
 
-        /* Clamp into the box rather than letting a folded/boosted value run
-         * off the panel and collide with the divider. */
-        int py = DIST_CV_CY - (int)lrintf(yn * (float)DIST_CV_HH);
-        if (py < (int)y_top) py = y_top;
-        if (py > (int)y_bot) py = y_bot;
-        int px = DIST_CV_X0 + i;
-
-        if (have_prev) u8g2_DrawLine(u8g2, prev_x, prev_y, px, py);
-        else           u8g2_DrawPixel(u8g2, px, py);
-        prev_x = px; prev_y = py; have_prev = true;
+static void draw_dotted_unity_diagonal(u8g2_t *u8g2)
+{
+    for (int i = 0; i <= 2 * DIST_PLOT_HALF_W; i += 3) {
+        u8g2_DrawPixel(u8g2, DIST_PLOT_LEFT + i,
+                       DIST_PLOT_BOTTOM - (i * DIST_PLOT_HALF_H) / DIST_PLOT_HALF_W);
     }
 }
 
-/* Right-column parameter row ("Label  value"), inverted when selected, with a
- * caret at the far right while adjusting. Same shape as the LFO page's row
- * renderer, minus the scroll caret: five rows always fit. */
-static void draw_right_row(u8g2_t *u8g2, uint8_t baseline, const char *text,
-                           bool selected, bool editing)
+static int transfer_curve_row(const seq_dist_t *d, int column)
 {
+    float x = (float)(column - DIST_PLOT_HALF_W) / (float)DIST_PLOT_HALF_W;
+    float y = engine_dist_block_fully_wet(d, x);
+    int row = DIST_PLOT_CENTER_Y - (int)lrintf(y * (float)DIST_PLOT_HALF_H);
+    return SEQ_CLAMP_INT(row, DIST_PLOT_TOP, DIST_PLOT_BOTTOM);
+}
+
+static void draw_transfer_curve(u8g2_t *u8g2, const seq_dist_t *d)
+{
+    int prev_row = transfer_curve_row(d, 0);
+    u8g2_DrawPixel(u8g2, DIST_PLOT_LEFT, prev_row);
+    for (int column = 1; column <= 2 * DIST_PLOT_HALF_W; column++) {
+        int row = transfer_curve_row(d, column);
+        int x = DIST_PLOT_LEFT + column;
+        u8g2_DrawLine(u8g2, x - 1, prev_row, x, row);
+        prev_row = row;
+    }
+}
+
+static void draw_header(u8g2_t *u8g2, const dist_view_t *v)
+{
+    char header[20];
+    if (v->voice_label && v->voice_label[0]) {
+        snprintf(header, sizeof(header), "DIST %s", v->voice_label);
+    } else {
+        snprintf(header, sizeof(header), "DIST L%u T%u%s",
+                 v->layer_idx + 1u, v->track_idx + 1u, v->settings_source_badge);
+    }
+    u8g2_SetFont(u8g2, u8g2_font_6x10_tf);
+    u8g2_DrawStr(u8g2, 1, 10, header);
+    u8g2_DrawHLine(u8g2, 0, 13, DISPLAY_WIDTH);
+}
+
+static void format_field(char *out, size_t out_size, const seq_dist_t *d, uint8_t field)
+{
+    out[0] = '\0';
+    switch (field) {
+        case DIST_FLD_TYPE:
+            snprintf(out, out_size, "Type: %s", seq_dist_stage_label(d->stages));
+            break;
+        case DIST_FLD_DRIVE:
+            snprintf(out, out_size, "Drive: %u", (unsigned)d->drive);
+            break;
+        case DIST_FLD_BITS:
+            if (d->bits >= DIST_BITS_MAX) snprintf(out, out_size, "Bits: --");
+            else snprintf(out, out_size, "Bits: %u", (unsigned)d->bits);
+            break;
+        case DIST_FLD_RATE:
+            if (d->rate <= DIST_RATE_MIN) snprintf(out, out_size, "Rate: --");
+            else snprintf(out, out_size, "Rate: %u", (unsigned)d->rate);
+            break;
+        case DIST_FLD_MIX:
+            snprintf(out, out_size, "Mix: %u%%", (unsigned)d->mix);
+            break;
+    }
+}
+
+static bool field_has_no_effect(const seq_dist_t *d, uint8_t field)
+{
+    const bool crush_only = field == DIST_FLD_BITS || field == DIST_FLD_RATE;
+    return crush_only && !(d->stages & SEQ_DIST_STAGE_CRUSH);
+}
+
+static void draw_field_row(u8g2_t *u8g2, const dist_view_t *v, uint8_t field, uint8_t baseline)
+{
+    const bool selected = v->cursor == field;
+    char text[16];
+    format_field(text, sizeof(text), &v->dist, field);
+
     if (selected) {
-        u8g2_SetDrawColor(u8g2, 1);
-        u8g2_DrawBox(u8g2, DIST_DIV_X + 1, baseline - 7, 127 - DIST_DIV_X, 9);
-        u8g2_SetDrawColor(u8g2, 0);
+        u8g2_SetDrawColor(u8g2, DRAW_COLOR_SET);
+        u8g2_DrawBox(u8g2, DIST_DIVIDER_X + 1, baseline - 7, DIST_ROW_RIGHT_X - DIST_DIVIDER_X, 9);
+        u8g2_SetDrawColor(u8g2, DRAW_COLOR_CLEAR);
     }
-    u8g2_DrawStr(u8g2, DIST_RCOL_X, baseline, text);
-    if (selected && editing) {
-        u8g2_DrawBox(u8g2, 123, baseline - 6, 3, 6);
+    u8g2_DrawStr(u8g2, DIST_ROW_TEXT_X, baseline, text);
+    if (selected && v->editing) {
+        u8g2_DrawBox(u8g2, DIST_EDIT_CARET_X, baseline - 6, 3, 6);
     }
-    if (selected) u8g2_SetDrawColor(u8g2, 1);
+    if (field_has_no_effect(&v->dist, field)) {
+        const uint8_t strike_y = baseline - 3;
+        u8g2_SetDrawColor(u8g2, selected ? DRAW_COLOR_CLEAR : DRAW_COLOR_SET);
+        u8g2_DrawHLine(u8g2, DIST_ROW_TEXT_X, strike_y, u8g2_GetStrWidth(u8g2, text));
+        u8g2_SetDrawColor(u8g2, DRAW_COLOR_SET);
+    }
+    if (selected) u8g2_SetDrawColor(u8g2, DRAW_COLOR_SET);
 }
 
 void dist_view_draw(u8g2_t *u8g2, const dist_view_t *v)
 {
-    const seq_dist_t *d = &v->dist;
+    static const uint8_t row_baseline[DIST_FLD_COUNT] = { 22, 31, 39, 47, 55 };
 
-    /* ── Header bar ── */
-    u8g2_SetFont(u8g2, u8g2_font_6x10_tf);
-    char hdr[20];
-    if (v->target_label && v->target_label[0]) {
-        snprintf(hdr, sizeof(hdr), "DIST %s", v->target_label);
-    } else {
-        snprintf(hdr, sizeof(hdr), "DIST L%u T%u%s",
-                 v->layer_idx + 1u, v->track_idx + 1u, v->src_badge);
-    }
-    u8g2_DrawStr(u8g2, 1, 10, hdr);
-    u8g2_DrawHLine(u8g2, 0, 13, 128);
-    u8g2_DrawVLine(u8g2, DIST_DIV_X, 15, 42);
+    draw_header(u8g2, v);
+    u8g2_DrawVLine(u8g2, DIST_DIVIDER_X, DISPLAY_HEADER_LINE_Y, 42);
+    draw_dotted_unity_diagonal(u8g2);
+    draw_transfer_curve(u8g2, &v->dist);
 
-    /* ── Left panel: live transfer curve ── */
-    draw_curve(u8g2, d);
-
-    /* ── Right panel: the five parameter rows ──
-     * Same slot pitch as the LFO page; DIST_FLD_COUNT == the slot count, so
-     * there is nothing to scroll and no edge carets. */
     u8g2_SetFont(u8g2, u8g2_font_5x7_tr);
-    static const uint8_t slot_y[DIST_FLD_COUNT] = { 22, 31, 39, 47, 55 };
-    /* Full labels fit: the widest row, "Type: CRUSH", is 11 glyphs of the 5 px
-     * font = 55 px from DIST_RCOL_X, ending at x=118, clear of the adjust caret
-     * at x=123. Keep new value strings inside that budget. */
-    char buf[16];
-
-    for (uint8_t f = 0; f < DIST_FLD_COUNT; f++) {
-        bool sel = (v->cursor == f);
-        switch (f) {
-            case DIST_FLD_TYPE:
-                snprintf(buf, sizeof(buf), "Type: %s", seq_dist_stage_label(d->type));
-                break;
-            case DIST_FLD_DRIVE:
-                snprintf(buf, sizeof(buf), "Drive: %u", (unsigned)d->drive);
-                break;
-            case DIST_FLD_BITS:
-                /* 24 is the no-op ceiling (AMY samples are s8.23), so name it
-                 * rather than showing a number that quietly does nothing. */
-                if (d->bits >= DIST_BITS_MAX) snprintf(buf, sizeof(buf), "Bits: --");
-                else snprintf(buf, sizeof(buf), "Bits: %u", (unsigned)d->bits);
-                break;
-            case DIST_FLD_RATE:
-                if (d->rate <= 1u) snprintf(buf, sizeof(buf), "Rate: --");
-                else snprintf(buf, sizeof(buf), "Rate: %u", (unsigned)d->rate);
-                break;
-            case DIST_FLD_MIX:
-                snprintf(buf, sizeof(buf), "Mix: %u%%", (unsigned)d->mix);
-                break;
-            default:
-                buf[0] = '\0';
-                break;
-        }
-        draw_right_row(u8g2, slot_y[f], buf, sel, v->editing);
-
-        /* BITS and RATE only exist for CRUSH; strike them through while the
-         * crush stage is off rather than hiding them - the values persist and
-         * re-arm the moment it comes back, matching the WOBBLE rows. */
-        if (!(d->type & 4u) && (f == DIST_FLD_BITS || f == DIST_FLD_RATE)) {
-            u8g2_SetDrawColor(u8g2, sel ? 0 : 1);
-            u8g2_DrawHLine(u8g2, DIST_RCOL_X, (uint8_t)(slot_y[f] - 3),
-                           u8g2_GetStrWidth(u8g2, buf));
-            u8g2_SetDrawColor(u8g2, 1);
-        }
+    for (uint8_t field = 0; field < DIST_FLD_COUNT; field++) {
+        draw_field_row(u8g2, v, field, row_baseline[field]);
     }
 }

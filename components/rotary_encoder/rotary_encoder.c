@@ -14,40 +14,58 @@ typedef struct rotary_encoder_s {
     bool pcnt_started;
 } rotary_encoder_t;
 
-static esp_err_t rotary_encoder_create_unit(pcnt_unit_handle_t *unit, int32_t low_limit, int32_t high_limit)
+static esp_err_t count_all_four_edges(pcnt_channel_handle_t chan_a, pcnt_channel_handle_t chan_b)
 {
-    ESP_RETURN_ON_FALSE(unit != NULL, ESP_ERR_INVALID_ARG, TAG, "unit pointer is null");
+    esp_err_t ret = pcnt_channel_set_edge_action(chan_a,
+        PCNT_CHANNEL_EDGE_ACTION_DECREASE, PCNT_CHANNEL_EDGE_ACTION_INCREASE);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "pcnt_channel_set_edge_action A failed: %s", esp_err_to_name(ret));
+        return ret;
+    }
 
-    pcnt_unit_config_t unit_config = {
-        .low_limit = low_limit,
-        .high_limit = high_limit,
-    };
+    ret = pcnt_channel_set_level_action(chan_a,
+        PCNT_CHANNEL_LEVEL_ACTION_KEEP, PCNT_CHANNEL_LEVEL_ACTION_INVERSE);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "pcnt_channel_set_level_action A failed: %s", esp_err_to_name(ret));
+        return ret;
+    }
 
-    return pcnt_new_unit(&unit_config, unit);
+    ret = pcnt_channel_set_edge_action(chan_b,
+        PCNT_CHANNEL_EDGE_ACTION_INCREASE, PCNT_CHANNEL_EDGE_ACTION_DECREASE);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "pcnt_channel_set_edge_action B failed: %s", esp_err_to_name(ret));
+        return ret;
+    }
+
+    ret = pcnt_channel_set_level_action(chan_b,
+        PCNT_CHANNEL_LEVEL_ACTION_KEEP, PCNT_CHANNEL_LEVEL_ACTION_INVERSE);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "pcnt_channel_set_level_action B failed: %s", esp_err_to_name(ret));
+        return ret;
+    }
+    return ESP_OK;
 }
 
-static esp_err_t rotary_encoder_create_channels(pcnt_unit_handle_t unit, gpio_num_t pin_a, gpio_num_t pin_b,
-                                                 pcnt_channel_handle_t *out_chan_a, pcnt_channel_handle_t *out_chan_b)
+static esp_err_t create_quadrature_channels(pcnt_unit_handle_t unit, gpio_num_t pin_a, gpio_num_t pin_b,
+                                            pcnt_channel_handle_t *out_chan_a, pcnt_channel_handle_t *out_chan_b)
 {
-    pcnt_channel_handle_t chan_a = NULL;
-    pcnt_channel_handle_t chan_b = NULL;
-
-    pcnt_chan_config_t chan_a_config = {
+    const pcnt_chan_config_t chan_a_config = {
         .edge_gpio_num = pin_a,
         .level_gpio_num = pin_b,
     };
-
-    pcnt_chan_config_t chan_b_config = {
+    const pcnt_chan_config_t chan_b_config = {
         .edge_gpio_num = pin_b,
         .level_gpio_num = pin_a,
     };
 
+    pcnt_channel_handle_t chan_a = NULL;
     esp_err_t ret = pcnt_new_channel(unit, &chan_a_config, &chan_a);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "pcnt_new_channel A failed: %s", esp_err_to_name(ret));
         return ret;
     }
 
+    pcnt_channel_handle_t chan_b = NULL;
     ret = pcnt_new_channel(unit, &chan_b_config, &chan_b);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "pcnt_new_channel B failed: %s", esp_err_to_name(ret));
@@ -55,42 +73,40 @@ static esp_err_t rotary_encoder_create_channels(pcnt_unit_handle_t unit, gpio_nu
         return ret;
     }
 
-    ret = pcnt_channel_set_edge_action(chan_a,
-        PCNT_CHANNEL_EDGE_ACTION_DECREASE, PCNT_CHANNEL_EDGE_ACTION_INCREASE);
+    ret = count_all_four_edges(chan_a, chan_b);
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "pcnt_channel_set_edge_action A failed: %s", esp_err_to_name(ret));
-        goto err_cleanup;
-    }
-
-    ret = pcnt_channel_set_level_action(chan_a,
-        PCNT_CHANNEL_LEVEL_ACTION_KEEP, PCNT_CHANNEL_LEVEL_ACTION_INVERSE);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "pcnt_channel_set_level_action A failed: %s", esp_err_to_name(ret));
-        goto err_cleanup;
-    }
-
-    ret = pcnt_channel_set_edge_action(chan_b,
-        PCNT_CHANNEL_EDGE_ACTION_INCREASE, PCNT_CHANNEL_EDGE_ACTION_DECREASE);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "pcnt_channel_set_edge_action B failed: %s", esp_err_to_name(ret));
-        goto err_cleanup;
-    }
-
-    ret = pcnt_channel_set_level_action(chan_b,
-        PCNT_CHANNEL_LEVEL_ACTION_KEEP, PCNT_CHANNEL_LEVEL_ACTION_INVERSE);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "pcnt_channel_set_level_action B failed: %s", esp_err_to_name(ret));
-        goto err_cleanup;
+        pcnt_del_channel(chan_a);
+        pcnt_del_channel(chan_b);
+        return ret;
     }
 
     *out_chan_a = chan_a;
     *out_chan_b = chan_b;
     return ESP_OK;
+}
 
-err_cleanup:
-    pcnt_del_channel(chan_a);
-    pcnt_del_channel(chan_b);
-    return ret;
+static esp_err_t start_from_zero(rotary_encoder_t *encoder)
+{
+    esp_err_t ret = pcnt_unit_enable(encoder->pcnt_unit);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "pcnt_unit_enable failed: %s", esp_err_to_name(ret));
+        return ret;
+    }
+    encoder->pcnt_enabled = true;
+
+    ret = pcnt_unit_clear_count(encoder->pcnt_unit);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "pcnt_unit_clear_count failed: %s", esp_err_to_name(ret));
+        return ret;
+    }
+
+    ret = pcnt_unit_start(encoder->pcnt_unit);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "pcnt_unit_start failed: %s", esp_err_to_name(ret));
+        return ret;
+    }
+    encoder->pcnt_started = true;
+    return ESP_OK;
 }
 
 rotary_encoder_config_t rotary_encoder_default_config(gpio_num_t pin_a, gpio_num_t pin_b)
@@ -98,8 +114,8 @@ rotary_encoder_config_t rotary_encoder_default_config(gpio_num_t pin_a, gpio_num
     rotary_encoder_config_t config = {
         .pin_a = pin_a,
         .pin_b = pin_b,
-        .high_limit = ROTARY_ENCODER_DEFAULT_HIGH_LIMIT,
-        .low_limit = ROTARY_ENCODER_DEFAULT_LOW_LIMIT,
+        .resets_to_zero_at_high = ROTARY_ENCODER_DEFAULT_RESET_AT_HIGH,
+        .resets_to_zero_at_low = ROTARY_ENCODER_DEFAULT_RESET_AT_LOW,
         .glitch_filter_ns = ROTARY_ENCODER_DEFAULT_GLITCH_NS,
     };
     return config;
@@ -115,50 +131,47 @@ esp_err_t rotary_encoder_new_with_config(const rotary_encoder_config_t *config, 
 
     esp_err_t ret = ESP_FAIL;
 
-    /* validate pins */
     if (!GPIO_IS_VALID_GPIO(config->pin_a) || !GPIO_IS_VALID_GPIO(config->pin_b)) {
         ESP_LOGE(TAG, "invalid GPIO pins: A=%d B=%d", config->pin_a, config->pin_b);
         ret = ESP_ERR_INVALID_ARG;
-        goto err;
+        goto destroy_encoder;
     }
 
-    ret = rotary_encoder_create_unit(&encoder->pcnt_unit, config->low_limit, config->high_limit);
+    const pcnt_unit_config_t unit_config = {
+        .low_limit = config->resets_to_zero_at_low,
+        .high_limit = config->resets_to_zero_at_high,
+    };
+    ret = pcnt_new_unit(&unit_config, &encoder->pcnt_unit);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "pcnt unit create failed: %s", esp_err_to_name(ret));
-        goto err;
+        goto destroy_encoder;
     }
 
     if (config->glitch_filter_ns > 0) {
-        pcnt_glitch_filter_config_t filter_config = {
+        const pcnt_glitch_filter_config_t filter_config = {
             .max_glitch_ns = config->glitch_filter_ns,
         };
         ret = pcnt_unit_set_glitch_filter(encoder->pcnt_unit, &filter_config);
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "pcnt set glitch filter failed: %s", esp_err_to_name(ret));
-            goto err;
+            goto destroy_encoder;
         }
     }
 
-    ret = rotary_encoder_create_channels(encoder->pcnt_unit, config->pin_a, config->pin_b,
-                                         &encoder->chan_a, &encoder->chan_b);
+    ret = create_quadrature_channels(encoder->pcnt_unit, config->pin_a, config->pin_b,
+                                     &encoder->chan_a, &encoder->chan_b);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "create_channels failed: %s", esp_err_to_name(ret));
-        goto err;
+        goto destroy_encoder;
     }
 
-    ret = pcnt_unit_enable(encoder->pcnt_unit);
-    if (ret != ESP_OK) { ESP_LOGE(TAG, "pcnt_unit_enable failed: %s", esp_err_to_name(ret)); goto err; }
-    encoder->pcnt_enabled = true;
-    ret = pcnt_unit_clear_count(encoder->pcnt_unit);
-    if (ret != ESP_OK) { ESP_LOGE(TAG, "pcnt_unit_clear_count failed: %s", esp_err_to_name(ret)); goto err; }
-    ret = pcnt_unit_start(encoder->pcnt_unit);
-    if (ret != ESP_OK) { ESP_LOGE(TAG, "pcnt_unit_start failed: %s", esp_err_to_name(ret)); goto err; }
-    encoder->pcnt_started = true;
+    ret = start_from_zero(encoder);
+    if (ret != ESP_OK) goto destroy_encoder;
 
     *out_handle = encoder;
     return ESP_OK;
 
-err:
+destroy_encoder:
     rotary_encoder_delete(encoder);
     return ret;
 }

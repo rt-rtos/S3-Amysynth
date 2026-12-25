@@ -1,5 +1,6 @@
 #include "sdkconfig.h"
 #include "synth_ui/synth_ui_internal.h"
+#include "synth_ui/ui_turn.h"
 #include "synth_ui.h"
 #include "sequencer_core.h"
 #include "arp_core.h"
@@ -7,7 +8,6 @@
 #include "custompatches/clip_player.h"
 #include "quantizer.h"
 #include "amy_fx.h"
-#include "seq_clamp.h"
 #include "transport_stop.h"
 #if CONFIG_SYNTH_PROJECT_STORE
 #include "project_fs.h"
@@ -17,550 +17,678 @@
 #endif
 #include "esp_log.h"
 #include <stdio.h>
-#include <string.h>
+
+#define PITCH_CLASSES      12
+#define MIDI_NOTE_C4       60
+#define MASTER_VOLUME_STEP 0.05f
 
 static const char *TAG = "synth_ui";
 
-/* ════════════════════════════════════════════════════════════════════════
- *  MENU OVERLAY
- * ════════════════════════════════════════════════════════════════════════
- * A small modal list. Items are either ACTIONS (run on click) or VALUE items
- * (click to enter editing, encoder changes the value, click to exit). The model
- * is a static table; values are read/written live from sequencer_core, arp_core
- * and the per-bus FX caches.
- *
- * This file owns the page state (main list plus the sub-pages dived into from
- * it) and routes encoder/button input to the active page; every page shares
- * seq_state.menu_cursor/menu_editing. */
+static const bool NOT_EDITING_AFTER_CLICK = false;
 
 typedef enum {
-    MI_TRANSPORT,         /* first row: the Play/Stop toggle */
+    MENU_PAGE_MAIN = 0,
+    MENU_PAGE_LAYER,
+    MENU_PAGE_LAYER_UNISON,
+    MENU_PAGE_LAYER_PCM,
+    MENU_PAGE_FX_HUB,
+    MENU_PAGE_FX_BUS,
+    MENU_PAGE_DYNAMICS,
+    MENU_PAGE_SETTINGS,
+    MENU_PAGE_PROJECTS,
+    MENU_PAGE_CHORDS,
+    MENU_PAGE_BOUNCE,
+    MENU_PAGE_PROG_GEN,
+    MENU_PAGE_WIRELESS,
+    MENU_PAGE_COUNT
+} menu_page_id_t;
+
+typedef struct {
+    const char             *fixed_title;
+    const char             *(*title)(void);
+    uint8_t                 (*row_count)(void);
+    const menu_item_view_t *(*build_rows)(void);
+    bool                    (*row_is_back)(uint8_t row);
+    void                    (*go_back)(void);
+    bool                    (*click_row)(uint8_t row);
+    void                    (*edit_row)(uint8_t row, int delta);
+    void                    (*reset)(void);
+    bool                     resets_on_reopen;
+} menu_page_t;
+
+static const menu_page_t MENU_PAGES[MENU_PAGE_COUNT];
+
+typedef enum {
+    MAIN_ROW_TRANSPORT = 0,
 #if CONFIG_SYNTH_DEV_MENU
-    MI_DEV,               /* DEV menu (temporary controls) */
+    MAIN_ROW_DEV,
 #endif
-    MI_LAYER_MENU,        /* dive row: everything scoped to the active layer.
-                           * Near the top: the most-visited page (mute/solo). */
-    MI_SCREEN_SEQ,
-    MI_SCREEN_MIXER,
-    MI_SCREEN_ARP,
-    MI_SCREEN_DROP,
-    MI_SCREEN_DRONE,
-    MI_SCREEN_PROG,
+    MAIN_ROW_LAYER,
+    MAIN_ROW_SCREEN_SEQ,
+    MAIN_ROW_SCREEN_MIXER,
+    MAIN_ROW_SCREEN_ARP,
+    MAIN_ROW_SCREEN_DROP,
+    MAIN_ROW_SCREEN_DRONE,
+    MAIN_ROW_SCREEN_PROG,
 #if CONFIG_SYNTH_CUSTOM_FM
-    MI_SCREEN_FM,
+    MAIN_ROW_SCREEN_FM,
 #endif
 #if CONFIG_SYNTH_CUSTOM_WT
-    MI_SCREEN_WT,
+    MAIN_ROW_SCREEN_WT,
 #endif
-    MI_BPM,
-    MI_QUANT_ENABLED,
-    MI_QUANT_SCALE,
-    MI_QUANT_ROOT,
-    MI_ARP_ENABLED,
-    MI_DRONE_ENABLED,
-    MI_DRUM_ENGINE,
-    MI_ADD_LAYER,
-    MI_REMOVE_LAYER,
-    MI_CHORDS,
-    MI_BOUNCE,
-    MI_PROGGEN,
-    MI_FX_MENU,
-    MI_SETTINGS,
+    MAIN_ROW_BPM,
+    MAIN_ROW_QUANT_ENABLED,
+    MAIN_ROW_QUANT_SCALE,
+    MAIN_ROW_QUANT_ROOT,
+    MAIN_ROW_ARP_ENABLED,
+    MAIN_ROW_DRONE_ENABLED,
+    MAIN_ROW_DRUM_BANK,
+    MAIN_ROW_ADD_LAYER,
+    MAIN_ROW_REMOVE_LAYER,
+    MAIN_ROW_CHORDS,
+    MAIN_ROW_BOUNCE,
+    MAIN_ROW_PROG_GEN,
+    MAIN_ROW_FX,
+    MAIN_ROW_SETTINGS,
 #if CONFIG_SYNTH_PROJECT_STORE
-    MI_PROJECTS,
+    MAIN_ROW_PROJECTS,
 #endif
 #if CONFIG_SYNTH_WIRELESS
-    MI_WIRELESS,
+    MAIN_ROW_WIRELESS,
 #endif
-    MI_VOLUME,
-    MI_COUNT
-} menu_item_id_t;
+    MAIN_ROW_VOLUME,
+    MAIN_ROW_COUNT
+} main_row_t;
 
-static menu_item_view_t s_menu_items[MI_COUNT];
-
-/* Page state: false = main list, true = the FX hub (one row per AMY bus). The
- * main-page cursor is parked here while the hub is open so Back restores it. */
-static bool    s_fx_page = false;
-static uint8_t s_main_cursor = 0;
-/* The per-bus FX page is the hub's sub-page; it parks the hub cursor so Back
- * lands on the bus row it came from. */
-static bool    s_fxbus_page = false;
-static uint8_t s_fxhub_cursor = 0;
-/* The Dynamics page is the hub's other sub-page (item model in
- * ui_screen_dyn.c); Back lands on its hub row through s_fxhub_cursor. */
-static bool    s_dyn_page = false;
-/* Settings page (item model in ui_screen_settings.c). */
-static bool    s_settings_page = false;
-/* Per-layer page (item model in ui_screen_layermenu.c). */
-static bool    s_layer_page = false;
-/* The Layer page's sub-pages (item model in ui_screen_layer_sub.c). Back
- * lands on the dive row by id, since the Layer page's row list is dynamic. */
-static bool    s_layer_uni_page = false;
-static bool    s_layer_pcm_page = false;
-#if CONFIG_SYNTH_PROJECT_STORE
-static bool    s_projects_page = false;
-#endif
-/* Chord-preset editor page (item model in ui_screen_chords.c). */
-static bool    s_chords_page = false;
-/* Loop-bounce page (item model in ui_screen_bounce.c). */
-static bool    s_bounce_page = false;
-/* Progression-generator page (item model in ui_screen_proggen.c). */
-static bool    s_proggen_page = false;
-#if CONFIG_SYNTH_WIRELESS
-/* BLE MIDI session page (item model in ui_screen_wireless.c). */
-static bool    s_wireless_page = false;
-#endif
-
-/* Title for the menu overlay's header bar (drawn by ui_view_resolve.c). */
-const char *menu_page_title(void)
-{
-    if (s_layer_page) return layermenu_menu_title();
-    if (s_layer_uni_page) return layer_uni_menu_title();
-    if (s_layer_pcm_page) return layer_pcm_menu_title();
-    if (s_fxbus_page) return fx_menu_title();
-    if (s_dyn_page) return "DYNAMICS";
-    if (s_fx_page) return "GLOBAL FX";
-    if (s_settings_page) return "SETTINGS";
-#if CONFIG_SYNTH_PROJECT_STORE
-    if (s_projects_page) return "PROJECTS";
-#endif
-    if (s_chords_page) return chords_menu_title();
-    if (s_bounce_page) return bounce_menu_title();
-    if (s_proggen_page) return proggen_menu_title();
-#if CONFIG_SYNTH_WIRELESS
-    if (s_wireless_page) return "WIRELESS";
-#endif
-    return "MENU";
-}
-
-/* True while the overlay is showing the Bounce page; the page's redraw pump
- * runs only then (see bounce_menu_service). */
-bool menu_bounce_page_open(void)
-{
-    return seq_state.menu_open && s_bounce_page;
-}
-
-/* True while the overlay is showing its Wireless page. The editors bind to the
- * live-play voice on this, since the page is not a ui_mode. It stays true while
- * an editor draws over the overlay (the menu is still open underneath), which
- * is what makes the filter tab and the editor cycle route to the same target as
- * the ADSR tab. Defined unconditionally so callers need no build-time guard. */
-bool synth_ui_wireless_page_is_open(void)
-{
-#if CONFIG_SYNTH_WIRELESS
-    return seq_state.menu_open && s_wireless_page;
-#else
-    return false;
-#endif
-}
-
-/* Format the current value of each menu item into the flat view array. */
-void menu_build_view(menu_view_t *out)
-{
-    if (s_layer_page) {
-        out->items   = layermenu_menu_build_items();
-        out->count   = layermenu_menu_item_count();
-        /* Clamped on the view only: this path must stay side-effect-free, and
-         * the row list shrinks when the last solo is cleared elsewhere. The
-         * input handlers pull seq_state.menu_cursor itself back into range. */
-        out->cursor  = (seq_state.menu_cursor < out->count)
-                       ? seq_state.menu_cursor : (uint8_t)(out->count - 1u);
-        out->editing = seq_state.menu_editing;
-        return;
-    }
-    if (s_layer_uni_page) {
-        out->items   = layer_uni_menu_build_items();
-        out->count   = layer_uni_menu_item_count();
-        out->cursor  = seq_state.menu_cursor;
-        out->editing = seq_state.menu_editing;
-        return;
-    }
-    if (s_layer_pcm_page) {
-        out->items   = layer_pcm_menu_build_items();
-        out->count   = layer_pcm_menu_item_count();
-        out->cursor  = seq_state.menu_cursor;
-        out->editing = seq_state.menu_editing;
-        return;
-    }
-    if (s_fxbus_page) {
-        out->items   = fx_menu_build_items();
-        out->count   = fx_menu_item_count();
-        out->cursor  = seq_state.menu_cursor;
-        out->editing = seq_state.menu_editing;
-        return;
-    }
-    if (s_dyn_page) {
-        out->items   = dyn_menu_build_items();
-        out->count   = dyn_menu_item_count();
-        out->cursor  = seq_state.menu_cursor;
-        out->editing = seq_state.menu_editing;
-        return;
-    }
-    if (s_fx_page) {
-        out->items   = fxhub_build_items();
-        out->count   = fxhub_item_count();
-        out->cursor  = seq_state.menu_cursor;
-        out->editing = seq_state.menu_editing;
-        return;
-    }
-    if (s_settings_page) {
-        out->items   = settings_menu_build_items();
-        out->count   = settings_menu_item_count();
-        out->cursor  = seq_state.menu_cursor;
-        out->editing = seq_state.menu_editing;
-        return;
-    }
-#if CONFIG_SYNTH_PROJECT_STORE
-    if (s_projects_page) {
-        out->items   = projects_menu_build_items();
-        out->count   = projects_menu_item_count();
-        out->cursor  = seq_state.menu_cursor;
-        out->editing = seq_state.menu_editing;
-        return;
-    }
-#endif
-    if (s_chords_page) {
-        out->items   = chords_menu_build_items();
-        out->count   = chords_menu_item_count();
-        out->cursor  = seq_state.menu_cursor;
-        out->editing = seq_state.menu_editing;
-        return;
-    }
-    if (s_bounce_page) {
-        out->items   = bounce_menu_build_items();
-        out->count   = bounce_menu_item_count();
-        out->cursor  = seq_state.menu_cursor;
-        out->editing = seq_state.menu_editing;
-        return;
-    }
-    if (s_proggen_page) {
-        out->items   = proggen_menu_build_items();
-        out->count   = proggen_menu_item_count();
-        out->cursor  = seq_state.menu_cursor;
-        out->editing = seq_state.menu_editing;
-        return;
-    }
-#if CONFIG_SYNTH_WIRELESS
-    if (s_wireless_page) {
-        out->items   = wireless_menu_build_items();
-        out->count   = wireless_menu_item_count();
-        out->cursor  = seq_state.menu_cursor;
-        out->editing = seq_state.menu_editing;
-        return;
-    }
-#endif
-
-    for (int i = 0; i < MI_COUNT; i++) {
-        s_menu_items[i].value[0] = '\0';
-    }
-
-    snprintf(s_menu_items[MI_TRANSPORT].label, MENU_LABEL_LEN, "%s",
-             !seq_state.playing ? "Play"
-             : transport_stop_is_armed() ? "Stop.." : "Stop");
+static const char *const MAIN_ROW_LABELS[MAIN_ROW_COUNT] = {
+    [MAIN_ROW_TRANSPORT]     = "Play",
 #if CONFIG_SYNTH_DEV_MENU
-    snprintf(s_menu_items[MI_DEV].label, MENU_LABEL_LEN, "DEV");
+    [MAIN_ROW_DEV]           = "DEV",
 #endif
-    snprintf(s_menu_items[MI_SCREEN_SEQ].label, MENU_LABEL_LEN, "Sequencer");
-    snprintf(s_menu_items[MI_SCREEN_MIXER].label, MENU_LABEL_LEN, "Mixer");
-    snprintf(s_menu_items[MI_SCREEN_ARP].label, MENU_LABEL_LEN, "Arpeggiator");
-    snprintf(s_menu_items[MI_SCREEN_DROP].label, MENU_LABEL_LEN, "Ball Drop");
-    snprintf(s_menu_items[MI_SCREEN_DRONE].label, MENU_LABEL_LEN, "Drones");
-    snprintf(s_menu_items[MI_SCREEN_PROG].label, MENU_LABEL_LEN, "Progression");
+    [MAIN_ROW_LAYER]         = "Layer",
+    [MAIN_ROW_SCREEN_SEQ]    = "Sequencer",
+    [MAIN_ROW_SCREEN_MIXER]  = "Mixer",
+    [MAIN_ROW_SCREEN_ARP]    = "Arpeggiator",
+    [MAIN_ROW_SCREEN_DROP]   = "Ball Drop",
+    [MAIN_ROW_SCREEN_DRONE]  = "Drones",
+    [MAIN_ROW_SCREEN_PROG]   = "Progression",
 #if CONFIG_SYNTH_CUSTOM_FM
-    snprintf(s_menu_items[MI_SCREEN_FM].label, MENU_LABEL_LEN, "FM");
+    [MAIN_ROW_SCREEN_FM]     = "FM",
 #endif
 #if CONFIG_SYNTH_CUSTOM_WT
-    snprintf(s_menu_items[MI_SCREEN_WT].label, MENU_LABEL_LEN, "Wavetable");
+    [MAIN_ROW_SCREEN_WT]     = "Wavetable",
 #endif
-
-    snprintf(s_menu_items[MI_BPM].label, MENU_LABEL_LEN, "BPM");
-    snprintf(s_menu_items[MI_BPM].value, MENU_VALUE_LEN, "%u",
-             (unsigned)seq_get_bpm());
-
-    snprintf(s_menu_items[MI_QUANT_ENABLED].label, MENU_LABEL_LEN, "Quant");
-    snprintf(s_menu_items[MI_QUANT_ENABLED].value, MENU_VALUE_LEN, "%s",
-             sequencer_core_get_quantizer_enabled() ? "ON" : "OFF");
-
-    snprintf(s_menu_items[MI_QUANT_SCALE].label, MENU_LABEL_LEN, "Scale");
-    {
-        const musical_scale_t *sc =
-            quantizer_get_scale(sequencer_core_get_quantizer_scale());
-        snprintf(s_menu_items[MI_QUANT_SCALE].value, MENU_VALUE_LEN, "%s",
-                 sc ? sc->name : "?");
-    }
-
-    snprintf(s_menu_items[MI_QUANT_ROOT].label, MENU_LABEL_LEN, "Root");
-    /* Pitch class only: the snapper searches all octaves relative to the root,
-     * so showing "C4" would imply a choice that does nothing. */
-    snprintf(s_menu_items[MI_QUANT_ROOT].value, MENU_VALUE_LEN, "%s",
-             chord_root_name(sequencer_core_get_quantizer_root_note() % 12));
-
-    snprintf(s_menu_items[MI_ARP_ENABLED].label, MENU_LABEL_LEN, "Arp");
-    snprintf(s_menu_items[MI_ARP_ENABLED].value, MENU_VALUE_LEN, "%s",
-             arp_get_enabled() ? "ON" : "OFF");
-
-    snprintf(s_menu_items[MI_DRONE_ENABLED].label, MENU_LABEL_LEN, "Drone");
-    snprintf(s_menu_items[MI_DRONE_ENABLED].value, MENU_VALUE_LEN, "%s",
-             drone_get_enabled() ? "ON" : "OFF");
-
-    snprintf(s_menu_items[MI_DRUM_ENGINE].label, MENU_LABEL_LEN, "Drum Bank");
-    snprintf(s_menu_items[MI_DRUM_ENGINE].value, MENU_VALUE_LEN, "%s",
-             sequencer_core_drum_source_name(sequencer_core_get_drum_source()));
-
-    snprintf(s_menu_items[MI_ADD_LAYER].label, MENU_LABEL_LEN, "Add Layer");
-    snprintf(s_menu_items[MI_ADD_LAYER].value, MENU_VALUE_LEN, "%u/%u",
-             (unsigned)seq_state.num_layers, (unsigned)MAX_LAYERS);
-
-    {
-        uint8_t li = seq_state.active_layer_idx;
-        bool can_del = (li > 0 && seq_state.num_layers > 1);
-        snprintf(s_menu_items[MI_REMOVE_LAYER].label, MENU_LABEL_LEN, "Del Layer");
-        if (can_del)
-            snprintf(s_menu_items[MI_REMOVE_LAYER].value, MENU_VALUE_LEN,
-                     "L%u", (unsigned)(li + 1));
-        else
-            snprintf(s_menu_items[MI_REMOVE_LAYER].value, MENU_VALUE_LEN, "--");
-        /* Everything else scoped to this layer lives on its own page
-         * (ui_screen_layermenu.c). */
-        snprintf(s_menu_items[MI_LAYER_MENU].label, MENU_LABEL_LEN, "Layer");
-        snprintf(s_menu_items[MI_LAYER_MENU].value, MENU_VALUE_LEN, ">");
-    }
-
-    /* Chord presets live on their own page (ui_screen_chords.c). */
-    snprintf(s_menu_items[MI_CHORDS].label, MENU_LABEL_LEN, "Chords");
-    snprintf(s_menu_items[MI_CHORDS].value, MENU_VALUE_LEN, "%u/%u",
-             (unsigned)seq_chords_defined_count(), (unsigned)SEQ_CHORD_SLOTS);
-
-    /* Loop bounce and the clip players live on their own page
-     * (ui_screen_bounce.c); the row counts the slots holding a clip. */
-    {
-        unsigned loaded = 0;
-        for (uint8_t s = 0; s < CLIP_SLOT_COUNT; s++) {
-            if (clip_player_slot_state(s) == CLIP_SLOT_LOADED) loaded++;
-        }
-        snprintf(s_menu_items[MI_BOUNCE].label, MENU_LABEL_LEN, "Bounce");
-        snprintf(s_menu_items[MI_BOUNCE].value, MENU_VALUE_LEN, "%u/%u",
-                 loaded, (unsigned)CLIP_SLOT_COUNT);
-    }
-
-    /* The progression generator lives on its own page (ui_screen_proggen.c). */
-    snprintf(s_menu_items[MI_PROGGEN].label, MENU_LABEL_LEN, "Prog Gen");
-    snprintf(s_menu_items[MI_PROGGEN].value, MENU_VALUE_LEN, ">");
-
-    /* FX live on their own hub page, one row per bus (ui_screen_fxmenu.c). */
-    snprintf(s_menu_items[MI_FX_MENU].label, MENU_LABEL_LEN, "FX");
-    snprintf(s_menu_items[MI_FX_MENU].value, MENU_VALUE_LEN, ">");
-
-    /* Instrument-wide settings live on their own page (ui_screen_settings.c). */
-    snprintf(s_menu_items[MI_SETTINGS].label, MENU_LABEL_LEN, "Settings");
-    snprintf(s_menu_items[MI_SETTINGS].value, MENU_VALUE_LEN, ">");
-
+    [MAIN_ROW_BPM]           = "BPM",
+    [MAIN_ROW_QUANT_ENABLED] = "Quant",
+    [MAIN_ROW_QUANT_SCALE]   = "Scale",
+    [MAIN_ROW_QUANT_ROOT]    = "Root",
+    [MAIN_ROW_ARP_ENABLED]   = "Arp",
+    [MAIN_ROW_DRONE_ENABLED] = "Drone",
+    [MAIN_ROW_DRUM_BANK]     = "Drum Bank",
+    [MAIN_ROW_ADD_LAYER]     = "Add Layer",
+    [MAIN_ROW_REMOVE_LAYER]  = "Del Layer",
+    [MAIN_ROW_CHORDS]        = "Chords",
+    [MAIN_ROW_BOUNCE]        = "Bounce",
+    [MAIN_ROW_PROG_GEN]      = "Prog Gen",
+    [MAIN_ROW_FX]            = "FX",
+    [MAIN_ROW_SETTINGS]      = "Settings",
 #if CONFIG_SYNTH_PROJECT_STORE
-    /* Persistent project storage lives on its own page (ui_screen_projects.c). */
-    snprintf(s_menu_items[MI_PROJECTS].label, MENU_LABEL_LEN, "Projects");
-    snprintf(s_menu_items[MI_PROJECTS].value, MENU_VALUE_LEN, "%s",
-             project_fs_ok() ? ">" : "ERR");
+    [MAIN_ROW_PROJECTS]      = "Projects",
 #endif
-
 #if CONFIG_SYNTH_WIRELESS
-    /* BLE MIDI session lives on its own page (ui_screen_wireless.c). */
-    snprintf(s_menu_items[MI_WIRELESS].label, MENU_LABEL_LEN, "Wireless");
-    snprintf(s_menu_items[MI_WIRELESS].value, MENU_VALUE_LEN, "%s",
-             radio_manager_state() == RADIO_ACTIVE ? "ON" : ">");
+    [MAIN_ROW_WIRELESS]      = "Wireless",
 #endif
+    [MAIN_ROW_VOLUME]        = "Volume",
+};
 
-    /* Master output volume (0..200%, unity 100%), written to amy_global.volume[]. */
-    snprintf(s_menu_items[MI_VOLUME].label, MENU_LABEL_LEN, "Volume");
-    snprintf(s_menu_items[MI_VOLUME].value, MENU_VALUE_LEN, "%.0f%%",
+static menu_page_id_t   s_page = MENU_PAGE_MAIN;
+static uint8_t          s_parked_main_cursor   = 0;
+static uint8_t          s_parked_fx_hub_cursor = 0;
+static menu_item_view_t s_main_rows[MAIN_ROW_COUNT];
+
+static bool editing_after_click(bool row_has_value)
+{
+    return row_has_value ? !ui_state.menu_editing : ui_state.menu_editing;
+}
+
+static void show_page(menu_page_id_t page, uint8_t cursor)
+{
+    s_page = page;
+    ui_state.menu_cursor  = cursor;
+    ui_state.menu_editing = false;
+}
+
+static void open_page(menu_page_id_t page)
+{
+    show_page(page, 0);
+    if (MENU_PAGES[page].reset) MENU_PAGES[page].reset();
+}
+
+static void open_page_from_main(menu_page_id_t page)
+{
+    s_parked_main_cursor = ui_state.menu_cursor;
+    open_page(page);
+}
+
+static void open_page_from_fx_hub(menu_page_id_t page)
+{
+    s_parked_fx_hub_cursor = ui_state.menu_cursor;
+    open_page(page);
+}
+
+static void return_to_main(void)
+{
+    show_page(MENU_PAGE_MAIN, s_parked_main_cursor);
+}
+
+static void return_to_fx_hub(void)
+{
+    show_page(MENU_PAGE_FX_HUB, s_parked_fx_hub_cursor);
+}
+
+static bool on_layer_sub_page(void)
+{
+    return s_page == MENU_PAGE_LAYER_UNISON || s_page == MENU_PAGE_LAYER_PCM;
+}
+
+static void return_to_layer_page(void)
+{
+    layer_item_id_t row = (s_page == MENU_PAGE_LAYER_UNISON) ? LM_UNISON : LM_PCM;
+    show_page(MENU_PAGE_LAYER, layermenu_menu_row_index(row));
+}
+
+static bool layer_page_was_opened_from_wireless(void)
+{
+    return layermenu_menu_voice_target() == VT_LIVE;
+}
+
+static void leave_layer_page(void)
+{
+    if (layer_page_was_opened_from_wireless()) open_page(MENU_PAGE_WIRELESS);
+    else                                       return_to_main();
+}
+
+static void clamp_cursor_to_layer_rows(void)
+{
+    if (s_page == MENU_PAGE_LAYER) layermenu_menu_clamp_cursor();
+}
+
+static uint8_t main_row_count(void)
+{
+    return MAIN_ROW_COUNT;
+}
+
+static const char *transport_label(void)
+{
+    if (!ui_state.playing) return "Play";
+    return transport_stop_is_armed() ? "Stop.." : "Stop";
+}
+
+static const char *on_off(bool on)
+{
+    return on ? "ON" : "OFF";
+}
+
+static const char *quantizer_scale_name(void)
+{
+    const quantizer_scale_t *scale = quantizer_get_scale(sequencer_core_get_quantizer_scale());
+    return scale ? scale->name : "?";
+}
+
+static unsigned loaded_clip_count(void)
+{
+    unsigned loaded = 0;
+    for (uint8_t slot = 0; slot < CLIP_SLOT_COUNT; slot++) {
+        if (clip_player_slot_state(slot) == CLIP_SLOT_ALLOCATED) loaded++;
+    }
+    return loaded;
+}
+
+static void set_main_value(main_row_t row, const char *text)
+{
+    snprintf(s_main_rows[row].value, MENU_VALUE_LEN, "%s", text);
+}
+
+static void set_main_value_of_total(main_row_t row, unsigned count, unsigned total)
+{
+    snprintf(s_main_rows[row].value, MENU_VALUE_LEN, "%u/%u", count, total);
+}
+
+static void set_remove_layer_value(void)
+{
+    uint8_t layer = ui_state.active_layer_idx;
+    bool is_removable = layer > 0 && ui_state.num_layers > 1;
+    if (is_removable)
+        snprintf(s_main_rows[MAIN_ROW_REMOVE_LAYER].value, MENU_VALUE_LEN, "L%u",
+                 (unsigned)(layer + 1));
+    else
+        set_main_value(MAIN_ROW_REMOVE_LAYER, "--");
+}
+
+static const menu_item_view_t *build_main_rows(void)
+{
+    for (int row = 0; row < MAIN_ROW_COUNT; row++) {
+        snprintf(s_main_rows[row].label, MENU_LABEL_LEN, "%s", MAIN_ROW_LABELS[row]);
+        s_main_rows[row].value[0] = '\0';
+    }
+    snprintf(s_main_rows[MAIN_ROW_TRANSPORT].label, MENU_LABEL_LEN, "%s", transport_label());
+
+    snprintf(s_main_rows[MAIN_ROW_BPM].value, MENU_VALUE_LEN, "%u", (unsigned)seq_get_bpm());
+    set_main_value(MAIN_ROW_QUANT_ENABLED, on_off(sequencer_core_get_quantizer_enabled()));
+    set_main_value(MAIN_ROW_QUANT_SCALE, quantizer_scale_name());
+    set_main_value(MAIN_ROW_QUANT_ROOT,
+                   chord_root_name(sequencer_core_get_quantizer_root_note() % PITCH_CLASSES));
+    set_main_value(MAIN_ROW_ARP_ENABLED, on_off(arp_get_enabled()));
+    set_main_value(MAIN_ROW_DRONE_ENABLED, on_off(drone_get_enabled()));
+    set_main_value(MAIN_ROW_DRUM_BANK,
+                   sequencer_core_drum_source_name(sequencer_core_get_drum_source()));
+    set_main_value_of_total(MAIN_ROW_ADD_LAYER, ui_state.num_layers, SEQ_MAX_LAYERS);
+    set_remove_layer_value();
+    set_main_value(MAIN_ROW_LAYER, ">");
+    set_main_value_of_total(MAIN_ROW_CHORDS, seq_chords_defined_count(), SEQ_CHORD_SLOTS);
+    set_main_value_of_total(MAIN_ROW_BOUNCE, loaded_clip_count(), CLIP_SLOT_COUNT);
+    set_main_value(MAIN_ROW_PROG_GEN, ">");
+    set_main_value(MAIN_ROW_FX, ">");
+    set_main_value(MAIN_ROW_SETTINGS, ">");
+#if CONFIG_SYNTH_PROJECT_STORE
+    set_main_value(MAIN_ROW_PROJECTS, project_fs_ok() ? ">" : "ERR");
+#endif
+#if CONFIG_SYNTH_WIRELESS
+    set_main_value(MAIN_ROW_WIRELESS, radio_manager_state() == RADIO_ACTIVE ? "ON" : ">");
+#endif
+    snprintf(s_main_rows[MAIN_ROW_VOLUME].value, MENU_VALUE_LEN, "%.0f%%",
              (double)(amy_fx_get_master_volume() * 100.0f));
-
-    out->items   = s_menu_items;
-    out->count   = MI_COUNT;
-    out->cursor  = seq_state.menu_cursor;
-    out->editing = seq_state.menu_editing;
+    return s_main_rows;
 }
 
-/* Signature of the menu overlay. Builds the view into *out so the caller draws
- * from it without a second full snprintf pass. */
-uint32_t menu_view_signature(menu_view_t *out)
+static bool main_row_has_value(uint8_t row)
 {
-    uint32_t h = FNV1A_OFFSET;
-    menu_build_view(out);
-    h = fnv1a_bytes(h, &out->cursor, sizeof(out->cursor));
-    h = fnv1a_bytes(h, &out->editing, sizeof(out->editing));
-    for (uint8_t i = 0; i < out->count; i++) {
-        h = fnv1a_bytes(h, out->items[i].label, sizeof(out->items[i].label));
-        h = fnv1a_bytes(h, out->items[i].value, sizeof(out->items[i].value));
-    }
-    return h;
-}
-
-/* True for items that hold an adjustable value (vs. one-shot actions). */
-static bool menu_item_is_value(menu_item_id_t id)
-{
-    switch (id) {
-        case MI_BPM:
-        case MI_QUANT_ENABLED:
-        case MI_QUANT_SCALE:
-        case MI_QUANT_ROOT:
-        case MI_ARP_ENABLED:
-        case MI_DRONE_ENABLED:
-        case MI_DRUM_ENGINE:
-        case MI_VOLUME:
+    switch (row) {
+        case MAIN_ROW_BPM:
+        case MAIN_ROW_QUANT_ENABLED:
+        case MAIN_ROW_QUANT_SCALE:
+        case MAIN_ROW_QUANT_ROOT:
+        case MAIN_ROW_ARP_ENABLED:
+        case MAIN_ROW_DRONE_ENABLED:
+        case MAIN_ROW_DRUM_BANK:
+        case MAIN_ROW_VOLUME:
             return true;
         default:
             return false;
     }
 }
 
-/* Apply an encoder delta to the currently-entered menu value. */
-static void menu_edit_value(menu_item_id_t id, int delta)
+static void step_quantizer_scale(int direction)
 {
-    int dir = (delta > 0) ? 1 : (delta < 0 ? -1 : 0);
-    switch (id) {
-        case MI_BPM:
+    int scale = (int)sequencer_core_get_quantizer_scale() + direction;
+    sequencer_core_set_quantizer_scale((uint8_t)ui_wrap_index(scale, QUANTIZER_SCALE_COUNT));
+}
+
+static void step_quantizer_root(int semitones)
+{
+    int pitch_class = (int)sequencer_core_get_quantizer_root_note() % PITCH_CLASSES + semitones;
+    sequencer_core_set_quantizer_root_note(
+        (uint8_t)(MIDI_NOTE_C4 + ui_wrap_index(pitch_class, PITCH_CLASSES)));
+}
+
+static void mirror_drum_presets_from_core(void)
+{
+    for (uint8_t layer = 0; layer < ui_state.num_layers; layer++) {
+        if (ui_state.layers[layer].type != SEQ_LAYER_DRUM) continue;
+        for (uint8_t track = 0; track < SEQ_MAX_TRACKS; track++) {
+            ui_state.layers[layer].track_pcm_preset[track] =
+                sequencer_core_get_drum_pcm_preset(layer, track);
+        }
+    }
+}
+
+static void step_drum_bank(int direction)
+{
+    int bank = (int)sequencer_core_get_drum_source() + direction;
+    sequencer_core_set_drum_source(
+        (uint8_t)ui_wrap_index(bank, (int)sequencer_core_drum_source_count()));
+    mirror_drum_presets_from_core();
+}
+
+static void edit_main_row(uint8_t row, int delta)
+{
+    int direction = ui_turn_direction(delta);
+    if (direction == 0) return;
+    switch (row) {
+        case MAIN_ROW_BPM:
             synth_ui_set_bpm((uint16_t)((int)seq_get_bpm() + delta));
             break;
-        case MI_QUANT_ENABLED:
-            if (dir != 0)
-                sequencer_core_set_quantizer_enabled(
-                    !sequencer_core_get_quantizer_enabled());
+        case MAIN_ROW_QUANT_ENABLED:
+            sequencer_core_set_quantizer_enabled(!sequencer_core_get_quantizer_enabled());
             break;
-        case MI_QUANT_SCALE: {
-            int n = (int)quantizer_scale_count();
-            int cur = (int)sequencer_core_get_quantizer_scale();
-            int ni = (cur + dir + n) % n;
-            sequencer_core_set_quantizer_scale((uint8_t)ni);
+        case MAIN_ROW_QUANT_SCALE:
+            step_quantizer_scale(direction);
             break;
-        }
-        case MI_QUANT_ROOT: {
-            /* Cycle the 12 pitch classes - only the class matters to the
-             * snapper - but store as a MIDI note in octave 4 (60..71) so
-             * snapshots and the Kconfig default keep their meaning. */
-            int pc = ((int)sequencer_core_get_quantizer_root_note() % 12 + delta) % 12;
-            if (pc < 0) pc += 12;
-            sequencer_core_set_quantizer_root_note((uint8_t)(60 + pc));
+        case MAIN_ROW_QUANT_ROOT:
+            step_quantizer_root(delta);
             break;
-        }
-        case MI_ARP_ENABLED:
-            if (dir != 0) arp_set_enabled(!arp_get_enabled());
+        case MAIN_ROW_ARP_ENABLED:
+            arp_set_enabled(!arp_get_enabled());
             break;
-        case MI_DRONE_ENABLED:
-            if (dir != 0) drone_set_enabled(!drone_get_enabled());
+        case MAIN_ROW_DRONE_ENABLED:
+            drone_set_enabled(!drone_get_enabled());
             break;
-        case MI_DRUM_ENGINE:
-            if (dir != 0) {
-                int n = (int)sequencer_core_drum_source_count();
-                int ni = ((int)sequencer_core_get_drum_source() + dir + n) % n;
-                sequencer_core_set_drum_source((uint8_t)ni);
-                /* The bank seed rewrote the core's per-track presets; refresh
-                 * the UI mirror so the drum screen's labels follow. */
-                for (uint8_t i = 0; i < seq_state.num_layers; i++) {
-                    if (seq_state.layers[i].type != SEQ_LAYER_DRUM) continue;
-                    for (uint8_t t = 0; t < SEQ_TRACKS; t++) {
-                        seq_state.layers[i].track_pcm_preset[t] =
-                            sequencer_core_get_drum_pcm_preset(i, t);
-                    }
-                }
-            }
+        case MAIN_ROW_DRUM_BANK:
+            step_drum_bank(direction);
             break;
-        case MI_VOLUME: {
-            /* 5% steps; the setter clamps and writes amy_global.volume[]. */
-            amy_fx_set_master_volume(amy_fx_get_master_volume() + (float)dir * 0.05f);
+        case MAIN_ROW_VOLUME:
+            amy_fx_set_master_volume(amy_fx_get_master_volume()
+                                     + (float)direction * MASTER_VOLUME_STEP);
             break;
-        }
         default:
             break;
     }
 }
 
-/* True while a sub-page (not the main list) is showing. */
-static bool menu_on_subpage(void)
+static void close_menu_to_screen(ui_mode_t screen)
 {
-    return s_layer_page || s_layer_uni_page || s_layer_pcm_page ||
-           s_fxbus_page || s_dyn_page || s_fx_page || s_settings_page ||
-#if CONFIG_SYNTH_PROJECT_STORE
-           s_projects_page ||
-#endif
-#if CONFIG_SYNTH_WIRELESS
-           s_wireless_page ||
-#endif
-           s_chords_page || s_bounce_page || s_proggen_page;
+    ui_state.ui_mode   = screen;
+    ui_state.menu_open = false;
 }
 
-/* Row count of the page that is showing. */
-static int menu_page_item_count(void)
+static void run_main_row(uint8_t row)
 {
-    return s_layer_page ? (int)layermenu_menu_item_count() :
-           s_layer_uni_page ? (int)layer_uni_menu_item_count() :
-           s_layer_pcm_page ? (int)layer_pcm_menu_item_count() :
-           s_fxbus_page ? (int)fx_menu_item_count() :
-           s_dyn_page ? (int)dyn_menu_item_count() :
-           s_fx_page ? (int)fxhub_item_count() :
-           s_settings_page ? (int)settings_menu_item_count() :
+    switch (row) {
+        case MAIN_ROW_TRANSPORT:    synth_ui_toggle_playing(); break;
+
+        case MAIN_ROW_SCREEN_SEQ:   close_menu_to_screen(UI_MODE_SEQUENCER); break;
+        case MAIN_ROW_SCREEN_MIXER: close_menu_to_screen(UI_MODE_MIXER); break;
+        case MAIN_ROW_SCREEN_ARP:   close_menu_to_screen(UI_MODE_ARP); break;
+        case MAIN_ROW_SCREEN_DROP:  close_menu_to_screen(UI_MODE_DROP); break;
+        case MAIN_ROW_SCREEN_DRONE: close_menu_to_screen(UI_MODE_DRONE); break;
+        case MAIN_ROW_SCREEN_PROG:  close_menu_to_screen(UI_MODE_PROG); break;
+#if CONFIG_SYNTH_DEV_MENU
+        case MAIN_ROW_DEV:          close_menu_to_screen(UI_MODE_DEV); break;
+#endif
+#if CONFIG_SYNTH_CUSTOM_FM
+        case MAIN_ROW_SCREEN_FM:    close_menu_to_screen(UI_MODE_FM); break;
+#endif
+#if CONFIG_SYNTH_CUSTOM_WT
+        case MAIN_ROW_SCREEN_WT:    close_menu_to_screen(UI_MODE_WT); break;
+#endif
+
+        case MAIN_ROW_ADD_LAYER:
+            if (ui_state.num_layers < SEQ_MAX_LAYERS) synth_ui_request_add_layer();
+            ui_state.menu_open = false;
+            break;
+        case MAIN_ROW_REMOVE_LAYER:
+            synth_ui_request_delete_active_layer();
+            ui_state.menu_open = false;
+            break;
+
+        case MAIN_ROW_LAYER:
+            layermenu_menu_set_voice_target(VT_SELECTED_TRACK);
+            open_page_from_main(MENU_PAGE_LAYER);
+            break;
+        case MAIN_ROW_CHORDS:       open_page_from_main(MENU_PAGE_CHORDS); break;
+        case MAIN_ROW_BOUNCE:       open_page_from_main(MENU_PAGE_BOUNCE); break;
+        case MAIN_ROW_PROG_GEN:     open_page_from_main(MENU_PAGE_PROG_GEN); break;
+        case MAIN_ROW_FX:           open_page_from_main(MENU_PAGE_FX_HUB); break;
+        case MAIN_ROW_SETTINGS:     open_page_from_main(MENU_PAGE_SETTINGS); break;
 #if CONFIG_SYNTH_PROJECT_STORE
-           s_projects_page ? (int)projects_menu_item_count() :
+        case MAIN_ROW_PROJECTS:     open_page_from_main(MENU_PAGE_PROJECTS); break;
 #endif
-           s_chords_page ? (int)chords_menu_item_count() :
-           s_bounce_page ? (int)bounce_menu_item_count() :
-           s_proggen_page ? (int)proggen_menu_item_count() :
 #if CONFIG_SYNTH_WIRELESS
-           s_wireless_page ? (int)wireless_menu_item_count() :
+        case MAIN_ROW_WIRELESS:     open_page_from_main(MENU_PAGE_WIRELESS); break;
 #endif
-           (int)MI_COUNT;
+        default:
+            break;
+    }
+}
+
+static bool click_main_row(uint8_t row)
+{
+    if (main_row_has_value(row)) return !ui_state.menu_editing;
+    run_main_row(row);
+    return NOT_EDITING_AFTER_CLICK;
+}
+
+static bool click_layer_row(uint8_t row)
+{
+    if (row == layermenu_menu_row_index(LM_UNISON)) {
+        open_page(MENU_PAGE_LAYER_UNISON);
+        return NOT_EDITING_AFTER_CLICK;
+    }
+    if (row == layermenu_menu_row_index(LM_PCM)) {
+        open_page(MENU_PAGE_LAYER_PCM);
+        return NOT_EDITING_AFTER_CLICK;
+    }
+    return layermenu_menu_handle_click(row);
+}
+
+static bool click_fx_hub_row(uint8_t row)
+{
+    uint8_t bus;
+    if (fxhub_item_is_dynamics(row)) {
+        open_page_from_fx_hub(MENU_PAGE_DYNAMICS);
+    } else if (fxhub_item_is_bus(row, &bus)) {
+        fx_menu_set_bus(bus);
+        open_page_from_fx_hub(MENU_PAGE_FX_BUS);
+    }
+    return ui_state.menu_editing;
+}
+
+static bool click_fx_bus_row(uint8_t row)
+{
+    return editing_after_click(fx_menu_item_is_value(row));
+}
+
+static bool click_dynamics_row(uint8_t row)
+{
+    if (dynamics_menu_item_is_duck_shape(row)) synth_ui_duck_open();
+    return editing_after_click(dynamics_menu_item_is_value(row));
+}
+
+static bool click_settings_row(uint8_t row)
+{
+    return editing_after_click(settings_menu_item_is_value(row));
+}
+
+static const menu_page_t MENU_PAGES[MENU_PAGE_COUNT] = {
+    [MENU_PAGE_MAIN] = {
+        .fixed_title = "MENU",
+        .row_count   = main_row_count,
+        .build_rows  = build_main_rows,
+        .click_row   = click_main_row,
+        .edit_row    = edit_main_row,
+    },
+    [MENU_PAGE_LAYER] = {
+        .title            = layermenu_menu_title,
+        .row_count        = layermenu_menu_item_count,
+        .build_rows       = layermenu_menu_build_items,
+        .row_is_back      = layermenu_menu_item_is_back,
+        .go_back          = leave_layer_page,
+        .click_row        = click_layer_row,
+        .edit_row         = layermenu_menu_edit_value,
+        .reset            = layermenu_menu_clamp_selected_track,
+        .resets_on_reopen = true,
+    },
+    [MENU_PAGE_LAYER_UNISON] = {
+        .title       = layer_uni_menu_title,
+        .row_count   = layer_uni_menu_item_count,
+        .build_rows  = layer_uni_menu_build_items,
+        .row_is_back = layer_uni_menu_item_is_back,
+        .go_back     = return_to_layer_page,
+        .click_row   = layer_uni_menu_handle_click,
+        .edit_row    = layer_uni_menu_edit_value,
+    },
+    [MENU_PAGE_LAYER_PCM] = {
+        .title       = layer_pcm_menu_title,
+        .row_count   = layer_pcm_menu_item_count,
+        .build_rows  = layer_pcm_menu_build_items,
+        .row_is_back = layer_pcm_menu_item_is_back,
+        .go_back     = return_to_layer_page,
+        .click_row   = layer_pcm_menu_handle_click,
+        .edit_row    = layer_pcm_menu_edit_value,
+    },
+    [MENU_PAGE_FX_HUB] = {
+        .fixed_title = "GLOBAL FX",
+        .row_count   = fxhub_item_count,
+        .build_rows  = fxhub_build_items,
+        .row_is_back = fxhub_item_is_back,
+        .go_back     = return_to_main,
+        .click_row   = click_fx_hub_row,
+    },
+    [MENU_PAGE_FX_BUS] = {
+        .title       = fx_menu_title,
+        .row_count   = fx_menu_item_count,
+        .build_rows  = fx_menu_build_items,
+        .row_is_back = fx_menu_item_is_back,
+        .go_back     = return_to_fx_hub,
+        .click_row   = click_fx_bus_row,
+        .edit_row    = fx_menu_edit_value,
+    },
+    [MENU_PAGE_DYNAMICS] = {
+        .fixed_title = "DYNAMICS",
+        .row_count   = dynamics_menu_item_count,
+        .build_rows  = dynamics_menu_build_items,
+        .row_is_back = dynamics_menu_item_is_back,
+        .go_back     = return_to_fx_hub,
+        .click_row   = click_dynamics_row,
+        .edit_row    = dynamics_menu_edit_value,
+    },
+    [MENU_PAGE_SETTINGS] = {
+        .fixed_title = "SETTINGS",
+        .row_count   = settings_menu_item_count,
+        .build_rows  = settings_menu_build_items,
+        .row_is_back = settings_menu_item_is_back,
+        .go_back     = return_to_main,
+        .click_row   = click_settings_row,
+        .edit_row    = settings_menu_edit_value,
+    },
+#if CONFIG_SYNTH_PROJECT_STORE
+    [MENU_PAGE_PROJECTS] = {
+        .fixed_title      = "PROJECTS",
+        .row_count        = projects_menu_item_count,
+        .build_rows       = projects_menu_build_items,
+        .row_is_back      = projects_menu_item_is_back,
+        .go_back          = return_to_main,
+        .click_row        = projects_menu_handle_click,
+        .edit_row         = projects_menu_edit_value,
+        .reset            = projects_menu_reset,
+        .resets_on_reopen = true,
+    },
+#endif
+    [MENU_PAGE_CHORDS] = {
+        .title       = chords_menu_title,
+        .row_count   = chords_menu_item_count,
+        .build_rows  = chords_menu_build_items,
+        .row_is_back = chords_menu_item_is_back,
+        .go_back     = return_to_main,
+        .click_row   = chords_menu_handle_click,
+        .edit_row    = chords_menu_edit_value,
+        .reset       = chords_menu_reset,
+    },
+    [MENU_PAGE_BOUNCE] = {
+        .title       = bounce_menu_title,
+        .row_count   = bounce_menu_item_count,
+        .build_rows  = bounce_menu_build_items,
+        .row_is_back = bounce_menu_item_is_back,
+        .go_back     = return_to_main,
+        .click_row   = bounce_menu_handle_click,
+        .edit_row    = bounce_menu_edit_value,
+        .reset       = bounce_menu_reset,
+    },
+    [MENU_PAGE_PROG_GEN] = {
+        .title       = proggen_menu_title,
+        .row_count   = proggen_menu_item_count,
+        .build_rows  = proggen_menu_build_items,
+        .row_is_back = proggen_menu_item_is_back,
+        .go_back     = return_to_main,
+        .click_row   = proggen_menu_handle_click,
+        .edit_row    = proggen_menu_edit_value,
+    },
+#if CONFIG_SYNTH_WIRELESS
+    [MENU_PAGE_WIRELESS] = {
+        .fixed_title = "WIRELESS",
+        .row_count   = wireless_menu_item_count,
+        .build_rows  = wireless_menu_build_items,
+        .row_is_back = wireless_menu_item_is_back,
+        .go_back     = return_to_main,
+        .click_row   = wireless_menu_handle_click,
+        .edit_row    = wireless_menu_edit_value,
+    },
+#endif
+};
+
+const char *menu_page_title(void)
+{
+    const menu_page_t *page = &MENU_PAGES[s_page];
+    return page->title ? page->title() : page->fixed_title;
+}
+
+bool menu_bounce_page_open(void)
+{
+    return ui_state.menu_open && s_page == MENU_PAGE_BOUNCE;
+}
+
+bool synth_ui_wireless_page_is_open(void)
+{
+    return ui_state.menu_open && s_page == MENU_PAGE_WIRELESS;
+}
+
+void menu_build_view(menu_view_t *out)
+{
+    const menu_page_t *page = &MENU_PAGES[s_page];
+    out->items   = page->build_rows();
+    out->count   = page->row_count();
+    out->cursor  = ui_state.menu_cursor;
+    out->editing = ui_state.menu_editing;
+
+    bool is_layer_page = page == &MENU_PAGES[MENU_PAGE_LAYER];
+    bool cursor_row_vanished = out->cursor >= out->count;
+    if (is_layer_page && cursor_row_vanished) out->cursor = (uint8_t)(out->count - 1u);
+}
+
+uint32_t menu_view_build_and_hash(menu_view_t *out)
+{
+    menu_build_view(out);
+    uint32_t hash = FNV1A_OFFSET;
+    hash = FNV1A_VALUE(hash, out->cursor);
+    hash = FNV1A_VALUE(hash, out->editing);
+    for (uint8_t row = 0; row < out->count; row++) {
+        hash = FNV1A_VALUE(hash, out->items[row].label);
+        hash = FNV1A_VALUE(hash, out->items[row].value);
+    }
+    return hash;
+}
+
+static void refresh_reopened_page(void)
+{
+    if (on_layer_sub_page()) {
+        layermenu_menu_clamp_selected_track();
+        return_to_layer_page();
+    } else if (MENU_PAGES[s_page].resets_on_reopen) {
+        MENU_PAGES[s_page].reset();
+    }
+    uint8_t row_count = MENU_PAGES[s_page].row_count();
+    if (ui_state.menu_cursor >= row_count) ui_state.menu_cursor = (uint8_t)(row_count - 1);
 }
 
 void synth_ui_menu_toggle(void)
 {
-    /* The ADSR editor is the top overlay; don't let the menu fight it. */
     if (synth_ui_adsr_is_active()) return;
-    seq_state.menu_open    = !seq_state.menu_open;
-    seq_state.menu_editing = false;
-    if (seq_state.menu_open) {
-        /* Reopen on the page and row it was closed on, so a page used back and
-         * forth with the grid (Layer: mute/solo) costs no scrolling. Only
-         * per-visit state is refreshed: the Layer page re-seeds its Track row
-         * from the grid cursor, and the Projects page drops an armed load/save
-         * or a half-typed rename, so one click after reopening cannot fire
-         * what was armed before the menu closed. A Layer sub-page collapses to
-         * the Layer page on its dive row: the layer, track or drum engine it
-         * was bound to may have changed meanwhile. */
-        if (s_layer_uni_page || s_layer_pcm_page) {
-            uint8_t dive = s_layer_uni_page ? (uint8_t)LM_UNISON : (uint8_t)LM_PCM;
-            s_layer_uni_page = false;
-            s_layer_pcm_page = false;
-            s_layer_page = true;
-            layermenu_menu_reset();
-            /* 0xFF when the row went away; the clamp below lands on Back. */
-            seq_state.menu_cursor = layermenu_menu_row_index(dive);
-        } else if (s_layer_page) {
-            layermenu_menu_reset();
-        }
-#if CONFIG_SYNTH_PROJECT_STORE
-        if (s_projects_page) projects_menu_reset();
-#endif
-        int n = menu_page_item_count();
-        if (seq_state.menu_cursor >= n) seq_state.menu_cursor = (uint8_t)(n - 1);
-    }
-    s_force_redraw = true;
-    ESP_LOGI(TAG, "menu %s", seq_state.menu_open ? "open" : "closed");
+    ui_state.menu_open    = !ui_state.menu_open;
+    ui_state.menu_editing = false;
+    if (ui_state.menu_open) refresh_reopened_page();
+    ui_force_redraw = true;
+    ESP_LOGI(TAG, "menu %s", ui_state.menu_open ? "open" : "closed");
 }
 
 bool synth_ui_menu_is_active(void)
 {
-    return seq_state.menu_open;
+    return ui_state.menu_open;
 }
 
-/* Projects-page rename hooks (see synth_ui.h). The overlay owns the page state,
- * so it gates the projects module's rename flag with menu_open +
- * s_projects_page; reopening onto the page resets the rename, so an
- * uncommitted rename cannot leak onto another screen or survive a close, and
- * callers poll one always-coherent predicate.
- * Compiles to false/no-op when the project store is off. */
 bool synth_ui_menu_rename_active(void)
 {
 #if CONFIG_SYNTH_PROJECT_STORE
-    return seq_state.menu_open && s_projects_page && projects_menu_is_renaming();
+    return ui_state.menu_open && s_page == MENU_PAGE_PROJECTS && projects_menu_is_renaming();
 #else
     return false;
 #endif
@@ -580,450 +708,99 @@ void synth_ui_menu_rename_discard(void)
 #endif
 }
 
-bool menu_shoulder_goes_main(void)
+bool menu_on_sub_page(void)
 {
-    return seq_state.menu_open && menu_on_subpage();
-}
-
-static void menu_clear_subpages(void)
-{
-    s_fx_page = false;
-    s_fxbus_page = false;
-    s_dyn_page = false;
-    s_settings_page = false;
-    s_layer_page = false;
-    s_layer_uni_page = false;
-    s_layer_pcm_page = false;
-#if CONFIG_SYNTH_PROJECT_STORE
-    s_projects_page = false;
-#endif
-    s_chords_page = false;
-    s_bounce_page = false;
-    s_proggen_page = false;
-#if CONFIG_SYNTH_WIRELESS
-    s_wireless_page = false;
-#endif
+    return ui_state.menu_open && s_page != MENU_PAGE_MAIN;
 }
 
 bool synth_ui_menu_go_main(void)
 {
-    if (!menu_shoulder_goes_main()) return false;
-    menu_clear_subpages();
-    seq_state.menu_cursor  = s_main_cursor;
-    seq_state.menu_editing = false;
-    s_force_redraw = true;
+    if (!menu_on_sub_page()) return false;
+    return_to_main();
+    ui_force_redraw = true;
     return true;
 }
 
-void synth_ui_menu_toggle_layer_page(void)
+static voice_target_kind_t voice_target_of_screen(ui_mode_t screen)
 {
-    if (seq_state.menu_open) {
-        if (s_layer_page) {
-            synth_ui_menu_toggle();
-#if CONFIG_SYNTH_WIRELESS
-        } else if (s_wireless_page) {
-            /* The live voice's per-voice rows, from the page that plays it. */
-            s_wireless_page = false;
-            layermenu_menu_set_kind(VT_LIVE);
-            s_layer_page = true;
-            seq_state.menu_cursor  = layermenu_menu_row_index(LM_LEVEL);
-            seq_state.menu_editing = false;
-            s_force_redraw = true;
-#endif
-        }
-        return;
+    switch (screen) {
+        case UI_MODE_ARP:   return VT_ARP;
+        case UI_MODE_DROP:  return VT_DROP;
+        case UI_MODE_DRONE: return VT_DRONE;
+        default:            return VT_SELECTED_TRACK;
     }
-    if (synth_ui_adsr_is_active()) return;
-    voice_target_kind_t kind = (seq_state.ui_mode == UI_MODE_ARP)       ? VT_ARP
-                             : (seq_state.ui_mode == UI_MODE_DROP)      ? VT_DROP
-                             : (seq_state.ui_mode == UI_MODE_DRONE)     ? VT_DRONE
-                             : VT_MELODIC;
-    if (!s_layer_page || layermenu_menu_kind() != kind) {
-        /* Not closed on the Layer page, or closed on another entry: dive as
-         * the main list's Layer row does, but land on Gate (layer), Unison
-         * (a drone) or Level (arp, drop). */
-        menu_clear_subpages();
-        s_main_cursor = MI_LAYER_MENU;
-        layermenu_menu_set_kind(kind);
-        s_layer_page = true;
-        uint8_t land = (kind == VT_MELODIC) ? LM_GATE
-                     : (kind == VT_DRONE) ? LM_UNISON : LM_LEVEL;
-        seq_state.menu_cursor = layermenu_menu_row_index(land);
+}
+
+static layer_item_id_t layer_page_landing_row(voice_target_kind_t kind)
+{
+    switch (kind) {
+        case VT_SELECTED_TRACK: return LM_GATE;
+        case VT_DRONE:          return LM_UNISON;
+        default:                return LM_LEVEL;
+    }
+}
+
+static void land_on_layer_page(voice_target_kind_t kind)
+{
+    layermenu_menu_set_voice_target(kind);
+    show_page(MENU_PAGE_LAYER, layermenu_menu_row_index(layer_page_landing_row(kind)));
+}
+
+static void open_menu_on_layer_page(void)
+{
+    voice_target_kind_t kind = voice_target_of_screen(ui_state.ui_mode);
+    bool was_closed_on_it = s_page == MENU_PAGE_LAYER && layermenu_menu_voice_target() == kind;
+    if (!was_closed_on_it) {
+        s_parked_main_cursor = MAIN_ROW_LAYER;
+        land_on_layer_page(kind);
     }
     synth_ui_menu_toggle();
 }
 
+static void open_layer_page_from_wireless(void)
+{
+    land_on_layer_page(VT_LIVE);
+    ui_force_redraw = true;
+}
+
+void synth_ui_menu_toggle_layer_page(void)
+{
+    if (!ui_state.menu_open) {
+        if (!synth_ui_adsr_is_active()) open_menu_on_layer_page();
+    } else if (s_page == MENU_PAGE_LAYER) {
+        synth_ui_menu_toggle();
+    } else if (s_page == MENU_PAGE_WIRELESS) {
+        open_layer_page_from_wireless();
+    }
+}
+
 bool synth_ui_menu_handle_encoder(long delta)
 {
-    if (!seq_state.menu_open) return false;
+    if (!ui_state.menu_open) return false;
     if (delta == 0) return true;
 
-    if (seq_state.menu_editing) {
-        if (s_layer_page) {
-            layermenu_menu_edit_value(seq_state.menu_cursor, (int)delta);
-        } else if (s_layer_uni_page) {
-            layer_uni_menu_edit_value(seq_state.menu_cursor, (int)delta);
-        } else if (s_layer_pcm_page) {
-            layer_pcm_menu_edit_value(seq_state.menu_cursor, (int)delta);
-        } else if (s_fxbus_page) {
-            fx_menu_edit_value(seq_state.menu_cursor, (int)delta);
-        } else if (s_dyn_page) {
-            dyn_menu_edit_value(seq_state.menu_cursor, (int)delta);
-        } else if (s_settings_page) {
-            settings_menu_edit_value(seq_state.menu_cursor, (int)delta);
-#if CONFIG_SYNTH_PROJECT_STORE
-        } else if (s_projects_page) {
-            projects_menu_edit_value(seq_state.menu_cursor, (int)delta);
-#endif
-        } else if (s_chords_page) {
-            chords_menu_edit_value(seq_state.menu_cursor, (int)delta);
-        } else if (s_bounce_page) {
-            bounce_menu_edit_value(seq_state.menu_cursor, (int)delta);
-        } else if (s_proggen_page) {
-            proggen_menu_edit_value(seq_state.menu_cursor, (int)delta);
-#if CONFIG_SYNTH_WIRELESS
-        } else if (s_wireless_page) {
-            wireless_menu_edit_value(seq_state.menu_cursor, (int)delta);
-#endif
-        } else {
-            menu_edit_value((menu_item_id_t)seq_state.menu_cursor, (int)delta);
-        }
-    } else {
-        int n = menu_page_item_count();
-        int c = (int)seq_state.menu_cursor + (int)delta;
-        /* wrap: the lists are long enough that top-to-bottom in one click
-         * beats scrolling the whole way */
-        c %= n;
-        if (c < 0) c += n;
-        seq_state.menu_cursor = (uint8_t)c;
+    const menu_page_t *page = &MENU_PAGES[s_page];
+    if (!ui_state.menu_editing) {
+        ui_state.menu_cursor =
+            (uint8_t)ui_wrap_index((int)ui_state.menu_cursor + (int)delta, page->row_count());
+    } else if (page->edit_row) {
+        page->edit_row(ui_state.menu_cursor, (int)delta);
     }
-    s_force_redraw = true;
+    ui_force_redraw = true;
     return true;
 }
 
 bool synth_ui_menu_handle_button(void)
 {
-    if (!seq_state.menu_open) return false;
+    if (!ui_state.menu_open) return false;
 
-    if (s_layer_page) {
-        layermenu_menu_clamp_cursor();
-        uint8_t idx = seq_state.menu_cursor;
-        if (layermenu_menu_item_is_back(idx)) {
-            s_layer_page = false;
-            seq_state.menu_editing = false;
-#if CONFIG_SYNTH_WIRELESS
-            if (layermenu_menu_kind() == VT_LIVE) {
-                /* The LIVE entry was reached from the Wireless page. */
-                s_wireless_page = true;
-                seq_state.menu_cursor = 0;
-                wireless_menu_reset();
-            } else
-#endif
-            {
-                seq_state.menu_cursor = s_main_cursor;
-            }
-        } else if (idx == layermenu_menu_row_index(LM_UNISON) ||
-                   idx == layermenu_menu_row_index(LM_PCM)) {
-            /* Dive into the sub-page; Back finds the row again by id. */
-            s_layer_uni_page = (idx == layermenu_menu_row_index(LM_UNISON));
-            s_layer_pcm_page = !s_layer_uni_page;
-            s_layer_page = false;
-            seq_state.menu_cursor  = 0;
-            seq_state.menu_editing = false;
-        } else {
-            seq_state.menu_editing = layermenu_menu_handle_click(idx);
-            layermenu_menu_clamp_cursor();   /* ClrSolo may have just vanished */
-        }
-        s_force_redraw = true;
-        return true;
-    }
+    clamp_cursor_to_layer_rows();
+    const menu_page_t *page = &MENU_PAGES[s_page];
+    uint8_t row = ui_state.menu_cursor;
+    if (page->row_is_back && page->row_is_back(row)) page->go_back();
+    else                                             ui_state.menu_editing = page->click_row(row);
+    clamp_cursor_to_layer_rows();
 
-    if (s_layer_uni_page || s_layer_pcm_page) {
-        uint8_t idx = seq_state.menu_cursor;
-        bool uni = s_layer_uni_page;
-        if (uni ? layer_uni_menu_item_is_back(idx) : layer_pcm_menu_item_is_back(idx)) {
-            /* Back to the Layer page, on the row this page was dived from. */
-            s_layer_uni_page = false;
-            s_layer_pcm_page = false;
-            s_layer_page = true;
-            seq_state.menu_cursor  = layermenu_menu_row_index(uni ? LM_UNISON : LM_PCM);
-            seq_state.menu_editing = false;
-            layermenu_menu_clamp_cursor();   /* the dive row may have gone */
-        } else {
-            seq_state.menu_editing = uni ? layer_uni_menu_handle_click(idx)
-                                         : layer_pcm_menu_handle_click(idx);
-        }
-        s_force_redraw = true;
-        return true;
-    }
-
-    if (s_fxbus_page) {
-        uint8_t idx = seq_state.menu_cursor;
-        if (fx_menu_item_is_value(idx)) {
-            seq_state.menu_editing = !seq_state.menu_editing;
-        } else if (fx_menu_item_is_back(idx)) {
-            /* Back returns to the hub row this bus was dived from. */
-            s_fxbus_page = false;
-            s_fx_page = true;
-            seq_state.menu_cursor  = s_fxhub_cursor;
-            seq_state.menu_editing = false;
-        }
-        s_force_redraw = true;
-        return true;
-    }
-
-    if (s_dyn_page) {
-        uint8_t idx = seq_state.menu_cursor;
-        if (dyn_menu_item_is_shape(idx)) {
-            /* The graph draws over the page; closing it shows this row. */
-            synth_ui_duck_open();
-        } else if (dyn_menu_item_is_value(idx)) {
-            seq_state.menu_editing = !seq_state.menu_editing;
-        } else if (dyn_menu_item_is_back(idx)) {
-            s_dyn_page = false;
-            s_fx_page = true;
-            seq_state.menu_cursor  = s_fxhub_cursor;
-            seq_state.menu_editing = false;
-        }
-        s_force_redraw = true;
-        return true;
-    }
-
-    if (s_fx_page) {
-        uint8_t idx = seq_state.menu_cursor;
-        uint8_t bus = FX_BUS_HOME;
-        if (fxhub_item_is_dyn(idx)) {
-            s_fxhub_cursor = seq_state.menu_cursor;
-            s_fx_page = false;
-            s_dyn_page = true;
-            seq_state.menu_cursor  = 0;
-            seq_state.menu_editing = false;
-        } else if (fxhub_item_is_bus(idx, &bus)) {
-            /* Dive into that bus's FX page; park the hub cursor. */
-            s_fxhub_cursor = seq_state.menu_cursor;
-            fx_menu_set_bus(bus);
-            s_fx_page = false;
-            s_fxbus_page = true;
-            seq_state.menu_cursor  = 0;
-            seq_state.menu_editing = false;
-        } else if (fxhub_item_is_back(idx)) {
-            s_fx_page = false;
-            seq_state.menu_cursor  = s_main_cursor;
-            seq_state.menu_editing = false;
-        }
-        s_force_redraw = true;
-        return true;
-    }
-
-    if (s_settings_page) {
-        uint8_t idx = seq_state.menu_cursor;
-        if (settings_menu_item_is_value(idx)) {
-            seq_state.menu_editing = !seq_state.menu_editing;
-        } else if (settings_menu_item_is_back(idx)) {
-            s_settings_page = false;
-            seq_state.menu_cursor  = s_main_cursor;
-            seq_state.menu_editing = false;
-        }
-        s_force_redraw = true;
-        return true;
-    }
-
-#if CONFIG_SYNTH_PROJECT_STORE
-    if (s_projects_page) {
-        uint8_t idx = seq_state.menu_cursor;
-        if (projects_menu_item_is_back(idx)) {
-            s_projects_page = false;
-            seq_state.menu_cursor  = s_main_cursor;
-            seq_state.menu_editing = false;
-        } else if (projects_menu_item_is_value(idx)) {
-            seq_state.menu_editing = projects_menu_handle_click(idx);
-        }
-        s_force_redraw = true;
-        return true;
-    }
-#endif
-
-    if (s_chords_page) {
-        uint8_t idx = seq_state.menu_cursor;
-        if (chords_menu_item_is_back(idx)) {
-            s_chords_page = false;
-            seq_state.menu_cursor  = s_main_cursor;
-            seq_state.menu_editing = false;
-        } else {
-            seq_state.menu_editing = chords_menu_handle_click(idx);
-        }
-        s_force_redraw = true;
-        return true;
-    }
-
-    if (s_bounce_page) {
-        uint8_t idx = seq_state.menu_cursor;
-        if (bounce_menu_item_is_back(idx)) {
-            s_bounce_page = false;
-            seq_state.menu_cursor  = s_main_cursor;
-            seq_state.menu_editing = false;
-        } else {
-            seq_state.menu_editing = bounce_menu_handle_click(idx);
-        }
-        s_force_redraw = true;
-        return true;
-    }
-
-    if (s_proggen_page) {
-        uint8_t idx = seq_state.menu_cursor;
-        if (proggen_menu_item_is_back(idx)) {
-            s_proggen_page = false;
-            seq_state.menu_cursor  = s_main_cursor;
-            seq_state.menu_editing = false;
-        } else {
-            seq_state.menu_editing = proggen_menu_handle_click(idx);
-        }
-        s_force_redraw = true;
-        return true;
-    }
-
-#if CONFIG_SYNTH_WIRELESS
-    if (s_wireless_page) {
-        uint8_t idx = seq_state.menu_cursor;
-        if (wireless_menu_item_is_back(idx)) {
-            s_wireless_page = false;
-            seq_state.menu_cursor  = s_main_cursor;
-            seq_state.menu_editing = false;
-        } else {
-            seq_state.menu_editing = wireless_menu_handle_click(idx);
-        }
-        s_force_redraw = true;
-        return true;
-    }
-#endif
-
-    menu_item_id_t id = (menu_item_id_t)seq_state.menu_cursor;
-
-    if (menu_item_is_value(id)) {
-        /* Toggle in/out of editing this value. */
-        seq_state.menu_editing = !seq_state.menu_editing;
-    } else {
-        /* Action item: run it and close the menu. */
-        switch (id) {
-            case MI_TRANSPORT:
-                /* The transport toggle; the menu stays open. */
-                synth_ui_toggle_playing();
-                break;
-            case MI_SCREEN_SEQ:
-                seq_state.ui_mode = UI_MODE_SEQUENCER;
-                seq_state.menu_open = false;
-                break;
-            case MI_SCREEN_MIXER:
-                seq_state.ui_mode = UI_MODE_MIXER;
-                seq_state.menu_open = false;
-                break;
-            case MI_SCREEN_ARP:
-                seq_state.ui_mode = UI_MODE_ARP;
-                seq_state.menu_open = false;
-                break;
-            case MI_SCREEN_DROP:
-                seq_state.ui_mode = UI_MODE_DROP;
-                seq_state.menu_open = false;
-                break;
-            case MI_SCREEN_DRONE:
-                seq_state.ui_mode = UI_MODE_DRONE;
-                seq_state.menu_open = false;
-                break;
-            case MI_SCREEN_PROG:
-                seq_state.ui_mode = UI_MODE_PROG;
-                seq_state.menu_open = false;
-                break;
-#if CONFIG_SYNTH_DEV_MENU
-            case MI_DEV:
-                seq_state.ui_mode = UI_MODE_DEV;
-                seq_state.menu_open = false;
-                break;
-#endif
-#if CONFIG_SYNTH_CUSTOM_FM
-            case MI_SCREEN_FM:
-                seq_state.ui_mode = UI_MODE_FM;
-                seq_state.menu_open = false;
-                break;
-#endif
-#if CONFIG_SYNTH_CUSTOM_WT
-            case MI_SCREEN_WT:
-                seq_state.ui_mode = UI_MODE_WT;
-                seq_state.menu_open = false;
-                break;
-#endif
-            case MI_ADD_LAYER:
-                if (seq_state.num_layers < MAX_LAYERS)
-                    synth_ui_request_add_layer();
-                seq_state.menu_open = false;
-                break;
-            case MI_REMOVE_LAYER:
-                synth_ui_request_delete_active_layer();
-                seq_state.menu_open = false;
-                break;
-            case MI_LAYER_MENU:
-                /* Dive into the per-layer page; the menu stays open. */
-                s_main_cursor = seq_state.menu_cursor;
-                layermenu_menu_set_kind(VT_MELODIC);
-                s_layer_page = true;
-                seq_state.menu_cursor = 0;
-                layermenu_menu_reset();
-                break;
-            case MI_CHORDS:
-                /* Dive into the chord-preset page; the menu stays open. */
-                s_main_cursor = seq_state.menu_cursor;
-                s_chords_page = true;
-                seq_state.menu_cursor = 0;
-                chords_menu_reset();
-                break;
-            case MI_BOUNCE:
-                /* Dive into the loop-bounce page; the menu stays open. */
-                s_main_cursor = seq_state.menu_cursor;
-                s_bounce_page = true;
-                seq_state.menu_cursor = 0;
-                bounce_menu_reset();
-                break;
-            case MI_PROGGEN:
-                /* Dive into the progression-generator page; the menu stays open. */
-                s_main_cursor = seq_state.menu_cursor;
-                s_proggen_page = true;
-                seq_state.menu_cursor = 0;
-                proggen_menu_reset();
-                break;
-            case MI_FX_MENU:
-                /* Dive into the FX hub; the menu stays open. */
-                s_main_cursor = seq_state.menu_cursor;
-                s_fx_page = true;
-                seq_state.menu_cursor = 0;
-                break;
-            case MI_SETTINGS:
-                /* Dive into the settings page; the menu stays open. */
-                s_main_cursor = seq_state.menu_cursor;
-                s_settings_page = true;
-                seq_state.menu_cursor = 0;
-                break;
-#if CONFIG_SYNTH_PROJECT_STORE
-            case MI_PROJECTS:
-                /* Dive into the projects page; the menu stays open. */
-                s_main_cursor = seq_state.menu_cursor;
-                s_projects_page = true;
-                seq_state.menu_cursor = 0;
-                projects_menu_reset();
-                break;
-#endif
-#if CONFIG_SYNTH_WIRELESS
-            case MI_WIRELESS:
-                /* Dive into the wireless page; the menu stays open. */
-                s_main_cursor = seq_state.menu_cursor;
-                s_wireless_page = true;
-                seq_state.menu_cursor = 0;
-                wireless_menu_reset();
-                break;
-#endif
-            default:
-                break;
-        }
-        seq_state.menu_editing = false;
-    }
-    s_force_redraw = true;
+    ui_force_redraw = true;
     return true;
 }

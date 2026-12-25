@@ -73,7 +73,7 @@ def choir():
 
 
 def bell():
-    return arp(True, P_SINE, ARP_SLOT, NOTE_DIV_1_4, [77, 80, 84, ARP_REST, 82, 80, 79, ARP_REST],
+    return arp(True, P_SINE, ARP_SLOT_ORDER, NOTE_DIV_1_4, [77, 80, 84, ARP_SLOT_REST, 82, 80, 79, ARP_SLOT_REST],
                gate=30, quant=ARP_QUANT_CHORD, root=53, scale=SCALE,
                amp_env=env(2, 900, 0, 900), flt=filt(FILTER_LPF, 4000, 0.7), amp=1.0)
 

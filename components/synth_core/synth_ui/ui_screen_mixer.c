@@ -12,288 +12,361 @@
 #if CONFIG_SYNTH_WIRELESS
 #include "live_play.h"
 #endif
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
-/* ════════════════════════════════════════════════════════════════════════
- *  Mixer page
- * ════════════════════════════════════════════════════════════════════════
- * Rows over the mixer model (mixer.h): the overview lists the transport row
- * (named PLAY or STOP by its state), master, the drum layer, each melodic layer, the arp,
- * the drone, and the live voice and clip slots while they exist, then the
- * FADE settings row (the fade length) and the LINK settings row (the active
- * link group); a layer row dives into its track rows. Source rows carry up
- * to MIXER_QUICK_MAX quick cells (ui_mixer_quick.h), two of them visible: in
- * PARAM mode the window follows the selected cell. The row list is rebuilt
- * from live state on every view build and input call, so rows appear and
- * vanish with their sources. Rendered by display_mixer.c. Controls:
- * CONTROLS.md. */
+#define LEVEL_STEP      5
+#define VISIBLE_CELLS   2
+#define NO_DIVE         UINT8_MAX
+#define NO_MIXER_SOURCE UINT8_MAX
 
-/* Overview ceiling: PLAY, MAST, every layer, ARP/DRON, LIVE, the clips,
- * FADE, LINK. */
-#define MIX_PAGE_ROWS  (1u + 1u + MAX_LAYERS + 2u + 1u + CLIP_SLOT_COUNT + 2u)
-#define MIX_LEVEL_STEP 5
-#define MIX_NO_DIVE    0xFFu
-#define MIX_SRC_NONE   0xFFu   /* src.kind of a settings row: no mixer source */
+#define OVERVIEW_ROW_MASTER 1
 
-/* mix_row_t.setting */
-enum { MIX_SETTING_NONE = 0, MIX_SETTING_PLAY, MIX_SETTING_FADE, MIX_SETTING_LINK };
+enum {
+    TRANSPORT_FADE_LINK_ROWS   = 3,
+    MASTER_ARP_DRONE_LIVE_ROWS = 4,
+    MAX_ROWS                   = TRANSPORT_FADE_LINK_ROWS + MASTER_ARP_DRONE_LIVE_ROWS
+                                 + SEQ_MAX_LAYERS + CLIP_SLOT_COUNT,
+};
+_Static_assert(MAX_ROWS >= SEQ_MAX_TRACKS, "a dive's track rows fit the row list");
 
-_Static_assert(MIX_PAGE_ROWS >= SEQ_TRACKS, "dive rows fit the row list");
+typedef enum {
+    ROW_SOURCE = 0,
+    ROW_TRANSPORT,
+    ROW_FADE_LENGTH,
+    ROW_LINK_GROUP,
+} mix_row_kind_t;
 
 typedef struct {
-    mix_src_t src;
-    char      name[5];
-    uint8_t   drum_track;   /* MIXER_NO_DRUM unless a drum-layer track row */
-    uint8_t   setting;      /* MIX_SETTING_*: a settings row, src unused */
+    mix_row_kind_t kind;
+    mix_src_t      src;
+    char           name[5];
+    uint8_t        name_from_drum_track;
 } mix_row_t;
 
-static uint8_t s_cursor          = 1;            /* into the shown row list; opens on MAST */
-static uint8_t s_link_group      = 1;            /* active link group, 1..MIXER_LINK_COUNT (A) */
-static uint8_t s_top             = 0;            /* first visible row */
-static uint8_t s_dive            = MIX_NO_DIVE;  /* layer whose tracks are shown */
-static uint8_t s_overview_cursor = 0;            /* restored on leaving the dive */
-/* LIST: the turn scrolls the rows. PARAM: the turn stays inside the cursor
- * row's quick cells, selecting one (s_cell) or, while s_editing, stepping it. */
-enum { MIX_MODE_LIST = 0, MIX_MODE_PARAM };
-static uint8_t s_mode            = MIX_MODE_LIST;
-static uint8_t s_cell            = 0;            /* into the row's available cells */
-static bool    s_editing         = false;
-static bool    s_shift_held      = false;        /* SHIFT held: the bar inverts */
+typedef struct {
+    mix_row_t rows[MAX_ROWS];
+    uint8_t   count;
+} mix_row_list_t;
+
+typedef struct {
+    uint8_t cursor;
+    uint8_t first_visible;
+} row_window_t;
+
+typedef struct {
+    uint8_t slots[MIXER_QUICK_SLOT_COUNT];
+    uint8_t count;
+} quick_cells_t;
+
+typedef enum {
+    TURN_SCROLLS_ROWS = 0,
+    TURN_SELECTS_CELL,
+    TURN_EDITS_CELL,
+} turn_mode_t;
+
+static uint8_t     s_cursor            = OVERVIEW_ROW_MASTER;
+static uint8_t     s_first_visible_row = 0;
+static uint8_t     s_dive_layer        = NO_DIVE;
+static uint8_t     s_overview_cursor   = 0;
+static turn_mode_t s_turn_mode         = TURN_SCROLLS_ROWS;
+static uint8_t     s_selected_cell     = 0;
+static uint8_t     s_link_group        = 1;
+static bool        s_shift_held        = false;
 
 bool synth_ui_mixer_is_active(void)
 {
-    return seq_state.ui_mode == UI_MODE_MIXER && !seq_state.menu_open;
+    return ui_state.ui_mode == UI_MODE_MIXER && !ui_state.menu_open;
 }
 
-static void add_row(mix_row_t *rows, uint8_t *n, uint8_t kind, uint8_t a, uint8_t b,
-                    const char *name, uint8_t drum_track)
+static void add_row(mix_row_list_t *list, mix_row_t row)
 {
-    if (*n >= MIX_PAGE_ROWS) return;
-    mix_row_t *r = &rows[(*n)++];
-    r->src = (mix_src_t){ .kind = kind, .a = a, .b = b };
-    snprintf(r->name, sizeof(r->name), "%s", name);
-    r->drum_track = drum_track;
-    r->setting    = MIX_SETTING_NONE;
+    if (list->count < MAX_ROWS) list->rows[list->count++] = row;
 }
 
-/* The dive layer, or MIX_NO_DIVE when none is open or it no longer exists. */
-static uint8_t dive_layer(void)
+static void add_setting_row(mix_row_list_t *list, mix_row_kind_t kind, const char *name)
 {
-    return (s_dive < sequencer_core_get_num_layers()) ? s_dive : (uint8_t)MIX_NO_DIVE;
+    mix_row_t row = { .kind = kind, .src.kind = NO_MIXER_SOURCE, .name_from_drum_track = MIXER_NO_DRUM };
+    snprintf(row.name, sizeof row.name, "%s", name);
+    add_row(list, row);
 }
 
-static uint8_t build_rows(mix_row_t *rows, uint8_t dive)
+[[gnu::format(printf, 3, 4)]]
+static void add_source_row(mix_row_list_t *list, mix_src_t src, const char *name_format, ...)
 {
-    uint8_t n = 0;
-    char name[5];
-    if (dive != MIX_NO_DIVE) {
-        bool drum = sequencer_core_get_layer_type(dive) == SEQ_LAYER_DRUM;
-        uint8_t tracks = sequencer_core_get_layer_tracks(dive);
-        for (uint8_t t = 0; t < tracks && t < SEQ_TRACKS; t++) {
-            snprintf(name, sizeof(name), "T%u", (unsigned)(t + 1u));
-            add_row(rows, &n, MIX_SRC_TRACK, dive, t, drum ? "" : name,
-                    drum ? t : (uint8_t)MIXER_NO_DRUM);
-        }
-        return n;
+    mix_row_t row = { .kind = ROW_SOURCE, .src = src, .name_from_drum_track = MIXER_NO_DRUM };
+    va_list args;
+    va_start(args, name_format);
+    vsnprintf(row.name, sizeof row.name, name_format, args);
+    va_end(args);
+    add_row(list, row);
+}
+
+static void add_drum_track_row(mix_row_list_t *list, mix_src_t src)
+{
+    add_row(list, (mix_row_t){ .kind = ROW_SOURCE, .src = src, .name_from_drum_track = src.track });
+}
+
+static void add_track_rows(mix_row_list_t *list, uint8_t layer)
+{
+    bool is_drum = sequencer_core_get_layer_type(layer) == SEQ_LAYER_DRUM;
+    uint8_t tracks = sequencer_core_get_layer_tracks(layer);
+    for (uint8_t track = 0; track < tracks && track < SEQ_MAX_TRACKS; track++) {
+        mix_src_t src = { .kind = MIX_SRC_TRACK, .layer = layer, .track = track };
+        if (is_drum) add_drum_track_row(list, src);
+        else         add_source_row(list, src, "T%d", track + 1);
     }
-    add_row(rows, &n, MIX_SRC_NONE, 0, 0, seq_state.playing ? "STOP" : "PLAY", MIXER_NO_DRUM);
-    if (n > 0) rows[n - 1u].setting = MIX_SETTING_PLAY;
-    add_row(rows, &n, MIX_SRC_MASTER, 0, 0, "MAST", MIXER_NO_DRUM);
-    add_row(rows, &n, MIX_SRC_LAYER, 0, 0, "DRUM", MIXER_NO_DRUM);
+}
+
+static void add_overview_rows(mix_row_list_t *list)
+{
+    add_setting_row(list, ROW_TRANSPORT, ui_state.playing ? "STOP" : "PLAY");
+    add_source_row(list, (mix_src_t){ .kind = MIX_SRC_MASTER }, "MAST");
+    add_source_row(list, (mix_src_t){ .kind = MIX_SRC_LAYER, .layer = 0 }, "DRUM");
     uint8_t layers = sequencer_core_get_num_layers();
-    for (uint8_t L = 1; L < layers && L < MAX_LAYERS; L++) {
-        /* The Layer page's numbering: index + 1. */
-        snprintf(name, sizeof(name), "L%u", (unsigned)(L + 1u));
-        add_row(rows, &n, MIX_SRC_LAYER, L, 0, name, MIXER_NO_DRUM);
-    }
-    add_row(rows, &n, MIX_SRC_ARP, 0, 0, "ARP", MIXER_NO_DRUM);
-    add_row(rows, &n, MIX_SRC_DRONE, 0, 0, "DRON", MIXER_NO_DRUM);
+    for (uint8_t layer = 1; layer < layers && layer < SEQ_MAX_LAYERS; layer++)
+        add_source_row(list, (mix_src_t){ .kind = MIX_SRC_LAYER, .layer = layer }, "L%d", layer + 1);
+    add_source_row(list, (mix_src_t){ .kind = MIX_SRC_ARP }, "ARP");
+    add_source_row(list, (mix_src_t){ .kind = MIX_SRC_DRONE }, "DRON");
 #if CONFIG_SYNTH_WIRELESS
-    if (live_play_is_ready()) add_row(rows, &n, MIX_SRC_LIVE, 0, 0, "LIVE", MIXER_NO_DRUM);
+    if (live_play_is_ready()) add_source_row(list, (mix_src_t){ .kind = MIX_SRC_LIVE }, "LIVE");
 #endif
-    for (uint8_t c = 0; c < CLIP_SLOT_COUNT; c++) {
-        if (clip_player_slot_state(c) != CLIP_SLOT_LOADED) continue;
-        snprintf(name, sizeof(name), "CLP%u", (unsigned)(c + 1u));
-        add_row(rows, &n, MIX_SRC_CLIP, c, 0, name, MIXER_NO_DRUM);
+    for (uint8_t clip = 0; clip < CLIP_SLOT_COUNT; clip++) {
+        if (clip_player_slot_state(clip) == CLIP_SLOT_ALLOCATED)
+            add_source_row(list, (mix_src_t){ .kind = MIX_SRC_CLIP, .clip_slot = clip }, "CLP%d", clip + 1);
     }
-    add_row(rows, &n, MIX_SRC_NONE, 0, 0, "FADE", MIXER_NO_DRUM);
-    if (n > 0) rows[n - 1u].setting = MIX_SETTING_FADE;
-    add_row(rows, &n, MIX_SRC_NONE, 0, 0, "LINK", MIXER_NO_DRUM);
-    if (n > 0) rows[n - 1u].setting = MIX_SETTING_LINK;
-    return n;
+    add_setting_row(list, ROW_FADE_LENGTH, "FADE");
+    add_setting_row(list, ROW_LINK_GROUP, "LINK");
 }
 
-/* Cursor and scroll clamped onto a row list of n rows. */
-typedef struct { uint8_t cursor, top; } mix_nav_t;
-
-static mix_nav_t clamp_nav(uint8_t n)
+static uint8_t existing_dive_layer(void)
 {
-    mix_nav_t v = { s_cursor, s_top };
-    if (n == 0) return (mix_nav_t){ MIXER_NO_CURSOR, 0 };
-    if (v.cursor >= n) v.cursor = (uint8_t)(n - 1u);
-    if (v.cursor < v.top) v.top = v.cursor;
-    if (v.cursor >= v.top + MIXER_VIS_ROWS) v.top = (uint8_t)(v.cursor - (MIXER_VIS_ROWS - 1u));
-    uint8_t max_top = (n > MIXER_VIS_ROWS) ? (uint8_t)(n - MIXER_VIS_ROWS) : 0u;
-    if (v.top > max_top) v.top = max_top;
-    return v;
+    return (s_dive_layer < sequencer_core_get_num_layers()) ? s_dive_layer : NO_DIVE;
 }
 
-/* Quick-cell slots row r carries, in order; returns how many
- * (0..MIXER_QUICK_MAX). */
-static uint8_t row_cells(const mix_row_t *r, uint8_t slots[MIXER_QUICK_MAX])
+static void build_row_list(mix_row_list_t *list)
 {
-    uint8_t c = 0;
-    if (r->setting != MIX_SETTING_NONE) return 0;
-    for (uint8_t q = 0; q < MIXER_QUICK_MAX; q++) {
-        if (mixer_quick_has(r->src, q)) slots[c++] = q;
+    uint8_t dive_layer = existing_dive_layer();
+    list->count = 0;
+    if (dive_layer == NO_DIVE) add_overview_rows(list);
+    else                       add_track_rows(list, dive_layer);
+}
+
+static row_window_t clamped_window(uint8_t row_count)
+{
+    if (row_count == 0) return (row_window_t){ MIXER_NO_CURSOR, 0 };
+    int cursor = SEQ_CLAMP_INT(s_cursor, 0, row_count - 1);
+    int first_keeping_cursor_visible = SEQ_CLAMP_INT(s_first_visible_row, cursor - (MIXER_VIS_ROWS - 1), cursor);
+    int last_full_window = (row_count > MIXER_VIS_ROWS) ? row_count - MIXER_VIS_ROWS : 0;
+    int first_visible = SEQ_CLAMP_INT(first_keeping_cursor_visible, 0, last_full_window);
+    return (row_window_t){ (uint8_t)cursor, (uint8_t)first_visible };
+}
+
+static quick_cells_t quick_cells(const mix_row_t *row)
+{
+    quick_cells_t cells = { 0 };
+    if (row->kind != ROW_SOURCE) return cells;
+    for (uint8_t slot = 0; slot < MIXER_QUICK_SLOT_COUNT; slot++) {
+        if (mixer_quick_has(row->src, slot)) cells.slots[cells.count++] = slot;
     }
-    return c;
+    return cells;
 }
 
-/* First of the two visible cells: the window follows the selection, which
- * sits on Q1 only at the first cell. */
-static uint8_t win_start(uint8_t cells, uint8_t cell)
+static uint8_t first_visible_cell(uint8_t cell_count, uint8_t selected_cell)
 {
-    int hi = ((int)cells > 2) ? (int)cells - 2 : 0;
-    return (uint8_t)SEQ_CLAMP_INT((int)cell - 1, 0, hi);
+    int last_full_window = (cell_count > VISIBLE_CELLS) ? cell_count - VISIBLE_CELLS : 0;
+    return (uint8_t)SEQ_CLAMP_INT(selected_cell - 1, 0, last_full_window);
 }
 
-static void enter_list(void)
+static void set_turn_mode(turn_mode_t mode)
 {
-    s_mode    = MIX_MODE_LIST;
-    s_cell    = 0;
-    s_editing = false;
+    s_turn_mode = mode;
+    ui_force_redraw = true;
 }
 
-/* Input-side: rebuild the rows and commit the clamped navigation. A dive
- * whose layer went away returns to the overview; PARAM mode drops to LIST
- * when the cursor row no longer has the selected cell. */
-static uint8_t sync_rows(mix_row_t *rows)
+static void leave_cells(void)
 {
-    if (s_dive != MIX_NO_DIVE && dive_layer() == MIX_NO_DIVE) {
-        s_dive   = MIX_NO_DIVE;
-        s_cursor = s_overview_cursor;
+    s_turn_mode = TURN_SCROLLS_ROWS;
+    s_selected_cell = 0;
+}
+
+static void return_to_overview(void)
+{
+    s_dive_layer = NO_DIVE;
+    s_cursor     = s_overview_cursor;
+}
+
+static const mix_row_t *sync_to_live_rows(mix_row_list_t *list)
+{
+    if (s_dive_layer != NO_DIVE && existing_dive_layer() == NO_DIVE) return_to_overview();
+    build_row_list(list);
+    if (list->count == 0) {
+        leave_cells();
+        return NULL;
     }
-    uint8_t n = build_rows(rows, dive_layer());
-    mix_nav_t v = clamp_nav(n);
-    if (n > 0) {
-        s_cursor = v.cursor;
-        s_top    = v.top;
-    }
-    uint8_t slots[MIXER_QUICK_MAX];
-    if (s_mode == MIX_MODE_PARAM && (n == 0 || s_cell >= row_cells(&rows[s_cursor], slots)))
-        enter_list();
-    return n;
+    row_window_t window = clamped_window(list->count);
+    s_cursor            = window.cursor;
+    s_first_visible_row = window.first_visible;
+
+    const mix_row_t *cursor_row = &list->rows[s_cursor];
+    if (s_turn_mode != TURN_SCROLLS_ROWS && s_selected_cell >= quick_cells(cursor_row).count) leave_cells();
+    return cursor_row;
 }
 
 bool mixer_page_in_dive(void)
 {
-    return dive_layer() != MIX_NO_DIVE;
+    return existing_dive_layer() != NO_DIVE;
 }
 
-bool mixer_page_mode_param(void)
+bool mixer_page_encoder_on_cells(void)
 {
-    return s_mode == MIX_MODE_PARAM;
+    return s_turn_mode != TURN_SCROLLS_ROWS;
 }
 
-bool synth_ui_mixer_cursor_row(mix_src_t *src, char name_out[12])
+bool synth_ui_mixer_cursor_row(mix_src_t *src, char name_out[MIXER_ROW_NAME_SIZE])
 {
     if (!synth_ui_mixer_is_active()) return false;
-    mix_row_t rows[MIX_PAGE_ROWS];
-    uint8_t n = sync_rows(rows);
-    if (n == 0 || rows[s_cursor].setting != MIX_SETTING_NONE) return false;
-    *src = rows[s_cursor].src;
-    snprintf(name_out, 12, "%s", rows[s_cursor].name);
+    mix_row_list_t list;
+    const mix_row_t *row = sync_to_live_rows(&list);
+    if (!row || row->kind != ROW_SOURCE) return false;
+    *src = row->src;
+    snprintf(name_out, MIXER_ROW_NAME_SIZE, "%s", row->name);
     return true;
+}
+
+static void format_list_title(char *out, size_t out_size)
+{
+    uint8_t dive_layer = existing_dive_layer();
+    if (dive_layer == NO_DIVE)
+        snprintf(out, out_size, "MIXER");
+    else if (sequencer_core_get_layer_type(dive_layer) == SEQ_LAYER_DRUM)
+        snprintf(out, out_size, "MIXER DRUM");
+    else
+        snprintf(out, out_size, "MIXER L%u", (unsigned)(dive_layer + 1u));
+}
+
+static bool is_muted_outside_mixer(mix_src_t src)
+{
+    if (src.kind == MIX_SRC_TRACK) return sequencer_core_get_track_mute(src.layer, src.track);
+    return src.kind == MIX_SRC_ARP && arp_get_muted();
+}
+
+static void fill_setting_text(char *out, size_t out_size, mix_row_kind_t kind)
+{
+    if (kind == ROW_TRANSPORT && ui_state.playing && transport_stop_is_armed())
+        snprintf(out, out_size, "..");
+    else if (kind == ROW_FADE_LENGTH)
+        snprintf(out, out_size, "%u bar", (unsigned)mixer_fade_bars(mixer_get_fade_bars_idx()));
+    else if (kind == ROW_LINK_GROUP)
+        snprintf(out, out_size, "%c", 'A' + s_link_group - 1);
+}
+
+static void fill_source_row(mixer_view_row_t *out, const mix_row_t *row, uint8_t first_cell)
+{
+    mix_src_t src = row->src;
+    uint8_t fade_target;
+    if (mixer_fade_active(src, &fade_target)) out->fade_to_pct = fade_target;
+    out->level_pct           = mixer_get_pos(src);
+    out->has_level           = true;
+    out->has_mute            = mixer_has_mute(src);
+    out->muted_in_mixer      = out->has_mute && mixer_get_mute(src);
+    out->muted_outside_mixer = is_muted_outside_mixer(src);
+    out->link_group          = mixer_get_link(src);
+
+    quick_cells_t cells = quick_cells(row);
+    if (first_cell < cells.count) mixer_quick_text(src, cells.slots[first_cell], out->quick1_text);
+    if (first_cell + 1 < cells.count) mixer_quick_text(src, cells.slots[first_cell + 1], out->quick2_text);
+}
+
+static void fill_row(mixer_view_row_t *out, const mix_row_t *row, uint8_t first_cell)
+{
+    memcpy(out->name, row->name, sizeof out->name);
+    out->drum_track  = row->name_from_drum_track;
+    out->fade_to_pct = MIXER_NO_FADE;
+    if (row->kind == ROW_SOURCE) fill_source_row(out, row, first_cell);
+    else                         fill_setting_text(out->setting_text, sizeof out->setting_text, row->kind);
 }
 
 void mixer_build_view(mixer_view_t *out)
 {
-    mix_row_t rows[MIX_PAGE_ROWS];
-    /* Zeroed first: the signature hashes the whole struct. */
-    memset(out, 0, sizeof(*out));
-    uint8_t dive = dive_layer();
-    uint8_t n = build_rows(rows, dive);
-    mix_nav_t v = clamp_nav(n);
-    /* PARAM mode's selected cell, if the cursor row still has it. */
-    uint8_t slots[MIXER_QUICK_MAX];
-    uint8_t cur_cells = (s_mode == MIX_MODE_PARAM && n > 0) ? row_cells(&rows[v.cursor], slots) : 0u;
-    bool    param = s_cell < cur_cells;
-    uint8_t slot  = param ? slots[s_cell] : 0u;
-    uint8_t start = param ? win_start(cur_cells, s_cell) : 0u;   /* cursor row's window */
-    uint8_t focus = MIXER_FOCUS_NONE;
-    if (n > 0 && s_shift_held) focus = MIXER_FOCUS_LEVEL;
-    else if (param)            focus = (uint8_t)(MIXER_FOCUS_Q1 + (s_cell - start));
+    memset(out, 0, sizeof *out);
+    out->cursor = MIXER_NO_CURSOR;
 
-    if (param) {
-        /* The selected quick cell shows only its value; its label goes here. */
-        snprintf(out->title, sizeof(out->title), "MIXER  %s",
-                 mixer_quick_label(rows[v.cursor].src, slot));
-    } else if (dive == MIX_NO_DIVE) {
-        snprintf(out->title, sizeof(out->title), "MIXER");
-    } else if (sequencer_core_get_layer_type(dive) == SEQ_LAYER_DRUM) {
-        snprintf(out->title, sizeof(out->title), "MIXER DRUM");
-    } else {
-        snprintf(out->title, sizeof(out->title), "MIXER L%u", (unsigned)(dive + 1u));
-    }
-    if (seq_state.playing)
-        ui_clock_text(out->clock, sizeof out->clock, sequencer_core_play_ticks(),
+    mix_row_list_t list;
+    build_row_list(&list);
+    row_window_t window = clamped_window(list.count);
+    bool has_rows = list.count > 0;
+
+    quick_cells_t cursor_cells = { 0 };
+    if (has_rows && s_turn_mode != TURN_SCROLLS_ROWS) cursor_cells = quick_cells(&list.rows[window.cursor]);
+    bool cell_selected = s_selected_cell < cursor_cells.count;
+    uint8_t first_cell = cell_selected ? first_visible_cell(cursor_cells.count, s_selected_cell) : 0u;
+
+    if (cell_selected)
+        snprintf(out->title, sizeof out->title, "MIXER  %s",
+                 mixer_quick_label(list.rows[window.cursor].src, cursor_cells.slots[s_selected_cell]));
+    else
+        format_list_title(out->title, sizeof out->title);
+    if (ui_state.playing)
+        ui_clock_text(out->clock, sizeof out->clock, sequencer_core_ticks_since_first_bar(),
                       ui_clock_get_phrase_idx());
 
-    uint8_t shown = (uint8_t)(n - v.top);
-    if (shown > MIXER_VIS_ROWS) shown = MIXER_VIS_ROWS;
-    out->row_count  = shown;
-    out->cursor     = (v.cursor == MIXER_NO_CURSOR) ? (uint8_t)MIXER_NO_CURSOR
-                                                    : (uint8_t)(v.cursor - v.top);
-    out->focus      = focus;
-    out->editing    = (focus == MIXER_FOCUS_Q1 || focus == MIXER_FOCUS_Q2) && s_editing;
-    out->more_above = v.top > 0u;
-    out->more_below = (uint8_t)(v.top + shown) < n;
+    if (has_rows && s_shift_held) {
+        out->focus = MIXER_FOCUS_LEVEL;
+    } else if (cell_selected) {
+        out->focus   = (uint8_t)(MIXER_FOCUS_QUICK1 + (s_selected_cell - first_cell));
+        out->editing = s_turn_mode == TURN_EDITS_CELL;
+    }
 
-    for (uint8_t i = 0; i < shown; i++) {
-        const mix_row_t *r = &rows[v.top + i];
-        mixer_view_row_t *o = &out->rows[i];
-        memcpy(o->name, r->name, sizeof(o->name));
-        o->drum_track = r->drum_track;
-        o->fade_to    = MIXER_NO_FADE;
-        if (r->setting == MIX_SETTING_PLAY) {
-            /* The name carries the state; the value cell marks a stop that
-             * waits for its tick or fades, as the menu row's "Stop.." does. */
-            if (seq_state.playing && transport_stop_is_armed())
-                snprintf(o->text, sizeof(o->text), "..");
-            continue;
+    uint8_t rows_from_window = (uint8_t)(list.count - window.first_visible);
+    out->row_count  = (rows_from_window > MIXER_VIS_ROWS) ? MIXER_VIS_ROWS : rows_from_window;
+    out->more_above = window.first_visible > 0;
+    out->more_below = rows_from_window > MIXER_VIS_ROWS;
+    if (has_rows) out->cursor = (uint8_t)(window.cursor - window.first_visible);
+    for (uint8_t i = 0; i < out->row_count; i++)
+        fill_row(&out->rows[i], &list.rows[window.first_visible + i], i == out->cursor ? first_cell : 0u);
+}
+
+uint32_t mixer_view_build_and_hash(mixer_view_t *out)
+{
+    mixer_build_view(out);
+    return FNV1A_VALUE(FNV1A_OFFSET, *out);
+}
+
+static void turn_row_value(const mix_row_t *row, int steps)
+{
+    switch (row->kind) {
+        case ROW_SOURCE: {
+            int level = mixer_get_pos(row->src) + LEVEL_STEP * steps;
+            mixer_set_pos(row->src, SEQ_CLAMP_U8(level, 0, MIXER_POS_MAX));
+            break;
         }
-        if (r->setting == MIX_SETTING_FADE) {
-            snprintf(o->text, sizeof(o->text), "%u bar",
-                     (unsigned)mixer_fade_bars(mixer_get_fade_bars_idx()));
-            continue;   /* no level, no mute */
-        }
-        if (r->setting == MIX_SETTING_LINK) {
-            snprintf(o->text, sizeof(o->text), "%c", 'A' + s_link_group - 1);
-            continue;
-        }
-        o->pos        = mixer_get_pos(r->src);
-        uint8_t to;
-        if (mixer_fade_active(r->src, &to)) o->fade_to = to;
-        o->has_level  = 1;
-        o->has_mute   = mixer_has_mute(r->src);
-        o->mute       = o->has_mute && mixer_get_mute(r->src);
-        if (r->src.kind == MIX_SRC_TRACK) o->hard_mute = sequencer_core_get_track_mute(r->src.a, r->src.b);
-        else if (r->src.kind == MIX_SRC_ARP) o->hard_mute = arp_get_muted();
-        uint8_t rs[MIXER_QUICK_MAX];
-        uint8_t cells = row_cells(r, rs);
-        uint8_t w     = (param && (uint8_t)(v.top + i) == v.cursor) ? start : 0u;
-        if (w < cells)      mixer_quick_text(r->src, rs[w], o->q1);
-        if (w + 1u < cells) mixer_quick_text(r->src, rs[w + 1u], o->q2);
-        o->link       = mixer_get_link(r->src);
+        case ROW_FADE_LENGTH:
+            mixer_set_fade_bars_idx(SEQ_CLAMP_U8(mixer_get_fade_bars_idx() + steps, 0, MIXER_FADE_BARS_COUNT - 1));
+            break;
+        case ROW_LINK_GROUP:
+            s_link_group = SEQ_CLAMP_U8(s_link_group + steps, 1, MIXER_LINK_GROUP_MAX);
+            break;
+        case ROW_TRANSPORT:
+            break;
     }
 }
 
-uint32_t mixer_view_signature(mixer_view_t *out)
+static void turn_page(const mix_row_t *cursor_row, uint8_t row_count, int steps)
 {
-    mixer_build_view(out);
-    return fnv1a_bytes(FNV1A_OFFSET, out, sizeof(*out));
+    switch (s_turn_mode) {
+        case TURN_SCROLLS_ROWS:
+            s_cursor            = SEQ_CLAMP_U8(s_cursor + steps, 0, row_count - 1);
+            s_first_visible_row = clamped_window(row_count).first_visible;
+            break;
+        case TURN_SELECTS_CELL:
+            s_selected_cell = SEQ_CLAMP_U8(s_selected_cell + steps, 0, quick_cells(cursor_row).count - 1);
+            break;
+        case TURN_EDITS_CELL:
+            mixer_quick_step(cursor_row->src, quick_cells(cursor_row).slots[s_selected_cell], steps);
+            break;
+    }
 }
 
 bool synth_ui_mixer_handle_encoder(int steps, bool shift)
@@ -301,146 +374,132 @@ bool synth_ui_mixer_handle_encoder(int steps, bool shift)
     if (!synth_ui_mixer_is_active()) return false;
     s_shift_held = shift;
     if (steps == 0) return true;
-    mix_row_t rows[MIX_PAGE_ROWS];
-    uint8_t n = sync_rows(rows);
-    if (n == 0) return true;
-    const mix_row_t *r = &rows[s_cursor];
-    uint8_t slots[MIXER_QUICK_MAX];
-    uint8_t cells = row_cells(r, slots);
-    if (shift && r->setting == MIX_SETTING_FADE) {
-        int idx = (int)mixer_get_fade_bars_idx() + steps;
-        mixer_set_fade_bars_idx((uint8_t)SEQ_CLAMP_INT(idx, 0, MIXER_FADE_BARS_COUNT - 1));
-    } else if (shift && r->setting == MIX_SETTING_LINK) {
-        s_link_group = (uint8_t)SEQ_CLAMP_INT((int)s_link_group + steps, 1, (int)MIXER_LINK_COUNT);
-    } else if (shift && r->setting != MIX_SETTING_NONE) {
-        /* A settings row without a shift action (PLAY): no level. */
-    } else if (shift) {
-        int pos = (int)mixer_get_pos(r->src) + MIX_LEVEL_STEP * steps;
-        mixer_set_pos(r->src, (uint8_t)SEQ_CLAMP_INT(pos, 0, (int)MIXER_POS_MAX));
-    } else if (s_mode == MIX_MODE_PARAM && s_editing) {
-        mixer_quick_step(r->src, slots[s_cell], steps);
-    } else if (s_mode == MIX_MODE_PARAM) {
-        /* sync_rows() left PARAM mode only on a row with s_cell, so cells > 0. */
-        s_cell = (uint8_t)SEQ_CLAMP_INT((int)s_cell + steps, 0, (int)cells - 1);
-    } else {
-        s_cursor = (uint8_t)SEQ_CLAMP_INT((int)s_cursor + steps, 0, (int)n - 1);
-        s_cell   = 0;
-        mix_nav_t v = clamp_nav(n);
-        s_top = v.top;
-    }
-    s_force_redraw = true;
+    mix_row_list_t list;
+    const mix_row_t *cursor_row = sync_to_live_rows(&list);
+    if (!cursor_row) return true;
+    if (shift) turn_row_value(cursor_row, steps);
+    else       turn_page(cursor_row, list.count, steps);
+    ui_force_redraw = true;
     return true;
+}
+
+static void dive_into_layer(uint8_t layer)
+{
+    s_overview_cursor   = s_cursor;
+    s_dive_layer        = layer;
+    s_cursor            = 0;
+    s_first_visible_row = 0;
+    ui_force_redraw     = true;
+}
+
+static void click_row(const mix_row_t *row)
+{
+    switch (row->kind) {
+        case ROW_SOURCE:
+            if (row->src.kind == MIX_SRC_LAYER) dive_into_layer(row->src.layer);
+            break;
+        case ROW_LINK_GROUP:
+            mixer_clear_links();
+            ui_force_redraw = true;
+            break;
+        case ROW_TRANSPORT:
+            synth_ui_toggle_playing();
+            ui_force_redraw = true;
+            break;
+        case ROW_FADE_LENGTH:
+            break;
+    }
 }
 
 bool synth_ui_mixer_handle_button(void)
 {
     if (!synth_ui_mixer_is_active()) return false;
-    mix_row_t rows[MIX_PAGE_ROWS];
-    uint8_t n = sync_rows(rows);
-    if (n == 0) return true;
-    if (s_mode == MIX_MODE_PARAM) {
-        s_editing = !s_editing;
-        s_force_redraw = true;
-    } else if (rows[s_cursor].src.kind == MIX_SRC_LAYER) {
-        s_overview_cursor = s_cursor;
-        s_dive   = rows[s_cursor].src.a;
-        s_cursor = 0;
-        s_top    = 0;
-        s_force_redraw = true;
-    } else if (rows[s_cursor].setting == MIX_SETTING_LINK) {
-        mixer_clear_links();
-        s_force_redraw = true;
-    } else if (rows[s_cursor].setting == MIX_SETTING_PLAY) {
-        synth_ui_toggle_playing();
-        s_force_redraw = true;
+    mix_row_list_t list;
+    const mix_row_t *cursor_row = sync_to_live_rows(&list);
+    if (!cursor_row) return true;
+    switch (s_turn_mode) {
+        case TURN_SCROLLS_ROWS: click_row(cursor_row); break;
+        case TURN_SELECTS_CELL: set_turn_mode(TURN_EDITS_CELL); break;
+        case TURN_EDITS_CELL:   set_turn_mode(TURN_SELECTS_CELL); break;
     }
     return true;
 }
 
-bool synth_ui_mixer_button1(void)
+bool synth_ui_mixer_toggle_mute(void)
 {
     if (!synth_ui_mixer_is_active()) return false;
-    mix_row_t rows[MIX_PAGE_ROWS];
-    uint8_t n = sync_rows(rows);
-    if (n == 0) return true;
-    mix_src_t src = rows[s_cursor].src;
-    if (rows[s_cursor].setting == MIX_SETTING_NONE && mixer_has_mute(src)) {
-        mixer_set_mute(src, !mixer_get_mute(src));
-        s_force_redraw = true;
+    mix_row_list_t list;
+    const mix_row_t *row = sync_to_live_rows(&list);
+    if (row && row->kind == ROW_SOURCE && mixer_has_mute(row->src)) {
+        mixer_set_mute(row->src, !mixer_get_mute(row->src));
+        ui_force_redraw = true;
     }
     return true;
 }
 
-bool synth_ui_mixer_button2(void)
+bool synth_ui_mixer_toggle_cells(void)
 {
     if (!synth_ui_mixer_is_active()) return false;
-    mix_row_t rows[MIX_PAGE_ROWS];
-    uint8_t n = sync_rows(rows);
-    if (n == 0) return true;
-    uint8_t slots[MIXER_QUICK_MAX];
-    if (s_mode == MIX_MODE_PARAM) {
-        enter_list();
-        s_force_redraw = true;
-    } else if (row_cells(&rows[s_cursor], slots) > 0u) {
-        s_mode    = MIX_MODE_PARAM;
-        s_cell    = 0;
-        s_editing = false;
-        s_force_redraw = true;
+    mix_row_list_t list;
+    const mix_row_t *row = sync_to_live_rows(&list);
+    if (!row) return true;
+    if (s_turn_mode != TURN_SCROLLS_ROWS) {
+        leave_cells();
+        ui_force_redraw = true;
+    } else if (quick_cells(row).count > 0) {
+        s_selected_cell = 0;
+        set_turn_mode(TURN_SELECTS_CELL);
     }
     return true;
 }
 
-bool synth_ui_mixer_fade(void)
+bool synth_ui_mixer_toggle_fade(void)
 {
     if (!synth_ui_mixer_is_active()) return false;
-    mix_row_t rows[MIX_PAGE_ROWS];
-    uint8_t n = sync_rows(rows);
-    if (n == 0) return true;
-    if (rows[s_cursor].setting == MIX_SETTING_NONE) {
-        mixer_fade_toggle(rows[s_cursor].src);
-        s_force_redraw = true;
+    mix_row_list_t list;
+    const mix_row_t *row = sync_to_live_rows(&list);
+    if (row && row->kind == ROW_SOURCE) {
+        mixer_fade_toggle(row->src);
+        ui_force_redraw = true;
     }
     return true;
 }
 
-bool synth_ui_mixer_link(void)
+bool synth_ui_mixer_toggle_link(void)
 {
     if (!synth_ui_mixer_is_active()) return false;
-    mix_row_t rows[MIX_PAGE_ROWS];
-    uint8_t n = sync_rows(rows);
-    if (n == 0) return true;
-    if (rows[s_cursor].setting == MIX_SETTING_NONE) {
-        mix_src_t src = rows[s_cursor].src;
-        mixer_set_link(src, mixer_get_link(src) == s_link_group ? (uint8_t)MIXER_LINK_NONE : s_link_group);
-        s_force_redraw = true;
+    mix_row_list_t list;
+    const mix_row_t *row = sync_to_live_rows(&list);
+    if (row && row->kind == ROW_SOURCE) {
+        bool already_linked = mixer_get_link(row->src) == s_link_group;
+        mixer_set_link(row->src, already_linked ? (uint8_t)MIXER_LINK_NONE : s_link_group);
+        ui_force_redraw = true;
     }
     return true;
 }
 
-bool synth_ui_mixer_back(void)
+bool synth_ui_mixer_leave_dive(void)
 {
-    if (!synth_ui_mixer_is_active() || dive_layer() == MIX_NO_DIVE) return false;
-    s_dive   = MIX_NO_DIVE;
-    s_cursor = s_overview_cursor;
-    enter_list();
-    mix_row_t rows[MIX_PAGE_ROWS];
-    (void)sync_rows(rows);   /* clamps the restored cursor and scroll */
-    s_force_redraw = true;
+    if (!synth_ui_mixer_is_active() || !mixer_page_in_dive()) return false;
+    return_to_overview();
+    leave_cells();
+    mix_row_list_t list;
+    sync_to_live_rows(&list);
+    ui_force_redraw = true;
     return true;
 }
 
-bool synth_ui_mixer_shift(bool held)
+bool synth_ui_mixer_set_shift_held(bool held)
 {
     s_shift_held = held;
     if (!synth_ui_mixer_is_active()) return false;
-    s_force_redraw = true;
+    ui_force_redraw = true;
     return true;
 }
 
-bool synth_ui_mixer_shoulder(void)
+bool synth_ui_mixer_open_main_menu(void)
 {
     if (!synth_ui_mixer_is_active()) return false;
-    /* The dive stays, so coming back lands where the user was. */
     synth_ui_menu_toggle();
     synth_ui_menu_go_main();
     return true;

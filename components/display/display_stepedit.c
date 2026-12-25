@@ -1,135 +1,102 @@
 #include "display_stepedit.h"
-#include <stdio.h>
+#include "priv_param_popup.h"
+#include "seq_model.h"
 
-/* Yellow header (rows 0..15) carries the STEP title; the visible field window
- * starts at y=24 so no row crosses the 16px seam, and ends above the hint strip
- * (display_hint.c, y 57..63). 9 px row pitch fits SE_VISIBLE_ROWS baselines
- * (24..51) with descent room above the strip - which is what caps the window
- * at four of the eight (or nine) fields. */
-#define SE_TITLE_Y   8
-#define SE_ROW_H     9
-#define SE_FIRST_ROW 24
-/* Scroll cues share the cursor marker's 3 px size, parked clear of the widest
- * value string. */
-#define SE_CUE_X     124
+#define OPENS_SCREEN_CUE ">"
 
-/* Select/adjust phases in one row: triangle
- * marker when merely selected (turn navigates), box+invert when in adjust
- * mode (turn changes the value). */
-static void se_draw_row(u8g2_t *u8g2, uint8_t y, const char *label,
-                        const char *value, bool selected, bool editing)
+#define FONT_DESCENT 2
+_Static_assert(POPUP_FIRST_BASELINE + (SE_VISIBLE_ROWS - 1) * POPUP_ROW_PITCH + FONT_DESCENT
+               < DISPLAY_HINT_STRIP_Y, "the last row clears the hint strip");
+
+static const char *const field_labels[SE_FIELD_COUNT] = {
+    [SE_FIELD_PITCH]         = "Pitch",
+    [SE_FIELD_PROB]          = "Prob",
+    [SE_FIELD_RATCHET]       = "Ratchet",
+    [SE_FIELD_EVERY_N_LOOPS] = "Every",
+    [SE_FIELD_NEEDS_PREV]    = "Prev",
+    [SE_FIELD_VEL]           = "Vel",
+    [SE_FIELD_NUDGE]         = "Nudge",
+    [SE_FIELD_TAPER]         = "Taper",
+    [SE_FIELD_WT_FRAME]      = "FRM",
+};
+
+static void format_frame_lock(char *out, size_t size, uint8_t frame_lock)
 {
-    char buf[26];
-    snprintf(buf, sizeof(buf), "%-8s: %s", label, value);
-    if (selected && editing) {
-        uint8_t w = (uint8_t)(u8g2_GetStrWidth(u8g2, buf) + 4);
-        u8g2_DrawBox(u8g2, 4, (uint8_t)(y - 8), w, SE_ROW_H);
-        u8g2_SetDrawColor(u8g2, 0);
-        u8g2_DrawStr(u8g2, 6, y, buf);
-        u8g2_SetDrawColor(u8g2, 1);
-    } else if (selected) {
-        u8g2_DrawStr(u8g2, 6, y, buf);
-        u8g2_DrawTriangle(u8g2, 0, (int16_t)(y - 6),
-                                0, (int16_t)(y - 1),
-                                3, (int16_t)(y - 3));
-    } else {
-        u8g2_DrawStr(u8g2, 6, y, buf);
+    if (frame_lock == SEQ_WT_FRAME_UNSET) snprintf(out, size, "--");
+    else                                  snprintf(out, size, "%u", frame_lock - SEQ_WT_FRAME_FIRST);
+}
+
+static void format_field_value(char *out, size_t size, const stepedit_view_t *view,
+                               stepedit_field_t field)
+{
+    switch (field) {
+        case SE_FIELD_PITCH:         format_signed(out, size, view->pitch_ofs);         break;
+        case SE_FIELD_PROB:          snprintf(out, size, "%u%%", view->prob);           break;
+        case SE_FIELD_RATCHET:
+            snprintf(out, size, "%u" OPENS_SCREEN_CUE, view->ratchet);
+            break;
+        case SE_FIELD_EVERY_N_LOOPS: snprintf(out, size, "%u", view->every_n_loops);    break;
+        case SE_FIELD_NEEDS_PREV:
+            snprintf(out, size, "%s", view->needs_prev_played ? "ON" : "OFF");
+            break;
+        case SE_FIELD_VEL:           format_signed(out, size, view->vel_adj);           break;
+        case SE_FIELD_NUDGE:         format_signed(out, size, view->nudge);             break;
+        case SE_FIELD_TAPER:
+            snprintf(out, size, view->ratchet_taper_pct_per_hit != 0 ? "%+d%%" : "%d",
+                     view->ratchet_taper_pct_per_hit);
+            break;
+        case SE_FIELD_WT_FRAME:
+        case SE_FIELD_COUNT:         format_frame_lock(out, size, view->wt_frame_lock); break;
     }
 }
 
-/* One field's label and value text. Signed fields print an explicit + and a
- * bare 0 when neutral, so "off" reads differently from a set value. */
-static void se_field_text(const stepedit_view_t *view, uint8_t field,
-                          const char **label_out, char *value_out, size_t value_sz)
+static bool field_is_toggle(stepedit_field_t field)
 {
-    switch (field) {
-        case SE_FIELD_PITCH:
-            *label_out = "Pitch";
-            if (view->pitch_ofs != 0) snprintf(value_out, value_sz, "%+d", (int)view->pitch_ofs);
-            else                      snprintf(value_out, value_sz, "0");
-            break;
-        case SE_FIELD_PROB:
-            *label_out = "Prob";
-            snprintf(value_out, value_sz, "%u%%", (unsigned)view->prob);
-            break;
-        case SE_FIELD_RATCHET:
-            /* Hit count; '>' marks the click that opens the ratchet grid. */
-            *label_out = "Ratchet";
-            snprintf(value_out, value_sz, "%u>", (unsigned)view->ratchet);
-            break;
-        case SE_FIELD_EVERY:
-            *label_out = "Every";
-            snprintf(value_out, value_sz, "%u", (unsigned)view->every);
-            break;
-        case SE_FIELD_PREV:
-            *label_out = "Prev";
-            snprintf(value_out, value_sz, "%s", view->prev ? "ON" : "OFF");
-            break;
-        case SE_FIELD_VEL:
-            *label_out = "Vel";
-            if (view->vel_adj != 0) snprintf(value_out, value_sz, "%+d", (int)view->vel_adj);
-            else                    snprintf(value_out, value_sz, "0");
-            break;
-        case SE_FIELD_NUDGE:
-            *label_out = "Nudge";
-            if (view->nudge != 0) snprintf(value_out, value_sz, "%+d", (int)view->nudge);
-            else                  snprintf(value_out, value_sz, "0");
-            break;
-        case SE_FIELD_TAPER:
-            *label_out = "Taper";
-            if (view->taper != 0) snprintf(value_out, value_sz, "%+d%%", (int)view->taper);
-            else                  snprintf(value_out, value_sz, "0");
-            break;
-        default:
-            *label_out = "FRM";
-            if (view->frame != 0u) snprintf(value_out, value_sz, "%u", (unsigned)(view->frame - 1u));
-            else                   snprintf(value_out, value_sz, "--");
-            break;
+    return field == SE_FIELD_NEEDS_PREV;
+}
+
+static void draw_scroll_cues(u8g2_t *u8g2, bool fields_above, bool fields_below)
+{
+    const uint8_t left  = 124;
+    const uint8_t right = left + 3;
+    const uint8_t tip_x = left + 1;
+
+    if (fields_above) {
+        const uint8_t base_y = popup_row_baseline(0) - 2;
+        u8g2_DrawTriangle(u8g2, left, base_y, right, base_y, tip_x, base_y - 5);
+    }
+    if (fields_below) {
+        const uint8_t base_y = popup_row_baseline(SE_VISIBLE_ROWS - 1) - 7;
+        u8g2_DrawTriangle(u8g2, left, base_y, right, base_y, tip_x, base_y + 5);
     }
 }
 
 void display_stepedit_draw_frame(u8g2_t *u8g2, const stepedit_view_t *view)
 {
     u8g2_ClearBuffer(u8g2);
-    u8g2_SetDrawColor(u8g2, 1);
+    u8g2_SetDrawColor(u8g2, DRAW_COLOR_SET);
     u8g2_SetFont(u8g2, u8g2_font_6x10_tf);
 
-    if (view == NULL) { return; }
+    if (view == NULL) return;
 
     char title[24];
     snprintf(title, sizeof(title), "STEP L%u T%u S%02u",
-             (unsigned)(view->layer_idx + 1), (unsigned)(view->track_idx + 1),
-             (unsigned)(view->step_idx + 1));
-    u8g2_DrawStr(u8g2, 2, SE_TITLE_Y, title);
-    u8g2_DrawHLine(u8g2, 0, 15, 128);
+             view->layer_idx + 1u, view->track_idx + 1u, view->step_idx + 1u);
+    draw_popup_title(u8g2, title);
 
-    uint8_t count = view->has_frame ? (uint8_t)SE_FIELD_COUNT : (uint8_t)SE_FIELD_FRAME;
-    uint8_t first = view->first_row;
-    if (first > count - SE_VISIBLE_ROWS) first = (uint8_t)(count - SE_VISIBLE_ROWS);
+    const uint8_t field_count     = view->track_plays_wavetable ? SE_FIELD_COUNT
+                                                                : SE_FIELD_COUNT_WITHOUT_WT_FRAME;
+    const uint8_t last_window_top = field_count - SE_VISIBLE_ROWS;
+    const uint8_t window_top      = view->first_visible_field > last_window_top
+                                  ? last_window_top : view->first_visible_field;
 
-    uint8_t y = SE_FIRST_ROW;
-    char val[8];
-
-    for (uint8_t i = 0; i < SE_VISIBLE_ROWS; i++) {
-        uint8_t field = (uint8_t)(first + i);
-        const char *label = "";
-        se_field_text(view, field, &label, val, sizeof(val));
-        /* Prev is click-toggled and has no adjust phase - never inverted. */
-        bool editing = view->editing && field != SE_FIELD_PREV;
-        se_draw_row(u8g2, y, label, val, view->field_cursor == field, editing);
-        y = (uint8_t)(y + SE_ROW_H);
+    for (uint8_t row = 0; row < SE_VISIBLE_ROWS; row++) {
+        stepedit_field_t field = (stepedit_field_t)(window_top + row);
+        char value[8];
+        format_field_value(value, sizeof(value), view, field);
+        draw_popup_row(u8g2, row, field_labels[field], value, view->field_cursor == field,
+                       view->editing && !field_is_toggle(field));
     }
 
-    /* Scroll cues: which way the hidden fields lie, on the first/last row. */
-    if (first > 0) {
-        u8g2_DrawTriangle(u8g2, SE_CUE_X,     (int16_t)(SE_FIRST_ROW - 2),
-                                SE_CUE_X + 3, (int16_t)(SE_FIRST_ROW - 2),
-                                SE_CUE_X + 1, (int16_t)(SE_FIRST_ROW - 7));
-    }
-    if (first + SE_VISIBLE_ROWS < count) {
-        int16_t ly = (int16_t)(SE_FIRST_ROW + (SE_VISIBLE_ROWS - 1) * SE_ROW_H);
-        u8g2_DrawTriangle(u8g2, SE_CUE_X,     (int16_t)(ly - 7),
-                                SE_CUE_X + 3, (int16_t)(ly - 7),
-                                SE_CUE_X + 1, (int16_t)(ly - 2));
-    }
+    draw_scroll_cues(u8g2, window_top > 0, window_top < last_window_top);
 }

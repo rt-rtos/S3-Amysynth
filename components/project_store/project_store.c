@@ -4,213 +4,251 @@
 
 #include "sdkconfig.h"
 #include <string.h>
+#include <strings.h>
 #if CONFIG_SYNTH_PROJECT_STORE
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 #include <unistd.h>
 
 static const char *TAG = "project_store";
 
-#define PROJECT_HDR_LEN 32
-#define SLOT_MAX_PATH (sizeof(PROJECT_FS_BASE) + 8 + 1)
+#define MAX_PAYLOAD_BYTES (1u << 20)
 
-static void slot_path(uint8_t slot, bool tmp, char out[SLOT_MAX_PATH])
+#define SLOT_EXTENSION      "amp"
+#define TEMP_EXTENSION      "tmp"
+#define SLOT_PATH_BYTES     sizeof(PROJECT_FS_BASE "/P255." SLOT_EXTENSION)
+
+_Static_assert(sizeof(TEMP_EXTENSION) <= sizeof(SLOT_EXTENSION), "SLOT_PATH_BYTES fits both");
+
+typedef struct {
+    uint32_t magic;
+    uint16_t fmt_version;
+    char     name[PROJECT_NAME_BYTES];
+    uint32_t payload_len;
+    uint32_t payload_crc;
+} project_header_t;
+
+static bool slot_is_accessible(uint8_t slot)
 {
-    snprintf(out, SLOT_MAX_PATH, PROJECT_FS_BASE "/P%02u.%s",
-             (unsigned)slot, tmp ? "tmp" : "amp");
+    return project_fs_ok() && slot < CONFIG_SYNTH_PROJECT_MAX_SLOTS;
 }
 
-static void put_hdr(uint8_t hdr[PROJECT_HDR_LEN], const char *name,
-                    uint32_t payload_len, uint32_t crc)
+static void format_slot_path(uint8_t slot, const char *extension, char path[SLOT_PATH_BYTES])
 {
-    memset(hdr, 0, PROJECT_HDR_LEN);
+    snprintf(path, SLOT_PATH_BYTES, PROJECT_FS_BASE "/P%02u.%s", (unsigned)slot, extension);
+}
+
+static FILE *open_slot(uint8_t slot)
+{
+    char path[SLOT_PATH_BYTES];
+    format_slot_path(slot, SLOT_EXTENSION, path);
+    return fopen(path, "rb");
+}
+
+static void encode_header(const char *name, const uint8_t *payload, size_t payload_len,
+                          uint8_t encoded[PROJECT_HEADER_BYTES])
+{
+    char padded_name[PROJECT_NAME_BYTES] = {0};
+    if (name) strncpy(padded_name, name, PROJECT_NAME_BYTES - 1);
+    const uint16_t reserved = 0;
+
+    memset(encoded, 0, PROJECT_HEADER_BYTES);
     tlv_writer_t w;
-    tlv_writer_init(&w, hdr, PROJECT_HDR_LEN);
+    tlv_writer_init(&w, encoded, PROJECT_HEADER_BYTES);
     tlv_put_u32(&w, PROJECT_MAGIC);
     tlv_put_u16(&w, PROJECT_FMT_VERSION);
-    tlv_put_u16(&w, 0);                        /* reserved */
-    char nm[PROJECT_NAME_LEN] = {0};
-    if (name) strncpy(nm, name, PROJECT_NAME_LEN - 1);
-    tlv_put_bytes(&w, nm, PROJECT_NAME_LEN);
-    tlv_put_u32(&w, payload_len);
-    tlv_put_u32(&w, crc);
+    tlv_put_u16(&w, reserved);
+    tlv_put_bytes(&w, padded_name, PROJECT_NAME_BYTES);
+    tlv_put_u32(&w, (uint32_t)payload_len);
+    tlv_put_u32(&w, project_crc32(payload, payload_len));
 }
 
-/* Decode put_hdr()'s layout and validate it: magic, format version <= ours,
- * payload length within the write-side bounds. One check for slot files and
- * in-memory images alike. */
-static bool hdr_decode(const uint8_t hdr[PROJECT_HDR_LEN], uint32_t *payload_len,
-                       uint32_t *crc, char nm[PROJECT_NAME_LEN])
+static bool decode_header(const uint8_t encoded[PROJECT_HEADER_BYTES], project_header_t *header)
 {
-    uint32_t magic = 0;
-    uint16_t ver = 0, reserved = 0;
+    uint16_t reserved = 0;
     tlv_reader_t r;
-    tlv_reader_init(&r, hdr, PROJECT_HDR_LEN);
-    bool ok = tlv_get_u32(&r, &magic) && tlv_get_u16(&r, &ver)
-           && tlv_get_u16(&r, &reserved)
-           && tlv_get_bytes(&r, nm, PROJECT_NAME_LEN)
-           && tlv_get_u32(&r, payload_len) && tlv_get_u32(&r, crc);
-    return ok && magic == PROJECT_MAGIC && ver <= PROJECT_FMT_VERSION
-              && *payload_len > 0 && *payload_len <= (1u << 20);
+    tlv_reader_init(&r, encoded, PROJECT_HEADER_BYTES);
+    return tlv_get_u32(&r, &header->magic)
+        && tlv_get_u16(&r, &header->fmt_version)
+        && tlv_get_u16(&r, &reserved)
+        && tlv_get_bytes(&r, header->name, PROJECT_NAME_BYTES)
+        && tlv_get_u32(&r, &header->payload_len)
+        && tlv_get_u32(&r, &header->payload_crc);
+}
+
+static bool format_is_supported(const project_header_t *header)
+{
+    return header->magic == PROJECT_MAGIC && header->fmt_version <= PROJECT_FMT_VERSION;
+}
+
+static bool payload_len_is_valid(size_t payload_len)
+{
+    return payload_len > 0 && payload_len <= MAX_PAYLOAD_BYTES;
+}
+
+static bool decode_valid_header(const uint8_t encoded[PROJECT_HEADER_BYTES],
+                                project_header_t *header)
+{
+    return decode_header(encoded, header) && format_is_supported(header)
+        && payload_len_is_valid(header->payload_len);
+}
+
+static bool write_sync_and_close(FILE *f, const uint8_t header[PROJECT_HEADER_BYTES],
+                                 const uint8_t *payload, size_t payload_len)
+{
+    bool written = fwrite(header, 1, PROJECT_HEADER_BYTES, f) == PROJECT_HEADER_BYTES
+                && fwrite(payload, 1, payload_len, f) == payload_len
+                && fflush(f) == 0
+                && fsync(fileno(f)) == 0;
+    bool closed = fclose(f) == 0;
+    return written && closed;
+}
+
+static bool unlink_target_then_rename(const char *source_path, const char *target_path)
+{
+    unlink(target_path);
+    return rename(source_path, target_path) == 0;
 }
 
 bool project_store_write(uint8_t slot, const char *name,
                          const uint8_t *payload, size_t payload_len)
 {
-    /* Mirror the read-side payload bounds: writing a size read() would later
-     * refuse must fail HERE, not turn the slot silently unreadable. */
-    if (!project_fs_ok() || slot >= CONFIG_SYNTH_PROJECT_MAX_SLOTS || !payload
-        || payload_len == 0 || payload_len > (1u << 20))
+    if (!slot_is_accessible(slot) || !payload || !payload_len_is_valid(payload_len))
         return false;
 
-    uint8_t hdr[PROJECT_HDR_LEN];
-    put_hdr(hdr, name, (uint32_t)payload_len,
-            project_crc32(payload, payload_len));
+    uint8_t header[PROJECT_HEADER_BYTES];
+    encode_header(name, payload, payload_len, header);
 
-    char tmp_path[SLOT_MAX_PATH], final_path[SLOT_MAX_PATH];
-    slot_path(slot, true, tmp_path);
-    slot_path(slot, false, final_path);
+    char temp_path[SLOT_PATH_BYTES], final_path[SLOT_PATH_BYTES];
+    format_slot_path(slot, TEMP_EXTENSION, temp_path);
+    format_slot_path(slot, SLOT_EXTENSION, final_path);
 
-    FILE *f = fopen(tmp_path, "wb");
-    if (!f) { ESP_LOGE(TAG, "open %s failed", tmp_path); return false; }
-    bool ok = fwrite(hdr, 1, PROJECT_HDR_LEN, f) == PROJECT_HDR_LEN
-           && fwrite(payload, 1, payload_len, f) == payload_len
-           && fflush(f) == 0
-           && fsync(fileno(f)) == 0;
-    ok = (fclose(f) == 0) && ok;
-    if (!ok) { unlink(tmp_path); ESP_LOGE(TAG, "write slot %u failed", slot); return false; }
+    FILE *f = fopen(temp_path, "wb");
+    if (!f) { ESP_LOGE(TAG, "open %s failed", temp_path); return false; }
+    if (!write_sync_and_close(f, header, payload, payload_len)) {
+        unlink(temp_path);
+        ESP_LOGE(TAG, "write slot %u failed", slot);
+        return false;
+    }
 
-    /* LittleFS rename won't overwrite an existing target, so the old file is
-     * unlinked first. Power loss inside the unlink..rename window leaves the
-     * slot empty (new data still in .tmp, reaped at next mount) - a narrow,
-     * accepted tradeoff; the old data was about to be replaced anyway. */
-    unlink(final_path);
-    if (rename(tmp_path, final_path) != 0) {
-        unlink(tmp_path);
+    if (!unlink_target_then_rename(temp_path, final_path)) {
+        unlink(temp_path);
         ESP_LOGE(TAG, "rename slot %u failed", slot);
         return false;
     }
     return true;
 }
 
-/* Read and validate a slot file into a SPIRAM buffer: the payload alone, or
- * (whole) the header followed by the payload, the file as stored. */
-static bool slot_load(uint8_t slot, bool whole, uint8_t **out, size_t *out_len,
-                      char name_out[PROJECT_NAME_LEN])
+static bool read_encoded_header(FILE *f, uint8_t encoded[PROJECT_HEADER_BYTES])
 {
-    if (!project_fs_ok() || slot >= CONFIG_SYNTH_PROJECT_MAX_SLOTS || !out)
+    return fread(encoded, 1, PROJECT_HEADER_BYTES, f) == PROJECT_HEADER_BYTES;
+}
+
+static bool read_verified_payload(FILE *f, const project_header_t *header, uint8_t *payload)
+{
+    return fread(payload, 1, header->payload_len, f) == header->payload_len
+        && project_crc32(payload, header->payload_len) == header->payload_crc;
+}
+
+typedef enum { LOAD_PAYLOAD_ONLY, LOAD_HEADER_AND_PAYLOAD } slot_load_extent_t;
+
+static bool load_slot(uint8_t slot, slot_load_extent_t extent,
+                      uint8_t **malloced, size_t *malloced_len,
+                      char name_out[PROJECT_NAME_BYTES])
+{
+    if (!slot_is_accessible(slot) || !malloced)
         return false;
 
-    char path[SLOT_MAX_PATH];
-    slot_path(slot, false, path);
-    FILE *f = fopen(path, "rb");
+    FILE *f = open_slot(slot);
     if (!f) return false;
 
-    uint8_t hdr[PROJECT_HDR_LEN];
-    bool ok = fread(hdr, 1, PROJECT_HDR_LEN, f) == PROJECT_HDR_LEN;
-
-    uint32_t payload_len = 0, crc = 0;
-    char nm[PROJECT_NAME_LEN] = {0};
-    ok = ok && hdr_decode(hdr, &payload_len, &crc, nm);
-
-    const size_t lead = whole ? PROJECT_HDR_LEN : 0;
+    uint8_t encoded_header[PROJECT_HEADER_BYTES];
+    project_header_t header = {0};
+    const size_t payload_offset = extent == LOAD_HEADER_AND_PAYLOAD ? PROJECT_HEADER_BYTES : 0;
     uint8_t *buf = NULL;
-    if (ok) {
-        buf = heap_caps_malloc(lead + payload_len, MALLOC_CAP_SPIRAM);
-        ok = buf && fread(buf + lead, 1, payload_len, f) == payload_len
-                 && project_crc32(buf + lead, payload_len) == crc;
-    }
+    if (read_encoded_header(f, encoded_header) && decode_valid_header(encoded_header, &header))
+        buf = heap_caps_malloc(payload_offset + header.payload_len, MALLOC_CAP_SPIRAM);
+    bool verified = buf && read_verified_payload(f, &header, buf + payload_offset);
     fclose(f);
 
-    if (!ok) {
+    if (!verified) {
         free(buf);
         ESP_LOGW(TAG, "slot %u invalid/corrupt - refused", slot);
         return false;
     }
-    if (whole) memcpy(buf, hdr, PROJECT_HDR_LEN);
-    *out = buf;
-    if (out_len) *out_len = lead + payload_len;
-    if (name_out) memcpy(name_out, nm, PROJECT_NAME_LEN);
+    memcpy(buf, encoded_header, payload_offset);
+    *malloced = buf;
+    if (malloced_len) *malloced_len = payload_offset + header.payload_len;
+    if (name_out) memcpy(name_out, header.name, PROJECT_NAME_BYTES);
     return true;
 }
 
-bool project_store_read(uint8_t slot, uint8_t **out, size_t *out_len,
-                        char name_out[PROJECT_NAME_LEN])
+bool project_store_read_payload(uint8_t slot, uint8_t **malloced_payload, size_t *payload_len,
+                                char name_out[PROJECT_NAME_BYTES])
 {
-    return slot_load(slot, false, out, out_len, name_out);
+    return load_slot(slot, LOAD_PAYLOAD_ONLY, malloced_payload, payload_len, name_out);
 }
 
-bool project_store_read_file(uint8_t slot, uint8_t **out, size_t *out_len,
-                             char name_out[PROJECT_NAME_LEN])
+bool project_store_read_image(uint8_t slot, uint8_t **malloced_image, size_t *image_len,
+                              char name_out[PROJECT_NAME_BYTES])
 {
-    return slot_load(slot, true, out, out_len, name_out);
+    return load_slot(slot, LOAD_HEADER_AND_PAYLOAD, malloced_image, image_len, name_out);
 }
 
-bool project_store_check_image(const uint8_t *img, size_t len,
-                               const uint8_t **payload, size_t *payload_len,
-                               char name_out[PROJECT_NAME_LEN])
+bool project_store_check_image(const uint8_t *image, size_t image_len,
+                               const uint8_t **payload_in_image, size_t *payload_len,
+                               char name_out[PROJECT_NAME_BYTES])
 {
-    if (!img || !payload || !payload_len || len < PROJECT_HDR_LEN)
+    if (!image || !payload_in_image || !payload_len || image_len < PROJECT_HEADER_BYTES)
         return false;
 
-    uint32_t plen = 0, crc = 0;
-    char nm[PROJECT_NAME_LEN] = {0};
-    if (!hdr_decode(img, &plen, &crc, nm)
-        || len != PROJECT_HDR_LEN + (size_t)plen
-        || project_crc32(img + PROJECT_HDR_LEN, plen) != crc)
+    const uint8_t *payload = image + PROJECT_HEADER_BYTES;
+    project_header_t header = {0};
+    if (!decode_valid_header(image, &header)
+        || image_len != PROJECT_HEADER_BYTES + (size_t)header.payload_len
+        || project_crc32(payload, header.payload_len) != header.payload_crc)
         return false;
 
-    *payload     = img + PROJECT_HDR_LEN;
-    *payload_len = plen;
-    if (name_out) memcpy(name_out, nm, PROJECT_NAME_LEN);
+    *payload_in_image = payload;
+    *payload_len      = header.payload_len;
+    if (name_out) memcpy(name_out, header.name, PROJECT_NAME_BYTES);
     return true;
+}
+
+static long file_size(FILE *f)
+{
+    return fseek(f, 0, SEEK_END) == 0 ? ftell(f) : 0;
 }
 
 bool project_store_slot_info(uint8_t slot, project_slot_info_t *info)
 {
-    if (!project_fs_ok() || slot >= CONFIG_SYNTH_PROJECT_MAX_SLOTS || !info)
+    if (!slot_is_accessible(slot) || !info)
         return false;
 
-    char path[SLOT_MAX_PATH];
-    slot_path(slot, false, path);
-    FILE *f = fopen(path, "rb");
+    FILE *f = open_slot(slot);
     if (!f) {
         info->used = false;
         return true;
     }
 
-    uint8_t hdr[PROJECT_HDR_LEN];
-    bool ok = fread(hdr, 1, PROJECT_HDR_LEN, f) == PROJECT_HDR_LEN;
-
-    uint32_t magic = 0;
-    uint16_t ver = 0, reserved = 0;
-    char nm[PROJECT_NAME_LEN] = {0};
-    if (ok) {
-        tlv_reader_t r;
-        tlv_reader_init(&r, hdr, PROJECT_HDR_LEN);
-        ok = tlv_get_u32(&r, &magic) && tlv_get_u16(&r, &ver)
-          && tlv_get_u16(&r, &reserved)
-          && tlv_get_bytes(&r, nm, PROJECT_NAME_LEN);
-    }
-
-    long size_bytes = 0;
-    if (ok && fseek(f, 0, SEEK_END) == 0) {
-        size_bytes = ftell(f);
-    }
+    uint8_t encoded_header[PROJECT_HEADER_BYTES];
+    project_header_t header = {0};
+    bool header_read = read_encoded_header(f, encoded_header)
+                    && decode_header(encoded_header, &header);
+    long size_bytes = header_read ? file_size(f) : 0;
     fclose(f);
 
     info->used = true;
-    if (ok && magic == PROJECT_MAGIC && ver <= PROJECT_FMT_VERSION) {
-        memcpy(info->name, nm, PROJECT_NAME_LEN);
-        info->fmt_version = ver;
+    if (header_read && format_is_supported(&header)) {
+        memcpy(info->name, header.name, PROJECT_NAME_BYTES);
+        info->fmt_version = header.fmt_version;
         info->size_bytes = (uint32_t)size_bytes;
     } else {
-        strncpy(info->name, "<corrupt>", PROJECT_NAME_LEN - 1);
-        info->name[PROJECT_NAME_LEN - 1] = '\0';
+        strncpy(info->name, PROJECT_NAME_CORRUPT, PROJECT_NAME_BYTES - 1);
+        info->name[PROJECT_NAME_BYTES - 1] = '\0';
         info->fmt_version = 0;
         info->size_bytes = 0;
     }
@@ -219,29 +257,29 @@ bool project_store_slot_info(uint8_t slot, project_slot_info_t *info)
 
 bool project_store_delete(uint8_t slot)
 {
-    if (!project_fs_ok() || slot >= CONFIG_SYNTH_PROJECT_MAX_SLOTS)
+    if (!slot_is_accessible(slot))
         return false;
 
-    char path[SLOT_MAX_PATH];
-    slot_path(slot, false, path);
-    return unlink(path) == 0 || access(path, F_OK) != 0;
+    char path[SLOT_PATH_BYTES];
+    format_slot_path(slot, SLOT_EXTENSION, path);
+    bool deleted = unlink(path) == 0;
+    return deleted || access(path, F_OK) != 0;
 }
 
 bool project_store_rename(uint8_t slot, const char *new_name)
 {
-    if (!project_fs_ok() || slot >= CONFIG_SYNTH_PROJECT_MAX_SLOTS || !new_name)
+    if (!slot_is_accessible(slot) || !new_name)
         return false;
 
-    uint8_t *buf = NULL;
-    size_t len = 0;
-    char old_name[PROJECT_NAME_LEN];
-    if (!project_store_read(slot, &buf, &len, old_name)) {
+    uint8_t *payload = NULL;
+    size_t payload_len = 0;
+    if (!project_store_read_payload(slot, &payload, &payload_len, NULL)) {
         return false;
     }
 
-    bool ok = project_store_write(slot, new_name, buf, len);
-    free(buf);
-    return ok;
+    bool renamed = project_store_write(slot, new_name, payload, payload_len);
+    free(payload);
+    return renamed;
 }
 
 void project_store_cleanup_tmp(void)
@@ -249,61 +287,81 @@ void project_store_cleanup_tmp(void)
     if (!project_fs_ok())
         return;
 
-    /* Enumerate the slots rather than scanning the directory: the only temp
-     * files this module can create are slot_path(slot, tmp) for slot <
-     * MAX_SLOTS, so the name comes from the same function that writes it.
-     * Nothing to bound, no path to assemble, and it cannot unlink a .tmp that
-     * is not ours. Absent files return ENOENT, which is the normal case. */
     for (uint8_t slot = 0; slot < CONFIG_SYNTH_PROJECT_MAX_SLOTS; slot++) {
-        char path[SLOT_MAX_PATH];
-        slot_path(slot, true, path);
-        unlink(path);
+        char temp_path[SLOT_PATH_BYTES];
+        format_slot_path(slot, TEMP_EXTENSION, temp_path);
+        unlink(temp_path);
     }
 }
 
 #if CONFIG_SYNTH_PROJECT_SELFTEST
+
+static bool tlv_section_survives_round_trip(tlv_writer_t *w)
+{
+    const uint32_t tag_in = 0x54534554u;
+    const uint8_t  version_in = 3;
+    const uint8_t  u8_in = 200;
+    const int16_t  i16_in = -1234;
+    const float    f32_in = 0.5f;
+    const uint32_t u32_in = 0xDEADBEEFu;
+
+    size_t section = tlv_begin_section(w, tag_in, version_in);
+    tlv_put_u8(w, u8_in);
+    tlv_put_i16(w, i16_in);
+    tlv_put_f32(w, f32_in);
+    tlv_put_u32(w, u32_in);
+    tlv_end_section(w, section);
+    if (w->err) return false;
+
+    tlv_reader_t r, body;
+    tlv_reader_init(&r, w->buf, w->len);
+    uint32_t tag, u32;
+    uint8_t version, u8;
+    int16_t i16;
+    float f32;
+    return tlv_next_section(&r, &tag, &version, &body)
+        && tag == tag_in && version == version_in
+        && tlv_get_u8(&body, &u8) && u8 == u8_in
+        && tlv_get_i16(&body, &i16) && i16 == i16_in
+        && tlv_get_f32(&body, &f32) && f32 == f32_in
+        && tlv_get_u32(&body, &u32) && u32 == u32_in;
+}
+
+static bool free_slot_survives_round_trip(uint8_t slot, const uint8_t *payload, size_t payload_len)
+{
+    static const char name_in[] = "selftest";
+    uint8_t *read_back = NULL;
+    size_t read_back_len = 0;
+    char name[PROJECT_NAME_BYTES];
+    bool same = project_store_write(slot, name_in, payload, payload_len)
+             && project_store_read_payload(slot, &read_back, &read_back_len, name)
+             && read_back_len == payload_len && memcmp(read_back, payload, payload_len) == 0
+             && strcmp(name, name_in) == 0;
+    free(read_back);
+    return same;
+}
+
 void project_store_selftest(void)
 {
-    /* TLV round-trip */
     uint8_t buf[128];
-    tlv_writer_t w; tlv_writer_init(&w, buf, sizeof buf);
-    size_t h = tlv_begin_section(&w, 0x54534554u, 3);   /* 'TEST' */
-    tlv_put_u8(&w, 200); tlv_put_i16(&w, -1234);
-    tlv_put_f32(&w, 0.5f); tlv_put_u32(&w, 0xDEADBEEFu);
-    tlv_end_section(&w, h);
-    bool pass = !w.err;
+    tlv_writer_t w;
+    tlv_writer_init(&w, buf, sizeof buf);
+    bool pass = tlv_section_survives_round_trip(&w);
 
-    tlv_reader_t r, body; uint32_t tag; uint8_t ver;
-    tlv_reader_init(&r, buf, w.len);
-    pass = pass && tlv_next_section(&r, &tag, &ver, &body)
-        && tag == 0x54534554u && ver == 3;
-    uint8_t a; int16_t b; float c; uint32_t d;
-    pass = pass && tlv_get_u8(&body, &a) && a == 200
-        && tlv_get_i16(&body, &b) && b == -1234
-        && tlv_get_f32(&body, &c) && c == 0.5f
-        && tlv_get_u32(&body, &d) && d == 0xDEADBEEFu;
-
-    /* Slot round-trip in the top slot - but never over a real project:
-     * the test deletes the slot afterwards, so an occupied slot means skip. */
-    uint8_t slot = CONFIG_SYNTH_PROJECT_MAX_SLOTS - 1;
+    const uint8_t last_slot = CONFIG_SYNTH_PROJECT_MAX_SLOTS - 1;
     project_slot_info_t info;
-    if (project_store_slot_info(slot, &info) && info.used) {
-        ESP_LOGW(TAG, "SELFTEST SKIPPED (slot P%02u in use)", (unsigned)slot);
+    if (project_store_slot_info(last_slot, &info) && info.used) {
+        ESP_LOGW(TAG, "SELFTEST SKIPPED (slot P%02u in use)", (unsigned)last_slot);
         return;
     }
-    pass = pass && project_store_write(slot, "selftest", buf, w.len);
-    uint8_t *rb = NULL; size_t rlen = 0; char nm[PROJECT_NAME_LEN];
-    pass = pass && project_store_read(slot, &rb, &rlen, nm)
-        && rlen == w.len && memcmp(rb, buf, rlen) == 0
-        && strcmp(nm, "selftest") == 0;
-    free(rb);
-    project_store_delete(slot);
+    pass = pass && free_slot_survives_round_trip(last_slot, buf, w.len);
+    project_store_delete(last_slot);
 
-    ESP_LOGI("project_store", "SELFTEST %s", pass ? "PASS" : "FAIL");
+    ESP_LOGI(TAG, "SELFTEST %s", pass ? "PASS" : "FAIL");
 }
 #endif
 
-#else /* !CONFIG_SYNTH_PROJECT_STORE */
+#else
 
 bool project_store_slot_info(uint8_t slot, project_slot_info_t *info)
 { (void)slot; (void)info; return false; }
@@ -312,18 +370,21 @@ bool project_store_write(uint8_t slot, const char *name,
                          const uint8_t *payload, size_t payload_len)
 { (void)slot; (void)name; (void)payload; (void)payload_len; return false; }
 
-bool project_store_read(uint8_t slot, uint8_t **out, size_t *out_len,
-                        char name_out[PROJECT_NAME_LEN])
-{ (void)slot; (void)out; (void)out_len; (void)name_out; return false; }
+bool project_store_read_payload(uint8_t slot, uint8_t **malloced_payload, size_t *payload_len,
+                                char name_out[PROJECT_NAME_BYTES])
+{ (void)slot; (void)malloced_payload; (void)payload_len; (void)name_out; return false; }
 
-bool project_store_read_file(uint8_t slot, uint8_t **out, size_t *out_len,
-                             char name_out[PROJECT_NAME_LEN])
-{ (void)slot; (void)out; (void)out_len; (void)name_out; return false; }
+bool project_store_read_image(uint8_t slot, uint8_t **malloced_image, size_t *image_len,
+                              char name_out[PROJECT_NAME_BYTES])
+{ (void)slot; (void)malloced_image; (void)image_len; (void)name_out; return false; }
 
-bool project_store_check_image(const uint8_t *img, size_t len,
-                               const uint8_t **payload, size_t *payload_len,
-                               char name_out[PROJECT_NAME_LEN])
-{ (void)img; (void)len; (void)payload; (void)payload_len; (void)name_out; return false; }
+bool project_store_check_image(const uint8_t *image, size_t image_len,
+                               const uint8_t **payload_in_image, size_t *payload_len,
+                               char name_out[PROJECT_NAME_BYTES])
+{
+    (void)image; (void)image_len; (void)payload_in_image; (void)payload_len; (void)name_out;
+    return false;
+}
 
 bool project_store_delete(uint8_t slot)
 { (void)slot; return false; }
@@ -339,33 +400,46 @@ void project_store_selftest(void)
 { }
 #endif
 
-#endif /* CONFIG_SYNTH_PROJECT_STORE */
+#endif
 
-void project_store_name_from(const char *in, char out[PROJECT_NAME_LEN])
+static const char *after_last_separator(const char *path)
 {
-    size_t n = 0;
-    if (in) {
-        for (const char *p = in; *p; p++) {
-            if (*p == '/' || *p == '\\') in = p + 1;
-        }
-        size_t len = strlen(in);
-        if (len >= 4 && in[len - 4] == '.'
-            && (in[len - 3] | 0x20) == 'a' && (in[len - 2] | 0x20) == 'm'
-            && (in[len - 1] | 0x20) == 'p') {
-            len -= 4;
-        }
-        for (size_t i = 0; i < len && n < PROJECT_NAME_LEN - 1; i++) {
-            char c = in[i];
-            if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
-            if (strchr(PROJECT_NAME_CHARS, c) == NULL) c = ' ';
-            if (c == ' ' && (n == 0 || out[n - 1] == ' ')) continue;
-            out[n++] = c;
-        }
-        while (n > 0 && out[n - 1] == ' ') n--;
+    const char *filename = path;
+    for (const char *p = path; *p; p++) {
+        if (*p == '/' || *p == '\\') filename = p + 1;
     }
-    if (n == 0) {
-        strcpy(out, "IMPORT");
-        return;
+    return filename;
+}
+
+static size_t length_without_amp_extension(const char *filename)
+{
+    static const char extension[] = ".amp";
+    const size_t extension_len = sizeof(extension) - 1;
+    size_t len = strlen(filename);
+    bool has_extension = len >= extension_len
+                      && strcasecmp(filename + len - extension_len, extension) == 0;
+    return has_extension ? len - extension_len : len;
+}
+
+static char to_project_name_char(char c)
+{
+    if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+    return strchr(PROJECT_NAME_CHARS, c) ? c : ' ';
+}
+
+void project_store_name_from_filename(const char *path, char name_out[PROJECT_NAME_BYTES])
+{
+    const char *filename = path ? after_last_separator(path) : "";
+    const size_t filename_len = length_without_amp_extension(filename);
+
+    size_t name_len = 0;
+    for (size_t i = 0; i < filename_len && name_len < PROJECT_NAME_BYTES - 1; i++) {
+        char c = to_project_name_char(filename[i]);
+        bool leading_or_repeated_space = c == ' ' && (name_len == 0 || name_out[name_len - 1] == ' ');
+        if (!leading_or_repeated_space) name_out[name_len++] = c;
     }
-    out[n] = '\0';
+    while (name_len > 0 && name_out[name_len - 1] == ' ') name_len--;
+    name_out[name_len] = '\0';
+
+    if (name_len == 0) strcpy(name_out, "IMPORT");
 }

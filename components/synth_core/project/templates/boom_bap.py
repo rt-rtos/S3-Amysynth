@@ -56,7 +56,7 @@ PARTS = ('drums', 'bass', 'keys')
 
 def build(mutes=()):
     g = glob(BPM, KEY, SCALE, bus0=dict(eq_high_db=-2, reverb_level=15),
-             bus1=dict(eq_high_db=-2, bus_dist_type=DIST_CLIP, bus_dist_drive=2,
+             bus1=dict(eq_high_db=-2, bus_dist_stage_mask=DIST_CLIP, bus_dist_drive=2,
                        bus_dist_mix=30, level=200))
     p = project(g, [drums(), bass(), keys()], progression=PROGRESSION)
     return apply_mutes(p, PARTS, mutes)

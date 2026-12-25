@@ -9,34 +9,33 @@
 
 static const char *TAG = "project_templates";
 
-/* Generated table (project_templates_data.c, in the build directory). */
-extern const project_template_t project_templates[];
-extern const size_t project_templates_n;
+extern const project_template_t generated_project_templates[];
+extern const size_t generated_project_templates_count;
 
 size_t project_templates_count(void)
 {
-    return project_templates_n;
+    return generated_project_templates_count;
 }
 
-const char *project_templates_name(size_t i)
+const char *project_templates_name(size_t index)
 {
-    return i < project_templates_n ? project_templates[i].name : NULL;
+    return index < generated_project_templates_count ? generated_project_templates[index].name : NULL;
 }
 
-bool project_templates_load(size_t i)
+bool project_templates_load(size_t index)
 {
-    if (i >= project_templates_n) {
-        ESP_LOGW(TAG, "template %u: no such template", (unsigned)i);
+    if (index >= generated_project_templates_count) {
+        ESP_LOGW(TAG, "template %u: no such template", (unsigned)index);
         return false;
     }
-    const project_template_t *t = &project_templates[i];
+    const project_template_t *template = &generated_project_templates[index];
     const uint8_t *payload = NULL;
-    size_t len = 0;
-    if (!project_store_check_image(t->data, t->len, &payload, &len, NULL)) {
-        ESP_LOGW(TAG, "template '%s': invalid image - refused", t->name);
+    size_t payload_len = 0;
+    if (!project_store_check_image(template->image, template->image_len, &payload, &payload_len, NULL)) {
+        ESP_LOGW(TAG, "template '%s': invalid image - refused", template->name);
         return false;
     }
-    return project_snapshot_load_buffer(payload, len, t->name);   /* logs its own failure */
+    return project_snapshot_load_buffer(payload, payload_len, template->name);
 }
 
-#endif /* CONFIG_SYNTH_PROJECT_STORE */
+#endif

@@ -3,694 +3,637 @@
 #include "lfo_bank.h"
 #include "lfo_targets.h"
 #include "synth_level.h"
+#include "synth_ui.h"
+#include "xorshift32.h"
 
-/* ── State definitions — owns LFO phase accumulators ────────────────── */
-/* Software LFO state (phase accumulator, per-layer/track) */
-float    s_lfo_phase[MAX_LAYERS][SEQ_TRACKS]; /* 0..1 normalized */
-float    s_lfo_hz[MAX_LAYERS][SEQ_TRACKS];    /* Hz from rate+BPM; 0 = native, bank or inactive */
-float    s_lfo_rnd[MAX_LAYERS][SEQ_TRACKS];   /* S&H held value   */
-uint32_t s_lfo_rng_state = 0xDEADBEEFu;
+#define TRACKS_RESERVE_OWN_LFO_OSCS       (CONFIG_SEQ_MELODIC_AMY_NATIVE_LFO && !CONFIG_SEQ_LFO_SHARED)
+#define WAVE_TRACKS_MAP_FROM_VOICE_LAYOUT CONFIG_SEQ_MELODIC_AMY_NATIVE_LFO
+
+#define LFO_DEPTH_MAX_PCT 100
+#define PAN_CENTER        0.5f
+
+#define TARGETS_RESTING_AT_TRACK_VALUES      (LFO_TARGET_BIT(LFO_TARGET_FILTER) | LFO_TARGETS_DIST)
+#define TARGETS_RESTING_AT_NEUTRAL           (LFO_TARGET_BIT(LFO_TARGET_AMP) | \
+                                              LFO_TARGET_BIT(LFO_TARGET_PITCH) | \
+                                              LFO_TARGET_BIT(LFO_TARGET_PAN))
+#define TARGETS_THE_SOFTWARE_LFO_NEVER_MOVES LFO_TARGET_BIT(LFO_TARGET_SCAN)
+_Static_assert((TARGETS_RESTING_AT_TRACK_VALUES | TARGETS_RESTING_AT_NEUTRAL |
+                TARGETS_THE_SOFTWARE_LFO_NEVER_MOVES) == LFO_TARGETS_ALL,
+               "every LFO target the software LFO moves needs a resting value");
+
+#define SOFTWARE_LFO_PERIOD_S (SYNTH_UI_FRAME_MS / 1000.0f)
+_Static_assert(SYNTH_UI_FRAME_MS * (int)SEQ_LFO_SW_UPDATE_HZ == 1000,
+               "the software LFO runs once per UI frame");
+#define SOFTWARE_LFO_STOPPED_HZ               0.0f
+#define SOFTWARE_LFO_CUTOFF_HZ_WITHOUT_FILTER 1000.0f
+#define SOFTWARE_LFO_MATH \
+    __attribute__((optimize("O3", "unroll-loops", "fast-math")))
+
+float s_software_lfo_phase[SEQ_MAX_LAYERS][SEQ_MAX_TRACKS];
+float s_software_lfo_hz[SEQ_MAX_LAYERS][SEQ_MAX_TRACKS];
+float s_software_lfo_held_random[SEQ_MAX_LAYERS][SEQ_MAX_TRACKS];
 #if CONFIG_SEQ_LFO_SHARED
-uint8_t  s_lfo_synth[MAX_LAYERS][SEQ_TRACKS]; /* bank reference; LFO_BANK_NONE = none */
-uint8_t  s_lfo2_synth[MAX_LAYERS][SEQ_TRACKS]; /* the same for LFO2 (mod slot 0) */
-
-/* Release the row's bank reference, if any. Sends no AMY event: callers reach
- * it after a patch re-apply (which cleared the row's mod slot 1) or after
- * their own unwire. */
-static void melodic_lfo_bank_drop(uint8_t layer_idx, uint8_t track)
-{
-    lfo_bank_unbind(&s_lfo_synth[layer_idx][track]);
-}
-
-/* The same for LFO2's reference. Also the collapsed-LFO2 path: it sends
- * nothing, so a patch's own slot-0 wiring stays. */
-static void melodic_lfo2_bank_drop(uint8_t layer_idx, uint8_t track)
-{
-    lfo_bank_unbind(&s_lfo2_synth[layer_idx][track]);
-}
+uint8_t s_held_lfo1_synth[SEQ_MAX_LAYERS][SEQ_MAX_TRACKS];
+uint8_t s_held_lfo2_synth[SEQ_MAX_LAYERS][SEQ_MAX_TRACKS];
 #endif
 
-void melodic_lfo_bank_drop_layer(uint8_t layer_idx)
+typedef struct {
+    bool         active;
+    uint8_t      layer_idx, track;
+    bool         filter_valid;
+    seq_filter_t filter;
+    bool         lfo_valid;
+    seq_lfo_t    lfo;
+    bool         lfo2_valid;
+    seq_lfo_t    lfo2;
+} melodic_preview_t;
+
+static melodic_preview_t s_preview;
+static volatile uint32_t s_preview_seqlock;
+
+static seq_lfo_t lfo_with_depth_clamped(const seq_lfo_t *lfo)
 {
-#if CONFIG_SEQ_LFO_SHARED
-    for (uint8_t t = 0; t < SEQ_TRACKS; t++) {
-        melodic_lfo_bank_drop(layer_idx, t);
-        melodic_lfo2_bank_drop(layer_idx, t);
-    }
-#else
-    (void)layer_idx;
-#endif
+    seq_lfo_t clamped = *lfo;
+    if (clamped.depth > LFO_DEPTH_MAX_PCT) clamped.depth = LFO_DEPTH_MAX_PCT;
+    return clamped;
 }
 
-bool sequencer_core_track_lfo_bound(uint8_t layer_idx, uint8_t track)
+float lfo_rate_to_capped_hz(note_div_t rate, uint16_t bpm)
 {
-#if CONFIG_SEQ_LFO_SHARED
-    if (layer_idx >= s_num_layers || track >= SEQ_TRACKS) return false;
-    return s_lfo_synth[layer_idx][track] != LFO_BANK_NONE;
-#else
-    (void)layer_idx;
-    (void)track;
-    return false;
-#endif
+    return fminf(note_div_hz(rate, (float)bpm), SEQ_LFO_NATIVE_MAX_HZ);
 }
 
-bool sequencer_core_track_lfo2_bound(uint8_t layer_idx, uint8_t track)
+static uint32_t s_lfo_rng_state = 0xDEADBEEFu;
+
+float lfo_random_bipolar(void)
 {
-#if CONFIG_SEQ_LFO_SHARED
-    if (layer_idx >= s_num_layers || track >= SEQ_TRACKS) return false;
-    return s_lfo2_synth[layer_idx][track] != LFO_BANK_NONE;
-#else
-    (void)layer_idx;
-    (void)track;
-    return false;
-#endif
+    uint32_t random_15_bits = xorshift32_next(&s_lfo_rng_state) >> 17;
+    float unipolar = (float)random_15_bits / 32767.0f;
+    return unipolar * 2.0f - 1.0f;
 }
 
-void melodic_lfo_bank_drop_row(uint8_t layer_idx, uint8_t track)
+void lfo_push_target_neutral(uint8_t synth_id, lfo_target_t target)
 {
-#if CONFIG_SEQ_LFO_SHARED
-    melodic_lfo_bank_drop(layer_idx, track);
-    melodic_lfo2_bank_drop(layer_idx, track);
-#else
-    (void)layer_idx;
-    (void)track;
-#endif
-}
-
-/* ── AMY native LFO helpers (wave patches only) ──────────────────────── */
-
-#if CONFIG_SEQ_MELODIC_AMY_NATIVE_LFO && !CONFIG_SEQ_LFO_SHARED
-
-/* True when an authored track should use the AMY native LFO. Caller must
- * already know the patch is native-layout (sequencer_core_lfo_native_layout);
- * every enabled LFO on such a patch is native. */
-static bool is_native_lfo_track(const seq_lfo_t *lfo)
-{
-    return lfo->enabled;
-}
-
-/* Apply an EXPLICIT lfo struct (stored or an editor's live scratch) to one
- * track's native topology, activating or deactivating it (carrier dormant,
- * COEF_MOD cleared) so the caller always reaches a consistent AMY state; the
- * wrapper below keeps the stored-state callers unchanged. */
-static void melodic_native_lfo_apply(const seq_layer_t *layer, uint8_t track,
-                                     const seq_lfo_t *lfo)
-{
-    seq_voice_layout_t vl;
-    uint8_t layer_idx = (uint8_t)(layer - s_layers);
-    if (!seq_track_voice_layout(layer_idx, track, &vl))
+    if (target == LFO_TARGET_AMP) {
+        synth_level_set_software_lfo(synth_id, 1.0f);
         return;
-    voice_apply_native_lfo_topo(layer->synth_id[track],
-                                is_native_lfo_track(lfo) ? lfo : NULL, s_bpm,
-                                vl.carrier, vl.pitch_mask, vl.voice_mask);
-}
-
-static void melodic_configure_native_lfo_track(uint8_t layer_idx, uint8_t track)
-{
-    melodic_native_lfo_apply(&s_layers[layer_idx], track,
-                             &seq_track_vp(layer_idx, track)->lfo);
-}
-
-#endif /* CONFIG_SEQ_MELODIC_AMY_NATIVE_LFO && !CONFIG_SEQ_LFO_SHARED */
-
-/* Restore the resting coefficient for every target the LFO was driving, so
- * nothing stays modulated after it is switched off. FILTER restores the
- * track's authored cutoff; the rest push a neutral constant. */
-static void lfo_restore_target_neutrals(uint8_t layer_idx, uint8_t track,
-                                        const seq_lfo_t *lfo)
-{
-    const voice_params_t *vp = seq_track_vp(layer_idx, track);
-    for (int t = 0; t < LFO_TARGET_COUNT; t++) {
-        if (!(lfo->targets & LFO_TGT_BIT(t))) continue;
-        if (t == LFO_TARGET_FILTER)
-            melodic_filter_apply(layer_idx, track, &vp->filter);
-        else if (t == LFO_TARGET_DIST_DRIVE || t == LFO_TARGET_DIST_MIX) {
-            /* Neutral = the committed dist block; only this caller has it,
-             * so lfo_push_target_neutral leaves DIST alone (like FILTER).
-             * The two dist bits share one restore event - re-pushing the same
-             * block for the second bit would just cost a redundant event. */
-            if (t == LFO_TARGET_DIST_DRIVE ||
-                !LFO_HAS_TGT(lfo, LFO_TARGET_DIST_DRIVE))
-                melodic_dist_apply(layer_idx, track, &vp->dist);
-        }
-        else
-            lfo_push_target_neutral(s_layers[layer_idx].synth_id[track],
-                                    s_layers[layer_idx].track_patch[track],
-                                    (lfo_target_t)t);
     }
-    /* The AMP and PAN neutrals are voice-wide pushes: they overwrite the
-     * cluster oscs' group gain and spread pan, so restate them. */
-    uint8_t copies = seq_track_unison_copies(layer_idx, track);
-    if (copies > 1u) {
-        voice_unison_t eff = sequencer_core_get_track_unison(layer_idx, track);
-        eff.count = copies;
-        voice_push_unison_live(s_layers[layer_idx].synth_id[track],
-                               s_layers[layer_idx].track_patch[track], &eff, 1.0f);
+    amy_event *neutral = amy_helpers_event_begin();
+    neutral->synth = synth_id;
+    if (target == LFO_TARGET_PITCH) {
+        neutral->osc = VOICE_BASE_OSC;
+        neutral->freq_coefs[COEF_CONST] = ZERO_LOGFREQ_IN_HZ;
+    } else if (target == LFO_TARGET_PAN) {
+        neutral->pan_coefs[COEF_CONST] = PAN_CENTER;
     }
+    amy_helpers_event_send(neutral);
 }
 
-/* Active editor-preview slot; contract at the "Live-preview pushes" section
- * below. WRITTEN by the editor handlers (encoder/button tasks), READ by
- * sequencer_core_lfo_service() on synth_ui_task - same core, same priority
- * tier, so a round-robin boundary can land mid-write. seq_core is lock-free
- * by discipline, so consistency is a generation counter (seqlock): writers
- * bump to odd, mutate, bump to even; the reader snapshots once per service
- * tick and falls back to the store if it caught a writer. An aligned 32-bit
- * counter is single-copy atomic on Xtensa. */
-melodic_preview_t s_preview;
-volatile uint32_t s_preview_gen;   /* odd = writer mid-update */
-
-/* Re-point the slot at (li, tr), dropping stale scratch from another track.
- * Callers hold the write side (odd s_preview_gen). */
-void preview_slot_touch(uint8_t li, uint8_t tr)
+static void drop_lfo1_synth_ref(uint8_t layer_idx, uint8_t track)
 {
-    if (!s_preview.active || s_preview.li != li || s_preview.tr != tr) {
-        s_preview = (melodic_preview_t){0};
-        s_preview.active = true;
-        s_preview.li = li;
-        s_preview.tr = tr;
-    }
-}
-
-/* Consistent snapshot for the service loop; returns false when no preview is
- * active or a writer was mid-update (caller then reads the store as usual -
- * one 50 ms tick of committed values, self-healing). */
-static bool preview_snapshot(melodic_preview_t *out)
-{
-    uint32_t g0 = s_preview_gen;
-    if (g0 & 1u) return false;
-    *out = s_preview;
-    if (s_preview_gen != g0) return false;
-    return out->active;
-}
-
-/* Push an EXPLICIT lfo struct to one track's engine state (shared LFO synth,
- * native topology or software-service arming) without touching the store.
- * Shared by the committing setter (which passes the just-stored struct), the
- * live preview (editor scratch) and cancel-restore (stored struct). */
 #if CONFIG_SEQ_LFO_SHARED
-/* The oscs a row's shared LFO synths reach: a wave-topology row's as-built
- * layout (SCAN rides the pitch mask), else a patch string's lfo_targets map.
- * False for an unmapped patch and for every drum row (its stored patch is
- * just its SYNTH-mode selection). */
-static bool melodic_lfo_target_map(uint8_t layer_idx, uint8_t track,
-                                   lfo_target_map_t *tm)
+    lfo_bank_release_keep_wiring(&s_held_lfo1_synth[layer_idx][track]);
+#else
+    (void)layer_idx; (void)track;
+#endif
+}
+
+static void drop_lfo2_synth_ref(uint8_t layer_idx, uint8_t track)
+{
+#if CONFIG_SEQ_LFO_SHARED
+    lfo_bank_release_keep_wiring(&s_held_lfo2_synth[layer_idx][track]);
+#else
+    (void)layer_idx; (void)track;
+#endif
+}
+
+void melodic_drop_track_lfo_refs(uint8_t layer_idx, uint8_t track)
+{
+    drop_lfo1_synth_ref(layer_idx, track);
+    drop_lfo2_synth_ref(layer_idx, track);
+}
+
+void melodic_drop_layer_lfo_refs(uint8_t layer_idx)
+{
+    for (uint8_t track = 0; track < SEQ_MAX_TRACKS; track++)
+        melodic_drop_track_lfo_refs(layer_idx, track);
+}
+
+bool sequencer_core_track_lfo1_on_shared_synth(uint8_t layer_idx, uint8_t track)
+{
+#if CONFIG_SEQ_LFO_SHARED
+    return seq_track_exists(layer_idx, track) &&
+           s_held_lfo1_synth[layer_idx][track] != LFO_BANK_NONE;
+#else
+    (void)layer_idx; (void)track;
+    return false;
+#endif
+}
+
+bool sequencer_core_track_lfo2_on_shared_synth(uint8_t layer_idx, uint8_t track)
+{
+#if CONFIG_SEQ_LFO_SHARED
+    return seq_track_exists(layer_idx, track) &&
+           s_held_lfo2_synth[layer_idx][track] != LFO_BANK_NONE;
+#else
+    (void)layer_idx; (void)track;
+    return false;
+#endif
+}
+
+static void preview_write_begin(void)
+{
+    s_preview_seqlock++;
+}
+
+static void preview_write_end(void)
+{
+    s_preview_seqlock++;
+}
+
+static void preview_write_begin_for_track(uint8_t layer_idx, uint8_t track)
+{
+    preview_write_begin();
+    if (!s_preview.active || s_preview.layer_idx != layer_idx || s_preview.track != track)
+        s_preview = (melodic_preview_t){ .active = true, .layer_idx = layer_idx, .track = track };
+}
+
+void melodic_preview_publish_filter(uint8_t layer_idx, uint8_t track, const seq_filter_t *filter)
+{
+    preview_write_begin_for_track(layer_idx, track);
+    s_preview.filter       = *filter;
+    s_preview.filter_valid = true;
+    preview_write_end();
+}
+
+void sequencer_core_end_melodic_preview(void)
+{
+    preview_write_begin();
+    s_preview = (melodic_preview_t){0};
+    preview_write_end();
+}
+
+static bool preview_is_for_track(const melodic_preview_t *preview, uint8_t layer_idx, uint8_t track)
+{
+    return preview->active && preview->layer_idx == layer_idx && preview->track == track;
+}
+
+static bool preview_read_untorn(melodic_preview_t *out)
+{
+    uint32_t gen_before = s_preview_seqlock;
+    bool write_in_progress = gen_before & 1u;
+    if (write_in_progress) return false;
+    *out = s_preview;
+    bool torn = s_preview_seqlock != gen_before;
+    return !torn && out->active;
+}
+
+static void restate_unison_gain_and_pan(uint8_t layer_idx, uint8_t track)
+{
+    uint8_t copies = seq_track_unison_copies(layer_idx, track);
+    if (copies <= 1u) return;
+    voice_unison_t as_built = sequencer_core_get_track_unison(layer_idx, track);
+    as_built.count = copies;
+    const float full_amp = 1.0f;
+    voice_push_unison_in_place(s_layers[layer_idx].synth_id[track],
+                               s_layers[layer_idx].track_patch[track], &as_built, full_amp);
+}
+
+static void overwrite_targets_with_track_values(uint8_t layer_idx, uint8_t track,
+                                                const seq_lfo_t *lfo)
+{
+    const seq_layer_t *layer = &s_layers[layer_idx];
+    const voice_params_t *vp = seq_track_active_vp(layer_idx, track);
+
+    if (LFO_HAS_TARGET(lfo, LFO_TARGET_FILTER))
+        seq_track_apply_filter(layer_idx, track, &vp->filter);
+    uint8_t targets_without_track_value = lfo->targets & (uint8_t)~TARGETS_RESTING_AT_TRACK_VALUES;
+    for (int target = 0; target < LFO_TARGET_COUNT; target++)
+        if (targets_without_track_value & LFO_TARGET_BIT(target))
+            lfo_push_target_neutral(layer->synth_id[track], (lfo_target_t)target);
+    if (lfo->targets & LFO_TARGETS_DIST) seq_track_apply_dist(layer_idx, track, &vp->dist);
+
+    restate_unison_gain_and_pan(layer_idx, track);
+}
+
+#if CONFIG_SEQ_LFO_SHARED
+
+static bool track_lfo_target_map(uint8_t layer_idx, uint8_t track, lfo_target_map_t *map)
 {
     const seq_layer_t *layer = &s_layers[layer_idx];
     if (layer->type != SEQ_LAYER_MELODIC) return false;
-#if CONFIG_SEQ_MELODIC_AMY_NATIVE_LFO
-    seq_voice_layout_t vl;
-    if (seq_track_voice_layout(layer_idx, track, &vl)) {
-        *tm = (lfo_target_map_t){ .voice_mask = vl.voice_mask,
-                                  .pitch_mask = vl.pitch_mask,
-                                  .scan_mask  = vl.pitch_mask };
+#if WAVE_TRACKS_MAP_FROM_VOICE_LAYOUT
+    seq_voice_layout_t layout;
+    if (seq_track_voice_layout(layer_idx, track, &layout)) {
+        *map = (lfo_target_map_t){
+            .filter_amp_pan_dist_osc_mask = layout.filter_amp_osc_mask,
+            .pitch_osc_mask = layout.audible_osc_mask,
+            .scan_osc_mask  = layout.audible_osc_mask,
+        };
         return true;
     }
 #endif
-    return lfo_targets_of_patch(layer->track_patch[track], tm);
+    return lfo_targets_of_patch(layer->track_patch[track], map);
 }
+
+static bool patch_has_lfo_target_map(uint16_t patch)
+{
+#if WAVE_TRACKS_MAP_FROM_VOICE_LAYOUT
+    if (sequencer_core_has_voice_layout(patch, NULL)) return true;
+#endif
+    return lfo_targets_of_patch(patch, NULL);
+}
+
+static bool bind_track_to_lfo_bank(uint8_t layer_idx, uint8_t track, uint8_t mod_slot,
+                                   const seq_lfo_t *lfo_or_disconnect, uint8_t *held_lfo_synth)
+{
+    lfo_target_map_t map;
+    if (track_lfo_target_map(layer_idx, track, &map))
+        return lfo_bank_bind(s_layers[layer_idx].synth_id[track], mod_slot, &map,
+                             lfo_or_disconnect, s_bpm, held_lfo_synth);
+    lfo_bank_release_keep_wiring(held_lfo_synth);
+    return false;
+}
+
 #endif
 
-void melodic_lfo_apply_runtime(uint8_t layer_idx, uint8_t track,
-                               const seq_lfo_t *lfo)
+static inline bool track_reserves_own_lfo_oscs(uint8_t layer_idx, uint8_t track)
 {
+#if TRACKS_RESERVE_OWN_LFO_OSCS
     const seq_layer_t *layer = &s_layers[layer_idx];
-#if CONFIG_SEQ_LFO_SHARED
-    /* Every mapped melodic row binds a shared LFO synth through mod slot 1
-     * (lfo_bank.h). Acquire before release, so an unchanged source keeps its
-     * synth and phase. A full bank or a disabled LFO leaves the row to the
-     * software path below. */
-    lfo_target_map_t tm;
-    bool mapped = melodic_lfo_target_map(layer_idx, track, &tm);
-    if (mapped &&
-        lfo_bank_bind(layer->synth_id[track], VOICE_LFO_SLOT_LFO1, &tm, lfo, s_bpm,
-                      &s_lfo_synth[layer_idx][track]) == LFO_BIND_BANK) {
-        /* The stepper was driving this row: put its last CONST writes back
-         * to their static values. */
-        if (s_lfo_hz[layer_idx][track] != 0.0f)
-            lfo_restore_target_neutrals(layer_idx, track, lfo);
-        s_lfo_hz[layer_idx][track] = 0.0f;
-        return;
-    }
-    /* Every row that reaches the stepper holds no bank reference. */
-    melodic_lfo_bank_drop(layer_idx, track);
-#elif CONFIG_SEQ_MELODIC_AMY_NATIVE_LFO
-    /* Native topology is melodic-only: it writes voice-relative oscs 1 and 2,
-     * and AMY applies the base_osc offset without a bounds check, so on a
-     * 1-osc-per-voice synth (a PCM drum slot) those events would land on the
-     * NEXT synth's oscillators. A drum row's stored patch is only its
-     * SYNTH-mode selection, so it must never enable the native path. */
-    bool is_native = layer->type == SEQ_LAYER_MELODIC &&
-                     sequencer_core_lfo_native_layout(layer->track_patch[track],
-                                                      NULL, NULL);
-    if (is_native) {
-        melodic_native_lfo_apply(layer, track, lfo);
-        /* Restore the static target value when disabled: native clears COEF_MOD
-         * but does not push the neutral coef. */
-        if (!lfo->enabled || !is_native_lfo_track(lfo)) {
-            lfo_restore_target_neutrals(layer_idx, track, lfo);
-        }
-        /* s_lfo_hz = 0 makes the software service loop skip native tracks;
-         * every target, DIST included, rides the carrier. */
-        s_lfo_hz[layer_idx][track] = 0.0f;
-        return;
-    }
+    return layer->type == SEQ_LAYER_MELODIC &&
+           sequencer_core_has_native_lfo_carrier(layer->track_patch[track], NULL);
 #else
-    (void)layer;
-#endif
-    /* Software path: no shared LFO synth (bank full, LFO off, no target map)
-     * and no native carrier pair, or native LFO compiled out. */
-    if (!lfo->enabled) {
-        lfo_restore_target_neutrals(layer_idx, track, lfo);
-        s_lfo_hz[layer_idx][track] = 0.0f;
-    } else {
-        s_lfo_hz[layer_idx][track] = seq_lfo_sw_hz(lfo->rate, s_bpm);
-    }
-}
-
-/* Push an EXPLICIT LFO2 struct to one row (mod slot 0) without touching the
- * store, by the slot-0 rule (ENGINE-SEMANTICS.md, "LFO: native carrier vs
- * software stepper"): open, a mapped row is wired to its shared LFO synth, or
- * unwired while lfo is NULL, off, without targets or the bank is full;
- * collapsed (!open), nothing is sent and only the reference is dropped, so a
- * Juno/DX7 patch keeps its own LFO there. No stepper and no native carrier:
- * without CONFIG_SEQ_LFO_SHARED LFO2 does nothing. */
-static void melodic_lfo2_apply_runtime(uint8_t layer_idx, uint8_t track,
-                                       const seq_lfo_t *lfo, bool open)
-{
-#if CONFIG_SEQ_LFO_SHARED
-    lfo_target_map_t tm;
-    if (open && melodic_lfo_target_map(layer_idx, track, &tm)) {
-        (void)lfo_bank_bind(s_layers[layer_idx].synth_id[track], VOICE_LFO_SLOT_LFO2,
-                            &tm, lfo, s_bpm, &s_lfo2_synth[layer_idx][track]);
-        return;
-    }
-    melodic_lfo2_bank_drop(layer_idx, track);
-#else
-    (void)layer_idx;
-    (void)track;
-    (void)lfo;
-    (void)open;
+    (void)layer_idx; (void)track;
+    return false;
 #endif
 }
 
-/* The LFO (idx 0 = LFO1, 1 = LFO2) a row actually runs: an open editor's
- * preview copy for that row and index, else its stored one while authored,
- * otherwise a disabled copy. A released block keeps its values (so
- * re-authoring restores them) but must not modulate anything meanwhile. Read
- * by every reload and re-push, so a layer reload during a preview rebinds the
- * previewed LFO, not the stored one. UI task (the preview writers' task). */
-seq_lfo_t melodic_effective_lfo_idx(uint8_t layer_idx, uint8_t track,
-                                    uint8_t idx)
+#if TRACKS_RESERVE_OWN_LFO_OSCS
+
+static void run_lfo_on_own_oscs(uint8_t layer_idx, uint8_t track, const seq_lfo_t *lfo)
 {
-    bool here = s_preview.active && s_preview.li == layer_idx &&
-                s_preview.tr == track;
-    if (here && idx == 0u && s_preview.lfo_valid)  return s_preview.lfo;
-    if (here && idx == 1u && s_preview.lfo2_valid) return s_preview.lfo2;
-    const voice_params_t *vp = seq_track_vp(layer_idx, track);
-    seq_lfo_t l  = idx ? vp->lfo2 : vp->lfo;
-    bool authored = idx ? vp->lfo2_authored : vp->lfo_authored;
-    if (!authored) l.enabled = false;
-    return l;
+    seq_voice_layout_t layout;
+    if (!seq_track_voice_layout(layer_idx, track, &layout)) return;
+    voice_apply_native_lfo(s_layers[layer_idx].synth_id[track],
+                           lfo->enabled ? lfo : NULL, s_bpm,
+                           layout.lfo_carrier_osc, layout.audible_osc_mask,
+                           layout.filter_amp_osc_mask);
 }
 
-/* LFO2 open on this row: authored, or on an open LFO2 editor page (the page
- * exists only while LFO2 is open). */
-bool melodic_lfo2_open(uint8_t layer_idx, uint8_t track)
+#endif
+
+static bool hand_lfo1_to_amy(uint8_t layer_idx, uint8_t track, const seq_lfo_t *lfo)
 {
-    if (s_preview.active && s_preview.li == layer_idx && s_preview.tr == track &&
-        s_preview.lfo2_valid)
-        return true;
-    return seq_track_vp(layer_idx, track)->lfo2_authored;
+#if CONFIG_SEQ_LFO_SHARED
+    if (!bind_track_to_lfo_bank(layer_idx, track, VOICE_LFO_SLOT_LFO1, lfo,
+                                &s_held_lfo1_synth[layer_idx][track])) return false;
+    bool software_lfo_was_running = s_software_lfo_hz[layer_idx][track] != SOFTWARE_LFO_STOPPED_HZ;
+    if (software_lfo_was_running) overwrite_targets_with_track_values(layer_idx, track, lfo);
+    return true;
+#elif TRACKS_RESERVE_OWN_LFO_OSCS
+    if (!track_reserves_own_lfo_oscs(layer_idx, track)) return false;
+    run_lfo_on_own_oscs(layer_idx, track, lfo);
+    if (!lfo->enabled) overwrite_targets_with_track_values(layer_idx, track, lfo);
+    return true;
+#else
+    (void)layer_idx; (void)track; (void)lfo;
+    return false;
+#endif
 }
 
-/* Runtime re-push of one row's stored LFO; the push callback shape the
- * fan-out helper takes. */
-void melodic_reapply_lfo_track(uint8_t layer_idx, uint8_t track)
+void melodic_apply_lfo1(uint8_t layer_idx, uint8_t track, const seq_lfo_t *lfo)
 {
-    seq_lfo_t l = melodic_effective_lfo_idx(layer_idx, track, 0u);
-    melodic_lfo_apply_runtime(layer_idx, track, &l);
+    float *software_lfo_hz = &s_software_lfo_hz[layer_idx][track];
+    bool amy_took_lfo1 = hand_lfo1_to_amy(layer_idx, track, lfo);
+    bool fall_back_to_software_lfo = !amy_took_lfo1 && lfo->enabled;
+    if (fall_back_to_software_lfo) {
+        *software_lfo_hz = lfo_rate_to_software_hz(lfo->rate, s_bpm);
+        return;
+    }
+    if (!amy_took_lfo1) overwrite_targets_with_track_values(layer_idx, track, lfo);
+    *software_lfo_hz = SOFTWARE_LFO_STOPPED_HZ;
 }
 
-/* The same for LFO2. */
+static void melodic_apply_lfo2(uint8_t layer_idx, uint8_t track, const seq_lfo_t *lfo)
+{
+#if CONFIG_SEQ_LFO_SHARED
+    (void)bind_track_to_lfo_bank(layer_idx, track, VOICE_LFO_SLOT_LFO2, lfo,
+                                 &s_held_lfo2_synth[layer_idx][track]);
+#else
+    (void)layer_idx; (void)track; (void)lfo;
+#endif
+}
+
+void melodic_disconnect_lfo2_track(uint8_t layer_idx, uint8_t track)
+{
+#if CONFIG_SEQ_LFO_SHARED
+    (void)bind_track_to_lfo_bank(layer_idx, track, VOICE_LFO_SLOT_LFO2, LFO_BANK_DISCONNECT,
+                                 &s_held_lfo2_synth[layer_idx][track]);
+#else
+    (void)layer_idx; (void)track;
+#endif
+}
+
+seq_lfo_t melodic_effective_lfo(uint8_t layer_idx, uint8_t track, uint8_t lfo_idx)
+{
+    bool previewed = preview_is_for_track(&s_preview, layer_idx, track);
+    if (previewed && lfo_idx == LFO1_IDX && s_preview.lfo_valid)  return s_preview.lfo;
+    if (previewed && lfo_idx == LFO2_IDX && s_preview.lfo2_valid) return s_preview.lfo2;
+
+    const voice_params_t *vp = seq_track_active_vp(layer_idx, track);
+    seq_lfo_t stored = (lfo_idx == LFO1_IDX) ? vp->lfo : vp->lfo2;
+    bool authored    = (lfo_idx == LFO1_IDX) ? vp->lfo_authored : vp->lfo2_authored;
+    if (!authored) stored.enabled = false;
+    return stored;
+}
+
+bool melodic_lfo2_replaces_patch_lfo(uint8_t layer_idx, uint8_t track)
+{
+    if (preview_is_for_track(&s_preview, layer_idx, track) && s_preview.lfo2_valid) return true;
+    return seq_track_active_vp(layer_idx, track)->lfo2_authored;
+}
+
+void melodic_reapply_lfo1_track(uint8_t layer_idx, uint8_t track)
+{
+    seq_lfo_t lfo = melodic_effective_lfo(layer_idx, track, LFO1_IDX);
+    melodic_apply_lfo1(layer_idx, track, &lfo);
+}
+
 void melodic_reapply_lfo2_track(uint8_t layer_idx, uint8_t track)
 {
-    seq_lfo_t l = melodic_effective_lfo_idx(layer_idx, track, 1u);
-    melodic_lfo2_apply_runtime(layer_idx, track, &l,
-                               melodic_lfo2_open(layer_idx, track));
+    if (!melodic_lfo2_replaces_patch_lfo(layer_idx, track)) {
+        drop_lfo2_synth_ref(layer_idx, track);
+        return;
+    }
+    seq_lfo_t lfo2 = melodic_effective_lfo(layer_idx, track, LFO2_IDX);
+    melodic_apply_lfo2(layer_idx, track, &lfo2);
 }
 
-/* Unwire LFO2 from slot 0 (collapse on a family whose patch does not use the
- * slot; the reload that follows restores a Juno/DX7 patch LFO). */
-void melodic_unwire_lfo2_track(uint8_t layer_idx, uint8_t track)
+void sequencer_core_set_melodic_lfo1(uint8_t layer_idx, uint8_t track, const seq_lfo_t *lfo)
 {
-    melodic_lfo2_apply_runtime(layer_idx, track, NULL, true);
-}
+    if (!lfo || !seq_track_exists(layer_idx, track)) return;
+    voice_params_t *vp = seq_track_active_vp(layer_idx, track);
 
-void sequencer_core_set_melodic_lfo(uint8_t layer_idx, uint8_t track,
-                                    const seq_lfo_t *lfo)
-{
-    if (!lfo || layer_idx >= s_num_layers || track >= SEQ_TRACKS) return;
-    voice_params_t *vp = seq_track_vp(layer_idx, track);
-
-    vp->lfo = *lfo;
-    if (vp->lfo.depth > 100) vp->lfo.depth = 100;
+    vp->lfo = lfo_with_depth_clamped(lfo);
     vp->lfo_authored = true;
-    /* One LFO per target (seq_model.h): LFO1 keeps a shared one. */
-    uint8_t shared = vp->lfo2.targets & vp->lfo.targets;
-    vp->lfo2.targets &= (uint8_t)~shared;
+    uint8_t targets_taken_from_lfo2 = vp->lfo2.targets & vp->lfo.targets;
+    vp->lfo2.targets &= (uint8_t)~targets_taken_from_lfo2;
 
-    if (shared) melodic_push_peers(layer_idx, track, melodic_reapply_lfo2_track);
-    melodic_push_peers(layer_idx, track, melodic_reapply_lfo_track);
+    if (targets_taken_from_lfo2)
+        seq_push_tracks_sharing_vp(layer_idx, track, melodic_reapply_lfo2_track);
+    seq_push_tracks_sharing_vp(layer_idx, track, melodic_reapply_lfo1_track);
     ESP_LOGI(TAG, "LFO L%u T%u [%s] %s %.2f Hz d=%u tgt=0x%02x",
-             layer_idx + 1u, track + 1u, melodic_vp_where(layer_idx, track),
+             layer_idx + 1u, track + 1u, seq_vp_source_name(layer_idx, track),
              lfo->enabled ? "ON" : "OFF",
-             (double)s_lfo_hz[layer_idx][track], lfo->depth, lfo->targets);
+             (double)s_software_lfo_hz[layer_idx][track], lfo->depth, lfo->targets);
 }
 
 void sequencer_core_set_melodic_lfo2(uint8_t layer_idx, uint8_t track,
-                                     const seq_lfo_t *lfo, bool open)
+                                     const seq_lfo_t *lfo, bool authored)
 {
-    if (!lfo || layer_idx >= s_num_layers || track >= SEQ_TRACKS) return;
-    voice_params_t *vp = seq_track_vp(layer_idx, track);
+    if (!lfo || !seq_track_exists(layer_idx, track)) return;
+    voice_params_t *vp = seq_track_active_vp(layer_idx, track);
 
-    vp->lfo2 = *lfo;
-    if (vp->lfo2.depth > 100) vp->lfo2.depth = 100;
-    vp->lfo2.targets &= (uint8_t)~vp->lfo.targets;   /* one LFO per target */
+    vp->lfo2 = lfo_with_depth_clamped(lfo);
+    vp->lfo2.targets &= (uint8_t)~vp->lfo.targets;
     ESP_LOGI(TAG, "LFO2 L%u T%u [%s] %s %s d=%u tgt=0x%02x",
-             layer_idx + 1u, track + 1u, melodic_vp_where(layer_idx, track),
-             open ? "OPEN" : "COLLAPSED", lfo->enabled ? "ON" : "OFF",
+             layer_idx + 1u, track + 1u, seq_vp_source_name(layer_idx, track),
+             authored ? "OPEN" : "COLLAPSED", lfo->enabled ? "ON" : "OFF",
              lfo->depth, vp->lfo2.targets);
-    if (!open) {
-        /* Collapse is release to patch; a collapsed LFO2 just keeps its
-         * fields. */
-        if (vp->lfo2_authored)
-            sequencer_core_release_melodic_group(layer_idx, track, SEQ_VP_GROUP_LFO2);
-        return;
+    if (authored) {
+        vp->lfo2_authored = true;
+        seq_push_tracks_sharing_vp(layer_idx, track, melodic_reapply_lfo2_track);
+    } else if (vp->lfo2_authored) {
+        sequencer_core_release_melodic_group(layer_idx, track, SEQ_VP_GROUP_LFO2);
     }
-    vp->lfo2_authored = true;
-    melodic_push_peers(layer_idx, track, melodic_reapply_lfo2_track);
 }
 
-/* Cancel-restore for the LFO live preview: re-push the stored (committed)
- * state. Safe on a never-authored row - the effective LFO is disabled with
- * an empty target set, so the restore is a no-op push. */
-void sequencer_core_reapply_melodic_lfo(uint8_t layer_idx, uint8_t track)
+void sequencer_core_reapply_melodic_lfo1(uint8_t layer_idx, uint8_t track)
 {
-    if (layer_idx >= s_num_layers || track >= SEQ_TRACKS) return;
-    melodic_reapply_lfo_track(layer_idx, track);
+    if (seq_track_exists(layer_idx, track)) melodic_reapply_lfo1_track(layer_idx, track);
 }
 
 void sequencer_core_reapply_melodic_lfo2(uint8_t layer_idx, uint8_t track)
 {
-    if (layer_idx >= s_num_layers || track >= SEQ_TRACKS) return;
+    if (seq_track_exists(layer_idx, track)) melodic_reapply_lfo2_track(layer_idx, track);
+}
+
+bool sequencer_core_get_melodic_lfo1(uint8_t layer_idx, uint8_t track, seq_lfo_t *out)
+{
+    if (!out || !seq_track_exists(layer_idx, track)) return false;
+    *out = seq_track_active_vp(layer_idx, track)->lfo;
+    return true;
+}
+
+bool sequencer_core_get_melodic_lfo2(uint8_t layer_idx, uint8_t track, seq_lfo_t *out)
+{
+    if (!out || !seq_track_exists(layer_idx, track)) return false;
+    *out = seq_track_active_vp(layer_idx, track)->lfo2;
+    return true;
+}
+
+static inline SOFTWARE_LFO_MATH float software_lfo_wave_value(lfo_wave_t wave, float phase,
+                                                              float held_random)
+{
+    switch (wave) {
+        case LFO_WAVE_SINE:     return sinf(2.0f * 3.14159265f * phase);
+        case LFO_WAVE_TRIANGLE: return (phase < 0.5f) ? (4.0f*phase - 1.0f)
+                                                      : (3.0f - 4.0f*phase);
+        case LFO_WAVE_SAW_UP:   return 2.0f*phase - 1.0f;
+        case LFO_WAVE_SAW_DOWN: return 1.0f - 2.0f*phase;
+        case LFO_WAVE_SQUARE:   return (phase < 0.5f) ? 1.0f : -1.0f;
+        case LFO_WAVE_RANDOM:   return held_random;
+        default:                return 0.0f;
+    }
+}
+
+static inline SOFTWARE_LFO_MATH float software_lfo_advance(uint8_t layer_idx, uint8_t track,
+                                                           lfo_wave_t wave)
+{
+    float phase = s_software_lfo_phase[layer_idx][track]
+                + s_software_lfo_hz[layer_idx][track] * SOFTWARE_LFO_PERIOD_S;
+    if (phase >= 1.0f) {
+        phase -= 1.0f;
+        if (wave == LFO_WAVE_RANDOM) s_software_lfo_held_random[layer_idx][track] = lfo_random_bipolar();
+    }
+    s_software_lfo_phase[layer_idx][track] = phase;
+    return software_lfo_wave_value(wave, phase, s_software_lfo_held_random[layer_idx][track]);
+}
+
+static inline SOFTWARE_LFO_MATH void software_lfo_push_cutoff_and_pan(uint8_t synth, const seq_lfo_t *lfo,
+                                                                      const seq_filter_t *filter,
+                                                                      float depth, float wave_value)
+{
+    amy_event *event = amy_helpers_event_begin();
+    event->synth = synth;
+    if (LFO_HAS_TARGET(lfo, LFO_TARGET_FILTER)) {
+        float mid_hz = (filter->enabled && filter->cutoff_hz > 0.0f)
+                     ? sequencer_core_filter_hz_at_zero_note(filter)
+                     : SOFTWARE_LFO_CUTOFF_HZ_WITHOUT_FILTER;
+        event->filter_freq_coefs[COEF_CONST] =
+            mid_hz * powf(2.0f, voice_lfo_filter_octaves(lfo) * wave_value);
+    }
+    if (LFO_HAS_TARGET(lfo, LFO_TARGET_PAN))
+        event->pan_coefs[COEF_CONST] = PAN_CENTER + depth*VOICE_LFO_DEPTH_PAN*wave_value;
+    amy_helpers_event_send(event);
+}
+
+static inline SOFTWARE_LFO_MATH void software_lfo_push_pitch(uint8_t synth, float depth, float wave_value)
+{
+    amy_event *event = amy_helpers_event_begin();
+    event->synth = synth;
+    event->osc   = VOICE_BASE_OSC;
+    event->freq_coefs[COEF_CONST] =
+        ZERO_LOGFREQ_IN_HZ * powf(2.0f, depth * VOICE_LFO_DEPTH_PITCH_OCT * wave_value);
+    amy_helpers_event_send(event);
+}
+
+static inline SOFTWARE_LFO_MATH void software_lfo_push_targets(uint8_t synth, const seq_lfo_t *lfo,
+                                                               const seq_filter_t *filter,
+                                                               const seq_dist_t *dist, float wave_value)
+{
+    float depth = (float)lfo->depth / LFO_DEPTH_MAX_PCT;
+    software_lfo_push_cutoff_and_pan(synth, lfo, filter, depth, wave_value);
+    if (LFO_HAS_TARGET(lfo, LFO_TARGET_AMP))
+        synth_level_set_software_lfo(synth, 1.0f - depth*(0.5f - 0.5f*wave_value));
+    if (lfo->targets & LFO_TARGETS_DIST)
+        voice_push_software_lfo_to_dist(synth, dist, lfo, wave_value);
+    if (LFO_HAS_TARGET(lfo, LFO_TARGET_PITCH))
+        software_lfo_push_pitch(synth, depth, wave_value);
+}
+
+SOFTWARE_LFO_MATH void sequencer_core_software_lfo_service(void)
+{
+    melodic_preview_t preview;
+    bool have_preview = preview_read_untorn(&preview);
+    for (uint8_t layer_idx = 0; layer_idx < s_num_layers; layer_idx++) {
+        const seq_layer_t *layer = &s_layers[layer_idx];
+        for (uint8_t track = 0; track < layer->num_tracks; track++) {
+            bool previewed = have_preview && preview_is_for_track(&preview, layer_idx, track);
+            const voice_params_t *vp = seq_track_active_vp(layer_idx, track);
+            bool lfo_previewed = previewed && preview.lfo_valid;
+            if (!lfo_previewed && !vp->lfo_authored) continue;
+
+            const seq_lfo_t *lfo = lfo_previewed ? &preview.lfo : &vp->lfo;
+            bool software_lfo_runs = lfo->enabled &&
+                                     s_software_lfo_hz[layer_idx][track] > SOFTWARE_LFO_STOPPED_HZ;
+            if (!software_lfo_runs) continue;
+
+            float wave_value = software_lfo_advance(layer_idx, track, lfo->wave);
+            bool amy_moves_targets = track_reserves_own_lfo_oscs(layer_idx, track);
+            if (amy_moves_targets) continue;
+            const seq_filter_t *filter = (previewed && preview.filter_valid) ? &preview.filter
+                                                                             : &vp->filter;
+            software_lfo_push_targets(layer->synth_id[track], lfo, filter, &vp->dist, wave_value);
+        }
+    }
+}
+
+#if CONFIG_SEQ_LFO_SHARED
+
+static void rewire_track_after_patch_load(uint8_t layer_idx, uint8_t track)
+{
+    if (!patch_has_lfo_target_map(s_layers[layer_idx].track_patch[track])) {
+        melodic_drop_track_lfo_refs(layer_idx, track);
+        return;
+    }
+
+    seq_lfo_t lfo1 = melodic_effective_lfo(layer_idx, track, LFO1_IDX);
+    bool lfo1_modulates = lfo1.enabled && lfo1.targets;
+    bool applying_lfo1_would_overwrite_loaded_patch = !lfo1_modulates;
+    if (applying_lfo1_would_overwrite_loaded_patch) drop_lfo1_synth_ref(layer_idx, track);
+    else                                            melodic_apply_lfo1(layer_idx, track, &lfo1);
+
     melodic_reapply_lfo2_track(layer_idx, track);
 }
 
-bool sequencer_core_get_melodic_lfo(uint8_t layer_idx, uint8_t track,
-                                    seq_lfo_t *out)
+#elif TRACKS_RESERVE_OWN_LFO_OSCS
+
+static void rewire_track_after_patch_load(uint8_t layer_idx, uint8_t track)
 {
-    if (!out || layer_idx >= s_num_layers || track >= SEQ_TRACKS) return false;
-    *out = seq_track_vp(layer_idx, track)->lfo;
-    return true;
+    const voice_params_t *vp = seq_track_active_vp(layer_idx, track);
+    if (!track_reserves_own_lfo_oscs(layer_idx, track) || !vp->lfo_authored) return;
+    run_lfo_on_own_oscs(layer_idx, track, &vp->lfo);
+    s_software_lfo_hz[layer_idx][track] = SOFTWARE_LFO_STOPPED_HZ;
 }
 
-bool sequencer_core_get_melodic_lfo2(uint8_t layer_idx, uint8_t track,
-                                     seq_lfo_t *out)
-{
-    if (!out || layer_idx >= s_num_layers || track >= SEQ_TRACKS) return false;
-    *out = seq_track_vp(layer_idx, track)->lfo2;
-    return true;
-}
-
-void __attribute__((optimize("O3", "unroll-loops", "fast-math"))) sequencer_core_lfo_service(void) 
-{
-    const float DT = 0.05f; /* 20 Hz */
-    /* One consistent preview snapshot per service tick: an open editor's
-     * scratch overrides the store for its one track, so relational edits are
-     * audible live instead of being stomped back to committed values. */
-    melodic_preview_t prev;
-    bool prev_ok = preview_snapshot(&prev);
-    for (int li = 0; li < s_num_layers; li++) {
-        for (int tr = 0; tr < s_layers[li].num_tracks; tr++) {
-            bool prev_here = prev_ok &&
-                             prev.li == (uint8_t)li &&
-                             prev.tr == (uint8_t)tr;
-            bool lfo_previewed = prev_here && prev.lfo_valid;
-            const voice_params_t *vp = seq_track_vp((uint8_t)li, (uint8_t)tr);
-            if (!lfo_previewed && !vp->lfo_authored) continue;
-            const seq_lfo_t *lfo = lfo_previewed ? &prev.lfo : &vp->lfo;
-            if (!lfo->enabled) continue;
-            float hz = s_lfo_hz[li][tr];
-            if (hz <= 0.0f) continue;
-
-            float ph = s_lfo_phase[li][tr] + hz * DT;
-            if (ph >= 1.0f) {
-                ph -= 1.0f;
-                if (lfo->wave == LFO_WAVE_RANDOM)
-                    s_lfo_rnd[li][tr] = lfo_next_rand();
-            }
-            s_lfo_phase[li][tr] = ph;
-
-            float val;
-            switch (lfo->wave) {
-                case LFO_WAVE_SINE:
-                    val = sinf(2.0f * 3.14159265f * ph);          break;
-                case LFO_WAVE_TRIANGLE:
-                    val = (ph < 0.5f) ? (4.0f*ph - 1.0f)
-                                      : (3.0f - 4.0f*ph);         break;
-                case LFO_WAVE_SAW_UP:   val =  2.0f*ph - 1.0f;   break;
-                case LFO_WAVE_SAW_DOWN: val =  1.0f - 2.0f*ph;   break;
-                case LFO_WAVE_SQUARE:   val = (ph < 0.5f) ? 1.0f : -1.0f; break;
-                case LFO_WAVE_RANDOM:   val = s_lfo_rnd[li][tr];  break;
-                default:                val = 0.0f;                break;
-            }
-
-            float d   = (float)lfo->depth / 100.0f;
-            uint8_t syn = s_layers[li].synth_id[tr];
-
-#if CONFIG_SEQ_MELODIC_AMY_NATIVE_LFO && !CONFIG_SEQ_LFO_SHARED
-            /* Native tracks disarm the stepper (s_lfo_hz = 0 in
-             * melodic_lfo_apply_runtime) and never reach this body; the guard
-             * is belt-and-braces, since stepping a native track would
-             * double-modulate. With CONFIG_SEQ_LFO_SHARED a wave row has no
-             * carriers and the stepper is its fallback; bound rows keep
-             * s_lfo_hz == 0. */
-            bool native_track =
-                s_layers[li].type == SEQ_LAYER_MELODIC &&
-                sequencer_core_lfo_native_layout(s_layers[li].track_patch[tr],
-                                                 NULL, NULL);
 #else
-            const bool native_track = false;
-#endif
-            if (!native_track) {
-            amy_event *e = amy_helpers_event_begin();
-            e->synth = syn;
-            /* Multi-target: each checked target modulates its own COEF_CONST
-             * from the same LFO value. SCAN has no software analog (a
-             * wavetable voice takes a shared LFO synth or, without
-             * CONFIG_SEQ_LFO_SHARED, the native path; on a full bank it goes
-             * unswept); DIST is handled after this block. */
-            if (LFO_HAS_TGT(lfo, LFO_TARGET_FILTER)) {
-                const seq_filter_t *fb = (prev_here && prev.filter_valid)
-                                         ? &prev.filter
-                                         : &vp->filter;
-                float base = (fb->enabled && fb->cutoff_hz > 0.0f)
-                             ? sequencer_core_filter_const_hz(fb) : 1000.0f;
-                e->filter_freq_coefs[COEF_CONST] =
-                    base * powf(2.0f, voice_lfo_filter_octaves(lfo) * val);
-            }
-            if (LFO_HAS_TGT(lfo, LFO_TARGET_PAN))
-                e->pan_coefs[COEF_CONST] = 0.5f + d*0.5f*val;
-            amy_helpers_event_send(e);
-            if (LFO_HAS_TGT(lfo, LFO_TARGET_AMP))
-                synth_level_set_sw_lfo(syn, 1.0f - d*(0.5f - 0.5f*val));
-            } /* !native_track */
 
-            /* DIST on a PATCH-mode track: step drive/mix around the committed
-             * dist block (voice_push_dist_lfo). Inert while the shaper is OFF. */
-            if (!native_track && (lfo->targets & LFO_TGT_DIST_MASK))
-                voice_push_dist_lfo(syn, &vp->dist, lfo, val);
-
-            if (!native_track && LFO_HAS_TGT(lfo, LFO_TARGET_PITCH)) {
-                /* Anchored on SEQ_LFO_PITCH_BASE_HZ, so the constant term is
-                 * exactly d*val octaves. Pushed to osc 0 ONLY: a synth-wide
-                 * event would rewrite patch-internal modulator oscs' freq
-                 * CONST, which is their rate, and patch LFOs (chorus/PWM)
-                 * would not recover short of a patch reload. */
-                amy_event *pe = amy_helpers_event_begin();
-                pe->synth = syn;
-                pe->osc   = 0;
-                pe->freq_coefs[COEF_CONST] =
-                    SEQ_LFO_PITCH_BASE_HZ * powf(2.0f, d * VOICE_LFO_DEPTH_PITCH * val);
-                amy_helpers_event_send(pe);
-            }
-        }
-    }
+static void rewire_track_after_patch_load(uint8_t layer_idx, uint8_t track)
+{
+    (void)layer_idx; (void)track;
 }
 
-/* ── Native LFO rebuild helpers ─────────────────────────────────────────────
- * Called after a patch/synth rebuild and after BPM changes, so native LFO
- * carrier state stays consistent with the layer's patch and tempo. */
+#endif
 
-/* Post-apply LFO tail. With CONFIG_SEQ_LFO_SHARED: re-wire every row with a
- * live LFO and a target map to its shared LFO synth (the patch re-apply
- * cleared its mod slot 1), then LFO2 on slot 0. Without it: re-apply the
- * authored native LFO for every row whose patch reserves a carrier pair.
- * Skipped rows fall to the software loop. Both LFOs read through
- * melodic_effective_lfo_idx(), so a reload under an open preview keeps the
- * previewed LFO. Never re-applies a patch itself: the LFO2 collapse re-apply
- * is release to patch's own reload, which ends here. */
-void sequencer_configure_melodic_lfo(uint8_t layer_idx, uint8_t rows)
+void sequencer_configure_melodic_lfo(uint8_t layer_idx, uint8_t row_count)
 {
-    const seq_layer_t *layer = &s_layers[layer_idx];
-#if CONFIG_SEQ_LFO_SHARED
-    /* Only melodic rows take the bank; a drum row never holds a reference. */
-    if (layer->type != SEQ_LAYER_MELODIC) {
-        melodic_lfo_bank_drop_layer(layer_idx);
+    if (s_layers[layer_idx].type != SEQ_LAYER_MELODIC) {
+        melodic_drop_layer_lfo_refs(layer_idx);
         return;
     }
-#endif
-    for (uint8_t t = 0; t < rows; t++) {
-#if CONFIG_SEQ_LFO_SHARED
-        /* Per row: a mixed layer can have wave rows next to string rows. A
-         * row without a live LFO1 takes the send-nothing
-         * melodic_lfo_bank_drop(): the fresh re-apply carries no slot-1
-         * wiring and no stepper residue, and a neutral restore would
-         * overwrite the patch's own values. */
-        uint16_t patch = layer->track_patch[t];
-        bool mapped = lfo_targets_of_patch(patch, NULL);
-#if CONFIG_SEQ_MELODIC_AMY_NATIVE_LFO
-        mapped = mapped || sequencer_core_lfo_wave_layout(patch, NULL);
-#endif
-        seq_lfo_t l = melodic_effective_lfo_idx(layer_idx, t, 0u);
-        if (l.enabled && l.targets && mapped)
-            melodic_lfo_apply_runtime(layer_idx, t, &l);
-        else
-            melodic_lfo_bank_drop(layer_idx, t);
-        /* LFO2 after LFO1. Open: wired, or unwired while off (a Juno/DX7
-         * patch LFO the re-apply just restored stays off while LFO2 is
-         * open). Collapsed: nothing sent, so that patch LFO plays. */
-        if (mapped && melodic_lfo2_open(layer_idx, t)) {
-            seq_lfo_t l2 = melodic_effective_lfo_idx(layer_idx, t, 1u);
-            melodic_lfo2_apply_runtime(layer_idx, t, &l2, true);
-        } else {
-            melodic_lfo2_bank_drop(layer_idx, t);
-        }
-#elif CONFIG_SEQ_MELODIC_AMY_NATIVE_LFO
-        /* Per row: a mixed layer can have wave rows next to string rows, and
-         * only the former reserve a carrier pair. */
-        if (!sequencer_core_lfo_native_layout(layer->track_patch[t], NULL, NULL))
-            continue;
-        if (!seq_track_vp(layer_idx, t)->lfo_authored) continue;
-        melodic_configure_native_lfo_track(layer_idx, t);
-        /* Keep s_lfo_hz in sync so the service loop skips native tracks
-         * (mirrors melodic_lfo_apply_runtime). */
-        s_lfo_hz[layer_idx][t] = 0.0f;
-#endif
-    }
-#if CONFIG_SEQ_LFO_SHARED
-    for (uint8_t t = rows; t < SEQ_TRACKS; t++) {
-        melodic_lfo_bank_drop(layer_idx, t);
-        melodic_lfo2_bank_drop(layer_idx, t);
-    }
-#endif
-    (void)layer;
-    (void)rows;
+    for (uint8_t track = 0; track < row_count; track++)
+        rewire_track_after_patch_load(layer_idx, track);
+    for (uint8_t track = row_count; track < SEQ_MAX_TRACKS; track++)
+        melodic_drop_track_lfo_refs(layer_idx, track);
 }
 
-/* Update the carrier frequency on all active native-LFO tracks after a BPM
- * change. Mirrors arp_core_refresh_lfo_freq(). */
-void melodic_lfo_refresh_native_freq(void)
+void melodic_retune_software_lfos(void)
 {
-    /* With CONFIG_SEQ_LFO_SHARED there are no per-voice carriers: a bound
-     * row's shared synth is retuned by lfo_bank_set_bpm(), a stepper row by
-     * sequencer_core_set_bpm(). */
-#if CONFIG_SEQ_MELODIC_AMY_NATIVE_LFO && !CONFIG_SEQ_LFO_SHARED
-    for (int li = 0; li < s_num_layers; li++) {
-        const seq_layer_t *layer = &s_layers[li];
-        /* Melodic-only, same reason as sequencer_core_set_melodic_lfo(): the
-         * carrier oscs don't exist on non-melodic (1-osc) synths. */
-        if (layer->type != SEQ_LAYER_MELODIC)
-            continue;
-        for (int tr = 0; tr < layer->num_tracks; tr++) {
-            if (!sequencer_core_lfo_native_layout(layer->track_patch[tr], NULL, NULL))
-                continue;
-            const voice_params_t *vp = seq_track_vp((uint8_t)li, (uint8_t)tr);
-            if (!vp->lfo_authored) continue;
-            const seq_lfo_t *lfo = &vp->lfo;
-            if (!is_native_lfo_track(lfo)) continue;
-            seq_voice_layout_t vl;
-            /* Carrier index is per track under unison (the stereo flag moves
-             * it). */
-            if (!seq_track_voice_layout((uint8_t)li, (uint8_t)tr, &vl))
-                continue;
-            uint8_t carrier = vl.carrier;
-            amy_event *e = amy_helpers_event_begin();
-            e->synth                  = layer->synth_id[tr];
-            e->osc                    = carrier;
-            e->freq_coefs[COEF_CONST] = lfo_rate_to_hz(lfo->rate, s_bpm);
-            amy_helpers_event_send(e);
-            /* Keep the wobble modulator (carrier+1) BPM-synced as well. */
-            e = amy_helpers_event_begin();
-            e->synth                  = layer->synth_id[tr];
-            e->osc                    = (uint8_t)(carrier + 1u);
-            e->freq_coefs[COEF_CONST] = lfo_rate_to_hz((note_div_t)lfo->wob_rate, s_bpm);
-            amy_helpers_event_send(e);
+    for (uint8_t layer_idx = 0; layer_idx < s_num_layers; layer_idx++) {
+        for (uint8_t track = 0; track < SEQ_MAX_TRACKS; track++) {
+            bool runs_in_amy = sequencer_core_track_lfo1_on_shared_synth(layer_idx, track) ||
+                               track_reserves_own_lfo_oscs(layer_idx, track);
+            if (runs_in_amy) continue;
+            const voice_params_t *vp = seq_track_active_vp(layer_idx, track);
+            if (vp->lfo_authored && vp->lfo.enabled)
+                s_software_lfo_hz[layer_idx][track] = lfo_rate_to_software_hz(vp->lfo.rate, s_bpm);
+        }
+    }
+}
+
+void melodic_retune_own_osc_lfos(void)
+{
+#if TRACKS_RESERVE_OWN_LFO_OSCS
+    for (uint8_t layer_idx = 0; layer_idx < s_num_layers; layer_idx++) {
+        const seq_layer_t *layer = &s_layers[layer_idx];
+        for (uint8_t track = 0; track < layer->num_tracks; track++) {
+            const voice_params_t *vp = seq_track_active_vp(layer_idx, track);
+            bool runs_on_own_oscs = track_reserves_own_lfo_oscs(layer_idx, track) &&
+                                    vp->lfo_authored && vp->lfo.enabled;
+            seq_voice_layout_t layout;
+            if (!runs_on_own_oscs || !seq_track_voice_layout(layer_idx, track, &layout)) continue;
+            uint8_t wobble_osc = (uint8_t)(layout.lfo_carrier_osc + 1u);
+            voice_lfo_source_set_rate(layer->synth_id[track], layout.lfo_carrier_osc, wobble_osc,
+                                      &vp->lfo, s_bpm);
         }
     }
 #endif
 }
 
-/* ── Live-preview pushes (AMY only; the store is untouched) ──────────────────
- * Contract (preview, commit, cancel): ENGINE-SEMANTICS.md, "Editor preview and
- * cancel".
- *
- * The single active-preview slot below is what makes RELATIONAL edits
- * composable: the software-LFO service recomputes swept COEF_CONST values
- * every 50 ms from the model, so without it an uncommitted cutoff or LFO
- * scratch would be stomped back toward the store on the next tick (or, for
- * the LFO, not heard at all until commit). Editors register their scratch
- * here; the service prefers it over the store for the matching track. One
- * slot suffices - only one editor is open at a time, and filter/EG1/LFO
- * previews for the SAME track compose (each keeps its own valid flag).
- * (Slot definitions live above the service loop, which reads them.) */
-
-void sequencer_core_preview_melodic_lfo(uint8_t layer_idx, uint8_t track,
-                                        const seq_lfo_t *lfo)
+void sequencer_core_preview_melodic_lfo1(uint8_t layer_idx, uint8_t track, const seq_lfo_t *lfo)
 {
-    if (!lfo || layer_idx >= s_num_layers || track >= SEQ_TRACKS) return;
-    /* Same clamp as the committing setter. */
-    seq_lfo_t tmp = *lfo;
-    if (tmp.depth > 100) tmp.depth = 100;
+    if (!lfo || !seq_track_exists(layer_idx, track)) return;
+    seq_lfo_t previewed = lfo_with_depth_clamped(lfo);
 
-    s_preview_gen++;
-    preview_slot_touch(layer_idx, track);
-    s_preview.lfo       = tmp;
+    preview_write_begin_for_track(layer_idx, track);
+    s_preview.lfo       = previewed;
     s_preview.lfo_valid = true;
-    s_preview_gen++;
+    preview_write_end();
 
-    /* Native tracks hear the scratch immediately via the carrier topology;
-     * software tracks are armed here (rate/phase) and the service loop reads
-     * the slot for the rest. s_lfo_hz is runtime pacing, not authored state -
-     * cancel restores it via sequencer_core_reapply_melodic_lfo(). */
-    melodic_lfo_apply_runtime(layer_idx, track, &tmp);
+    melodic_apply_lfo1(layer_idx, track, &previewed);
 }
 
-void sequencer_core_preview_melodic_lfo2(uint8_t layer_idx, uint8_t track,
-                                         const seq_lfo_t *lfo)
+void sequencer_core_preview_melodic_lfo2(uint8_t layer_idx, uint8_t track, const seq_lfo_t *lfo)
 {
-    if (!lfo || layer_idx >= s_num_layers || track >= SEQ_TRACKS) return;
-    seq_lfo_t tmp = *lfo;
-    if (tmp.depth > 100) tmp.depth = 100;
+    if (!lfo || !seq_track_exists(layer_idx, track)) return;
+    seq_lfo_t previewed = lfo_with_depth_clamped(lfo);
 
-    s_preview_gen++;
-    preview_slot_touch(layer_idx, track);
-    s_preview.lfo2       = tmp;
+    preview_write_begin_for_track(layer_idx, track);
+    s_preview.lfo2       = previewed;
     s_preview.lfo2_valid = true;
-    s_preview_gen++;
+    preview_write_end();
 
-    /* LFO2 has no stepper: the shared LFO synth takes the scratch at once.
-     * The LFO2 page exists only while LFO2 is open. */
-    melodic_lfo2_apply_runtime(layer_idx, track, &tmp, true);
+    melodic_apply_lfo2(layer_idx, track, &previewed);
 }

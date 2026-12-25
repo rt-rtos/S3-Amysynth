@@ -1,18 +1,8 @@
-// Per-block render-time statistics (cycle-count histogram + worst-block
-// snapshot). The render budget is one block period: 256 samples @ 48 kHz =
-// 5.333 ms; everything here is denominated in CPU cycles of that budget.
-//
-// Concurrency: the window struct is written only by the render task (Core 1)
-// and read only by the idle loop (Core 0), published through a seqlock: the
-// writer bumps `version` to odd before mutating and back to even after; the
-// reader retries until it sees the same even version on both sides of its
-// copy. Window resets are requested by the reader (s_reset_req) but executed
-// by the writer at the next block boundary, so only one core ever writes the
-// window. No locks, no allocation, nothing blocking on the render side.
 #include "render_stats.h"
 
 #if CONFIG_AMYSYNTH_RENDER_STATS
 
+#include <stddef.h>
 #include <string.h>
 #include <stdio.h>
 #include <inttypes.h>
@@ -22,135 +12,148 @@
 
 static const char *TAG = "render_stats";
 
-// 240 MHz * 256 / 48000 = 1,280,000 cycles per block.
-#define BUDGET_CYCLES ((uint32_t)((uint64_t)CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ \
-                                  * 1000000ULL * AMY_BLOCK_SIZE / AMY_SAMPLE_RATE))
-#define HIST_BUCKETS 16u
-// Linear buckets of budget/16 = 6.25% of budget each; the last bucket also
-// absorbs everything at or over budget.
-#define BUCKET_CYCLES (BUDGET_CYCLES / HIST_BUCKETS)
-#define SPIKE_CYCLES ((uint32_t)((uint64_t)BUDGET_CYCLES \
-                                 * CONFIG_AMYSYNTH_RENDER_STATS_SPIKE_PCT / 100u))
+#define CYCLES_PER_US         CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ
+#define BLOCK_BUDGET_CYCLES   ((uint32_t)((uint64_t)CYCLES_PER_US \
+                                          * 1000000ULL * AMY_BLOCK_SIZE / AMY_SAMPLE_RATE))
+#define SPIKE_CYCLES          ((uint32_t)((uint64_t)BLOCK_BUDGET_CYCLES \
+                                          * CONFIG_AMYSYNTH_RENDER_STATS_SPIKE_PCT / 100u))
 
-// Compiler barrier: keeps the window mutations from being reordered across
-// the seqlock version bumps. The S3's cores don't reorder stores, so no
-// hardware fence is needed.
-#define BARRIER() __asm__ __volatile__("" ::: "memory")
+#define HIST_BUCKETS          16u
+#define HIST_BUCKET_CYCLES    (BLOCK_BUDGET_CYCLES / HIST_BUCKETS)
+#define HIST_COUNT_CHARS_MAX  (sizeof " 4294967295" - 1)
+
+#define COPY_ATTEMPTS         8
+
+#define COMPILER_BARRIER() __asm__ __volatile__("" ::: "memory")
 
 typedef struct {
-    volatile uint32_t version;   // seqlock: odd while the writer is mid-update
-    uint32_t count;
+    volatile uint32_t seqlock;
+    uint32_t blocks;
     uint32_t min_cycles;
     uint64_t sum_cycles;
-    uint32_t spikes;             // blocks at/above the spike threshold
-    uint32_t over_budget;        // blocks that exceeded the full block period
+    uint32_t spikes;
+    uint32_t over_budget;
     uint32_t hist[HIST_BUCKETS];
-    // Worst block since the last reset (doubles as the window max):
     uint32_t worst_cycles;
-    uint32_t worst_block;        // amy_global.total_blocks at capture
-    uint16_t worst_qsize;        // delta-queue depth at capture
-    uint8_t  worst_tick;         // a sequencer tick ran inside that block
-} stats_window_t;
+    uint32_t worst_block_number;
+    uint16_t worst_block_queued_deltas;
+    uint8_t  worst_block_had_seq_tick;
+} render_window_t;
+_Static_assert(offsetof(render_window_t, seqlock) == 0, "the reset clears all that follows seqlock");
 
-static stats_window_t s_w = { .min_cycles = UINT32_MAX };
+static render_window_t s_window = { .min_cycles = UINT32_MAX };
 
-static volatile uint32_t s_reset_req = 0;  // reader increments to request
-static uint32_t s_reset_ack = 0;           // writer-private
-static uint32_t s_block_t0;                // writer-private
+static volatile uint32_t s_resets_requested = 0;
+static uint32_t s_resets_done = 0;
+static uint32_t s_block_start_cycles;
 
 void render_stats_block_begin(void)
 {
-    if (s_reset_ack != s_reset_req) {
-        s_reset_ack = s_reset_req;
-        uint32_t v = s_w.version + 1;      // -> odd
-        s_w.version = v;
-        BARRIER();
-        memset((char *)&s_w + sizeof(s_w.version), 0,
-               sizeof(s_w) - sizeof(s_w.version));
-        s_w.min_cycles = UINT32_MAX;
-        BARRIER();
-        s_w.version = v + 1;               // -> even
+    if (s_resets_done != s_resets_requested) {
+        s_resets_done = s_resets_requested;
+        uint32_t odd_while_writing = s_window.seqlock + 1;
+        s_window.seqlock = odd_while_writing;
+        COMPILER_BARRIER();
+        memset((char *)&s_window + sizeof(s_window.seqlock), 0,
+               sizeof(s_window) - sizeof(s_window.seqlock));
+        s_window.min_cycles = UINT32_MAX;
+        COMPILER_BARRIER();
+        s_window.seqlock = odd_while_writing + 1;
     }
-    s_block_t0 = esp_cpu_get_cycle_count();
+    s_block_start_cycles = esp_cpu_get_cycle_count();
 }
 
-void render_stats_block_end(bool seq_tick_coincident)
+void render_stats_block_end(bool seq_tick_in_block)
 {
-    // Unsigned subtraction stays correct across the ~17.9 s ccount wrap.
-    uint32_t cycles = esp_cpu_get_cycle_count() - s_block_t0;
+    uint32_t cycles = esp_cpu_get_cycle_count() - s_block_start_cycles;
 
-    s_w.version++;                         // -> odd
-    BARRIER();
-    s_w.count++;
-    s_w.sum_cycles += cycles;
-    if (cycles < s_w.min_cycles) s_w.min_cycles = cycles;
-    uint32_t b = cycles / BUCKET_CYCLES;
-    s_w.hist[b >= HIST_BUCKETS ? HIST_BUCKETS - 1u : b]++;
-    if (cycles >= SPIKE_CYCLES) s_w.spikes++;
-    if (cycles > BUDGET_CYCLES) s_w.over_budget++;
-    if (cycles > s_w.worst_cycles) {
-        s_w.worst_cycles = cycles;
-        s_w.worst_block = amy_global.total_blocks;
-        s_w.worst_qsize = amy_global.delta_qsize;
-        s_w.worst_tick = seq_tick_coincident ? 1 : 0;
+    s_window.seqlock++;
+    COMPILER_BARRIER();
+    s_window.blocks++;
+    s_window.sum_cycles += cycles;
+    if (cycles < s_window.min_cycles) s_window.min_cycles = cycles;
+    uint32_t bucket = cycles / HIST_BUCKET_CYCLES;
+    s_window.hist[bucket >= HIST_BUCKETS ? HIST_BUCKETS - 1u : bucket]++;
+    if (cycles >= SPIKE_CYCLES) s_window.spikes++;
+    if (cycles > BLOCK_BUDGET_CYCLES) s_window.over_budget++;
+    if (cycles > s_window.worst_cycles) {
+        s_window.worst_cycles = cycles;
+        s_window.worst_block_number = amy_global.total_blocks;
+        s_window.worst_block_queued_deltas = amy_global.delta_qsize;
+        s_window.worst_block_had_seq_tick = seq_tick_in_block ? 1 : 0;
     }
-    BARRIER();
-    s_w.version++;                         // -> even
+    COMPILER_BARRIER();
+    s_window.seqlock++;
 }
 
-void render_stats_report(void)
+static void copy_window(render_window_t *copy)
 {
-    stats_window_t copy = { 0 };
-    for (int tries = 0; tries < 8; tries++) {
-        uint32_t v1 = s_w.version;
-        if (v1 & 1u) continue;
-        BARRIER();
-        memcpy(&copy, (const void *)&s_w, sizeof(copy));
-        BARRIER();
-        if (s_w.version == v1) break;      // stable copy; else retry
+    for (int attempt = 0; attempt < COPY_ATTEMPTS; attempt++) {
+        uint32_t seqlock_before = s_window.seqlock;
+        bool write_in_progress = seqlock_before & 1u;
+        if (write_in_progress) continue;
+        COMPILER_BARRIER();
+        memcpy(copy, (const void *)&s_window, sizeof(*copy));
+        COMPILER_BARRIER();
+        if (s_window.seqlock == seqlock_before) break;
     }
-    if (copy.count == 0) {
-        ESP_LOGI(TAG, "no blocks in window");
-        return;
+}
+
+static uint32_t p99_upper_bound_cycles(const render_window_t *window)
+{
+    uint32_t blocks_at_p99 = window->blocks - window->blocks / 100u;
+    uint32_t blocks_so_far = 0;
+    uint32_t bucket = 0;
+    for (; bucket < HIST_BUCKETS - 1u; bucket++) {
+        blocks_so_far += window->hist[bucket];
+        if (blocks_so_far >= blocks_at_p99) break;
     }
+    return (bucket + 1u) * HIST_BUCKET_CYCLES;
+}
 
-    const uint32_t mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ;
-    uint32_t mean = (uint32_t)(copy.sum_cycles / copy.count);
-
-    // p99 from the histogram: first bucket where the cumulative count crosses
-    // 99%, reported as that bucket's upper edge.
-    uint32_t p99_target = copy.count - copy.count / 100u;
-    uint32_t cum = 0, p99_bucket = HIST_BUCKETS - 1u;
-    for (uint32_t i = 0; i < HIST_BUCKETS; i++) {
-        cum += copy.hist[i];
-        if (cum >= p99_target) { p99_bucket = i; break; }
-    }
-    uint32_t p99_cycles = (p99_bucket + 1u) * BUCKET_CYCLES;
-
+static void log_block_times(const render_window_t *window)
+{
+    uint32_t mean_cycles = (uint32_t)(window->sum_cycles / window->blocks);
     ESP_LOGI(TAG,
              "blk us min/mean/p99/max=%" PRIu32 "/%" PRIu32 "/<=%" PRIu32 "/%" PRIu32
              " budget-peak=%" PRIu32 "%% spikes>=%d%%=%" PRIu32
              " over=%" PRIu32 " n=%" PRIu32,
-             copy.min_cycles / mhz, mean / mhz, p99_cycles / mhz,
-             copy.worst_cycles / mhz,
-             (uint32_t)((uint64_t)copy.worst_cycles * 100u / BUDGET_CYCLES),
-             CONFIG_AMYSYNTH_RENDER_STATS_SPIKE_PCT, copy.spikes,
-             copy.over_budget, copy.count);
+             window->min_cycles / CYCLES_PER_US, mean_cycles / CYCLES_PER_US,
+             p99_upper_bound_cycles(window) / CYCLES_PER_US,
+             window->worst_cycles / CYCLES_PER_US,
+             (uint32_t)((uint64_t)window->worst_cycles * 100u / BLOCK_BUDGET_CYCLES),
+             CONFIG_AMYSYNTH_RENDER_STATS_SPIKE_PCT, window->spikes,
+             window->over_budget, window->blocks);
     ESP_LOGI(TAG,
              "worst: blk=%" PRIu32 " qsize=%u tick=%u",
-             copy.worst_block, copy.worst_qsize, copy.worst_tick);
-
-    // One histogram line, 6.25%-of-budget buckets, low to high.
-    char hist[HIST_BUCKETS * 11 + 1];
-    size_t off = 0;
-    for (uint32_t i = 0; i < HIST_BUCKETS; i++) {
-        off += (size_t)snprintf(hist + off, sizeof(hist) - off, "%s%" PRIu32,
-                                i ? " " : "", copy.hist[i]);
-        if (off >= sizeof(hist) - 1) break;
-    }
-    ESP_LOGI(TAG, "hist(6.25%%/bucket)=[%s]", hist);
-
-    s_reset_req++;   // writer zeroes the window at its next block boundary
+             window->worst_block_number, window->worst_block_queued_deltas,
+             window->worst_block_had_seq_tick);
 }
 
-#endif // CONFIG_AMYSYNTH_RENDER_STATS
+static void log_histogram(const render_window_t *window)
+{
+    char text[HIST_BUCKETS * HIST_COUNT_CHARS_MAX + 1];
+    size_t length = 0;
+    for (uint32_t i = 0; i < HIST_BUCKETS; i++) {
+        length += (size_t)snprintf(text + length, sizeof(text) - length, "%s%" PRIu32,
+                                   i ? " " : "", window->hist[i]);
+        if (length >= sizeof(text) - 1) break;
+    }
+    _Static_assert(HIST_BUCKETS == 16u, "the log line below says 6.25% per bucket");
+    ESP_LOGI(TAG, "hist(6.25%%/bucket)=[%s]", text);
+}
+
+void render_stats_report(void)
+{
+    render_window_t window = { 0 };
+    copy_window(&window);
+    if (window.blocks == 0) {
+        ESP_LOGI(TAG, "no blocks in window");
+        return;
+    }
+    log_block_times(&window);
+    log_histogram(&window);
+    s_resets_requested++;
+}
+
+#endif

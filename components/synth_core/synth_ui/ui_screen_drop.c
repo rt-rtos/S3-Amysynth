@@ -2,366 +2,424 @@
 #include "synth_ui.h"
 #include "drop_core.h"
 #include "sequencer_core.h"
-#include "sequencer.h"     /* sequencer_ticks (AMY) */
+#include "sequencer.h"
 #include "patch_names.h"
 #include "seq_clamp.h"
 #include "quantizer.h"
 #include <string.h>
 
-/* ════════════════════════════════════════════════════════════════════════
- *  BALL DROP SCREEN
- * ════════════════════════════════════════════════════════════════════════
- * Gestures (CONTROLS.md): the encoder moves the cursor over the header
- * fields and then the cells, by whole rows while SHOULDER is held (down from
- * the header onto the top row under the spawner, up from the top row back to
- * ON/OFF); the encoder click toggles editing (a field's
- * value, or the angle of the segment under the cursor). Button 0 tap
- * places or removes a plain segment, held + turn rotates it; SHIFT + turn
- * cycles its type, SHIFT + Button 0 held + turn sets a splitter's ratio.
- * Button 1 tap toggles the focus (DROP / SUB), held + turn cycles the
- * focused patch (the dispatcher's patch hold). Button 2 tap places or
- * removes a jackpot cell at the cursor. SHIFT + Button 0 rerolls the seed,
- * held it freezes or unfreezes it (both on the release, and neither when a
- * turn set a ratio during the hold); SHIFT + Button 1 opens the editors on
- * the focused synth and SHIFT + Button 3 the Layer page's entry for it, as
- * on the arp screen. */
-
 _Static_assert(DROP_VIEW_COLS == DROP_COLS && DROP_VIEW_ROWS == DROP_ROWS &&
-               DROP_VIEW_SEGS == DROP_SEG_MAX && DROP_VIEW_BALLS == DROP_BALL_MAX,
+               DROP_VIEW_CELL_W == DROP_CELL_W_PX && DROP_VIEW_CELL_H == DROP_CELL_H_PX &&
+               DROP_VIEW_SEGS == DROP_SEG_MAX && DROP_VIEW_BALLS == DROP_VIEW_BALLS_MAX,
                "display_drop.h mirrors drop_core.h");
 
-bool synth_ui_drop_is_active(void)
-{
-    return synth_ui_active_view() == UI_VIEW_DROP;
-}
+#define ROOT_NOTE_MAX              127
+#define SPLIT_RATIO_DEFAULT_PCT    50
+#define SPLIT_RATIO_PCT_PER_DETENT 5
 
-static uint8_t s_cursor  = DROP_CUR_ENABLE;     /* the screen opens on its on/off field */
-static bool    s_editing = false;
-/* Hold state of buttons 0..2 and whether a turn landed during the hold; a
- * held button's release is a tap only when nothing turned. */
-static bool    s_held[3];
-static bool    s_turned[3];
-static bool    s_long[3];
+typedef struct {
+    bool held;
+    bool turned_while_held;
+    bool long_pressed;
+} button_hold_t;
 
-/* The scale field: GLOB and CHRD (the global quantizer and the progression
- * chord's scale), then each of the drop's own scales by quantizer index.
- * Short names in quantizer.c's table order; an index past it shows its full
- * name. */
-static const char *const s_scale_short[] = {
-    "CHRM", "MAJ", "MIN", "DOR", "PHRY", "LYD", "MIXO", "mPNT", "MPNT", "HMIN", "LOCR", "WHOL",
+static uint8_t       s_cursor  = DROP_CUR_ENABLE;
+static bool          s_editing = false;
+static button_hold_t s_buttons[DROP_BUTTON_COUNT];
+
+enum {
+    SCALE_CHOICE_GLOBAL = 0,
+    SCALE_CHOICE_CHORD,
+    SCALE_CHOICE_FIRST_OWN
 };
 
-static inline int scale_pos_count(void) { return 2 + (int)quantizer_scale_count(); }
+static const char *const s_short_name_by_scale_index[] = {
+    [QUANTIZER_SCALE_CHROMATIC]        = "CHRM",
+    [QUANTIZER_SCALE_MAJOR]            = "MAJ",
+    [QUANTIZER_SCALE_NATURAL_MINOR]    = "MIN",
+    [QUANTIZER_SCALE_DORIAN]           = "DOR",
+    [QUANTIZER_SCALE_PHRYGIAN]         = "PHRY",
+    [QUANTIZER_SCALE_LYDIAN]           = "LYD",
+    [QUANTIZER_SCALE_MIXOLYDIAN]       = "MIXO",
+    [QUANTIZER_SCALE_MINOR_PENTATONIC] = "mPNT",
+    [QUANTIZER_SCALE_MAJOR_PENTATONIC] = "MPNT",
+    [QUANTIZER_SCALE_HARMONIC_MINOR]   = "HMIN",
+    [QUANTIZER_SCALE_LOCRIAN]          = "LOCR",
+    [QUANTIZER_SCALE_WHOLE_TONE]       = "WHOL",
+};
+#define SHORT_NAME_COUNT \
+    (sizeof(s_short_name_by_scale_index) / sizeof(s_short_name_by_scale_index[0]))
 
-static int scale_pos(void)
+static int current_scale_choice(void)
 {
     switch (drop_get_quant_mode()) {
-        case ARP_QUANT_GLOBAL: return 0;
-        case ARP_QUANT_CHORD:  return 1;
-        default:               return 2 + (int)drop_get_scale();
+        case ARP_QUANT_GLOBAL: return SCALE_CHOICE_GLOBAL;
+        case ARP_QUANT_CHORD:  return SCALE_CHOICE_CHORD;
+        default:               return SCALE_CHOICE_FIRST_OWN + (int)drop_get_scale();
     }
 }
 
-static void set_scale_pos(int pos)
+static void step_scale_choice(int dir)
 {
-    pos = SEQ_CLAMP_INT(pos, 0, scale_pos_count() - 1);
-    if (pos == 0) {
+    int last   = SCALE_CHOICE_FIRST_OWN + QUANTIZER_SCALE_COUNT - 1;
+    int choice = SEQ_CLAMP_INT(current_scale_choice() + dir, 0, last);
+    if (choice == SCALE_CHOICE_GLOBAL) {
         drop_set_quant_mode(ARP_QUANT_GLOBAL);
-    } else if (pos == 1) {
+    } else if (choice == SCALE_CHOICE_CHORD) {
         drop_set_quant_mode(ARP_QUANT_CHORD);
     } else {
-        drop_set_scale((uint8_t)(pos - 2));
+        drop_set_scale((uint8_t)(choice - SCALE_CHOICE_FIRST_OWN));
         drop_set_quant_mode(ARP_QUANT_OWN);
     }
 }
 
-static const char *scale_label(void)
+static const char *current_scale_label(void)
 {
-    int pos = scale_pos();
-    if (pos == 0) return "GLOB";
-    if (pos == 1) return "CHRD";
-    unsigned idx = (unsigned)(pos - 2);
-    if (idx < sizeof(s_scale_short) / sizeof(s_scale_short[0])) return s_scale_short[idx];
-    const musical_scale_t *sc = quantizer_get_scale((uint8_t)idx);
-    return sc ? sc->name : "?";
+    int choice = current_scale_choice();
+    if (choice == SCALE_CHOICE_GLOBAL) return "GLOB";
+    if (choice == SCALE_CHOICE_CHORD)  return "CHRD";
+    unsigned scale_index = (unsigned)(choice - SCALE_CHOICE_FIRST_OWN);
+    if (scale_index < SHORT_NAME_COUNT) return s_short_name_by_scale_index[scale_index];
+    const quantizer_scale_t *scale = quantizer_get_scale((uint8_t)scale_index);
+    return scale ? scale->name : "?";
 }
 
-static inline bool    on_cell(void) { return s_cursor >= DROP_CUR_CELL0; }
-static inline uint8_t cur_col(void) { return (uint8_t)((s_cursor - DROP_CUR_CELL0) % DROP_COLS); }
-static inline uint8_t cur_row(void) { return (uint8_t)((s_cursor - DROP_CUR_CELL0) / DROP_COLS); }
+static inline bool cursor_on_cell(void)
+{
+    return s_cursor >= DROP_CUR_CELL0;
+}
+
+static inline uint8_t cursor_col(void)
+{
+    return (uint8_t)((s_cursor - DROP_CUR_CELL0) % DROP_COLS);
+}
+
+static inline uint8_t cursor_row(void)
+{
+    return (uint8_t)((s_cursor - DROP_CUR_CELL0) / DROP_COLS);
+}
+
+static inline uint8_t cursor_for_cell(int col, int row)
+{
+    return (uint8_t)(DROP_CUR_CELL0 + row * DROP_COLS + col);
+}
 
 bool synth_ui_drop_cursor_cell(uint8_t *col, uint8_t *row)
 {
-    if (!on_cell()) return false;
-    *col = cur_col();
-    *row = cur_row();
+    if (!cursor_on_cell()) return false;
+    *col = cursor_col();
+    *row = cursor_row();
     return true;
+}
+
+static void build_segments_view(drop_view_t *out)
+{
+    out->seg_count = drop_get_seg_count();
+    for (uint8_t i = 0; i < out->seg_count && i < DROP_VIEW_SEGS; i++) {
+        drop_seg_t seg;
+        if (!drop_get_seg(i, &seg)) break;
+        out->segs[i].col                = seg.col;
+        out->segs[i].row                = seg.row;
+        out->segs[i].angle              = seg.angle_index;
+        out->segs[i].type               = seg.type;
+        out->segs[i].split_left_percent = seg.split_left_percent;
+    }
+}
+
+static void build_balls_view(drop_view_t *out)
+{
+    drop_ball_pos_t balls[DROP_VIEW_BALLS_MAX];
+    uint32_t loop_ticks = drop_loop_ticks();
+    uint32_t loop_tick  = sequencer_core_loop_pos(sequencer_ticks(), loop_ticks);
+    out->ball_count = drop_view_balls(loop_tick, balls);
+    for (uint8_t i = 0; i < out->ball_count; i++) {
+        out->balls[i].x = balls[i].x;
+        out->balls[i].y = balls[i].y;
+    }
+}
+
+static uint8_t root_note_of(drop_voice_id_t voice)
+{
+    return voice == DROP_VOICE_SUB ? drop_get_sub_root_note() : drop_get_root_note();
 }
 
 void drop_build_view(drop_view_t *out)
 {
     memset(out, 0, sizeof(*out));
-    drop_which_t focus = drop_get_focus();
-    out->enabled   = drop_get_enabled();
-    out->muted     = drop_get_muted(focus);
-    out->focus     = (uint8_t)focus;
-    out->patch     = drop_get_patch(focus);
-    out->patch_select = seq_state.patch_select_mode;
-    out->patch_name   = patch_name_for(out->patch);
-    ui_note_name(focus == DROP_VOICE_SUB ? drop_get_sub_root_note() : drop_get_root_note(),
-                 out->root_name);
-    out->scale_str = scale_label();
-    out->step      = drop_get_octaves();
-    out->rate_str  = note_div_label(drop_get_rate());
-    out->loop_bars = drop_get_loop_bars();
-    out->seed16    = (uint16_t)(drop_get_seed() & 0xFFFFu);
-    out->seed_frozen = drop_get_seed_frozen();
-    out->bounce_q8 = drop_get_bounce();
-    out->seg_count = drop_get_seg_count();
-    for (uint8_t i = 0; i < out->seg_count && i < DROP_VIEW_SEGS; i++) {
-        drop_seg_t s;
-        if (!drop_get_seg(i, &s)) break;
-        out->segs[i].col = s.col;  out->segs[i].row = s.row;
-        out->segs[i].angle = s.angle; out->segs[i].type = s.type;
-        out->segs[i].ratio = s.ratio;
-    }
+    drop_voice_id_t focus = drop_get_focus();
+    out->enabled         = drop_get_enabled();
+    out->muted           = drop_get_muted(focus);
+    out->focus           = (uint8_t)focus;
+    out->patch           = drop_get_patch(focus);
+    out->patch_select    = ui_state.patch_select_held;
+    out->patch_name      = patch_name_for(out->patch);
+    ui_note_name(root_note_of(focus), out->root_name);
+    out->scale_str       = current_scale_label();
+    out->degrees_per_row = drop_get_degrees_per_row();
+    out->rate_str        = note_div_label(drop_get_rate());
+    out->loop_bars       = drop_get_loop_bars();
+    out->seed16          = (uint16_t)(drop_get_seed() & 0xFFFFu);
+    out->seed_frozen     = drop_get_seed_frozen();
+    out->bounce_q8       = drop_get_bounce_q8();
+    build_segments_view(out);
     drop_jackpot_get_map(out->jackpot);
-    out->spawn_col = DROP_SPAWN_COL;
-    /* Balls: the deterministic sim replayed to the playhead's loop tick; the
-     * incremental replay only memoises, so the view stays a pure function
-     * of the loop state and the tick. Stopped: an empty field. */
-    if (sequencer_core_get_playing() && out->enabled) {
-        drop_ball_pos_t balls[DROP_BALL_MAX];
-        uint32_t loop = drop_loop_ticks();
-        uint8_t n = drop_view_balls(sequencer_core_loop_pos(sequencer_ticks(), loop), balls);
-        out->ball_count = n;
-        for (uint8_t i = 0; i < n; i++) {
-            out->balls[i].x = balls[i].x;
-            out->balls[i].y = balls[i].y;
-        }
-    }
-    out->cursor  = s_cursor;
-    out->editing = s_editing;
-    out->banner = NULL;
-    if (seq_state.algo_banner_ticks > 0) {
-        switch (seq_state.algo_banner_value) {
-            case DISPLAY_SEQ_BANNER_SOLO_ON:  out->banner = "SOLO";     break;
-            case DISPLAY_SEQ_BANNER_SOLO_OFF: out->banner = "SOLO OFF"; break;
-            case DISPLAY_SEQ_BANNER_SOLO_CLR: out->banner = "SOLO CLR"; break;
-            default: break;
-        }
-    }
+    out->spawn_col       = DROP_SPAWN_COL;
+    if (sequencer_core_get_playing() && out->enabled) build_balls_view(out);
+    out->cursor          = s_cursor;
+    out->editing         = s_editing;
+    out->banner          = ui_solo_banner_text();
 }
 
-uint32_t drop_view_signature(drop_view_t *out)
+uint32_t drop_view_build_and_hash(drop_view_t *out)
 {
     drop_build_view(out);
-    /* The whole flat view, pointers included (static strings). */
-    return fnv1a_bytes(FNV1A_OFFSET, out, sizeof(*out));
+    return FNV1A_VALUE(FNV1A_OFFSET, *out);
 }
 
-/* ── Edits ─────────────────────────────────────────────────────────── */
-
-static void drop_rotate_seg(int dir)
+static bool get_segment_at_cursor(drop_seg_t *out)
 {
-    if (!on_cell()) return;
-    int idx = drop_find_seg(cur_col(), cur_row());
-    drop_seg_t s;
-    if (idx < 0 || !drop_get_seg((uint8_t)idx, &s)) return;
-    s.angle = (uint8_t)(((int)s.angle + dir + DROP_SEG_ANGLES) % DROP_SEG_ANGLES);
-    drop_set_seg(&s);
+    return cursor_on_cell() && drop_get_seg_at(cursor_col(), cursor_row(), out);
 }
 
-static void drop_cycle_seg_type(int dir)
+static void rotate_segment(int dir)
 {
-    if (!on_cell()) return;
-    int idx = drop_find_seg(cur_col(), cur_row());
-    drop_seg_t s;
-    if (idx < 0 || !drop_get_seg((uint8_t)idx, &s)) return;
-    s.type = (uint8_t)(((int)s.type + dir + DROP_SEG_TYPE_COUNT) % DROP_SEG_TYPE_COUNT);
-    if (s.type == DROP_SEG_SPLIT && s.ratio == 0) s.ratio = 50;
-    drop_set_seg(&s);
+    drop_seg_t seg;
+    if (!get_segment_at_cursor(&seg)) return;
+    seg.angle_index = (uint8_t)(((int)seg.angle_index + dir + DROP_SEG_ANGLES) % DROP_SEG_ANGLES);
+    drop_set_seg(&seg);
 }
 
-static void drop_adjust_ratio(int dir)
+static void cycle_segment_type(int dir)
 {
-    if (!on_cell()) return;
-    int idx = drop_find_seg(cur_col(), cur_row());
-    drop_seg_t s;
-    if (idx < 0 || !drop_get_seg((uint8_t)idx, &s)) return;
-    if (s.type != DROP_SEG_SPLIT) return;
-    s.ratio = (uint8_t)SEQ_CLAMP_INT((int)s.ratio + dir * 5, 0, 100);
-    drop_set_seg(&s);
+    drop_seg_t seg;
+    if (!get_segment_at_cursor(&seg)) return;
+    seg.type = (uint8_t)(((int)seg.type + dir + DROP_SEG_TYPE_COUNT) % DROP_SEG_TYPE_COUNT);
+    if (seg.type == DROP_SEG_SPLIT && seg.split_left_percent == 0)
+        seg.split_left_percent = SPLIT_RATIO_DEFAULT_PCT;
+    drop_set_seg(&seg);
 }
 
-static void drop_toggle_seg(void)
+static void adjust_split_ratio(int dir)
 {
-    if (!on_cell()) return;
-    if (drop_remove_seg(cur_col(), cur_row())) return;
-    drop_seg_t s = { .col = cur_col(), .row = cur_row(), .angle = 0,
-                     .type = DROP_SEG_PLAIN, .ratio = 50 };
-    (void)drop_set_seg(&s);
+    drop_seg_t seg;
+    if (!get_segment_at_cursor(&seg) || seg.type != DROP_SEG_SPLIT) return;
+    int percent = (int)seg.split_left_percent + dir * SPLIT_RATIO_PCT_PER_DETENT;
+    seg.split_left_percent = (uint8_t)SEQ_CLAMP_INT(percent, 0, 100);
+    drop_set_seg(&seg);
 }
 
-/* Button 2 tap: a jackpot cell on the cursor, or none. */
-static void drop_toggle_jackpot(void)
+static void place_or_remove_segment(void)
 {
-    if (!on_cell()) return;
-    drop_jackpot_set(cur_col(), cur_row(), !drop_jackpot_at(cur_col(), cur_row()));
+    if (!cursor_on_cell()) return;
+    bool removed = drop_remove_seg(cursor_col(), cursor_row());
+    if (removed) return;
+    drop_seg_t seg = { .col = cursor_col(), .row = cursor_row(), .angle_index = 0,
+                       .type = DROP_SEG_PLAIN, .split_left_percent = SPLIT_RATIO_DEFAULT_PCT };
+    (void)drop_set_seg(&seg);
 }
 
-/* The bounce field's stops, Q8: 0.50 halves each bounce's air time (1, 1/2,
- * 1/4 beat ...), 0.71 every second one, 0.85 rolls into long trills; 0.70 is
- * the default. A loaded value between stops moves to the next one. */
-static const uint8_t s_bounce_stops[] = { 128, 179, 181, 218 };
-
-static void drop_step_bounce(int dir)
+static void toggle_jackpot_cell(void)
 {
-    const int n = (int)(sizeof(s_bounce_stops) / sizeof(s_bounce_stops[0]));
-    uint8_t cur = drop_get_bounce();
-    if (dir > 0) {
-        for (int i = 0; i < n; i++) {
-            if (s_bounce_stops[i] > cur) { drop_set_bounce(s_bounce_stops[i]); return; }
-        }
-    } else {
-        for (int i = n - 1; i >= 0; i--) {
-            if (s_bounce_stops[i] < cur) { drop_set_bounce(s_bounce_stops[i]); return; }
+    if (!cursor_on_cell()) return;
+    drop_jackpot_set(cursor_col(), cursor_row(), !drop_jackpot_at(cursor_col(), cursor_row()));
+}
+
+static void toggle_focus(void)
+{
+    drop_set_focus(drop_get_focus() == DROP_VOICE_SUB ? DROP_VOICE_MAIN : DROP_VOICE_SUB);
+}
+
+enum {
+    BOUNCE_Q8_HALVES_AIR_TIME_EVERY_BOUNCE     = 128,
+    BOUNCE_Q8_HALVES_AIR_TIME_EVERY_2ND_BOUNCE = 181,
+    BOUNCE_Q8_LONG_TRILL                       = 218
+};
+
+_Static_assert(BOUNCE_Q8_HALVES_AIR_TIME_EVERY_BOUNCE < DROP_BOUNCE_DEFAULT_Q8 &&
+               DROP_BOUNCE_DEFAULT_Q8 < BOUNCE_Q8_HALVES_AIR_TIME_EVERY_2ND_BOUNCE &&
+               BOUNCE_Q8_HALVES_AIR_TIME_EVERY_2ND_BOUNCE < BOUNCE_Q8_LONG_TRILL,
+               "the search for the next stop needs them ascending");
+
+static const uint8_t s_bounce_stops_q8[] = {
+    BOUNCE_Q8_HALVES_AIR_TIME_EVERY_BOUNCE,
+    DROP_BOUNCE_DEFAULT_Q8,
+    BOUNCE_Q8_HALVES_AIR_TIME_EVERY_2ND_BOUNCE,
+    BOUNCE_Q8_LONG_TRILL,
+};
+#define BOUNCE_STOP_COUNT ((int)(sizeof(s_bounce_stops_q8) / sizeof(s_bounce_stops_q8[0])))
+
+static void raise_bounce_to_next_stop(void)
+{
+    uint8_t current_q8 = drop_get_bounce_q8();
+    for (int i = 0; i < BOUNCE_STOP_COUNT; i++) {
+        if (s_bounce_stops_q8[i] > current_q8) {
+            drop_set_bounce_q8(s_bounce_stops_q8[i]);
+            return;
         }
     }
 }
 
-static void drop_edit_field(uint8_t cursor, int dir)
+static void lower_bounce_to_next_stop(void)
 {
-    if (dir == 0) return;
-    switch (cursor) {
+    uint8_t current_q8 = drop_get_bounce_q8();
+    for (int i = BOUNCE_STOP_COUNT - 1; i >= 0; i--) {
+        if (s_bounce_stops_q8[i] < current_q8) {
+            drop_set_bounce_q8(s_bounce_stops_q8[i]);
+            return;
+        }
+    }
+}
+
+static void step_focused_root_note(int dir)
+{
+    drop_voice_id_t focus = drop_get_focus();
+    uint8_t note = (uint8_t)SEQ_CLAMP_INT((int)root_note_of(focus) + dir, 0, ROOT_NOTE_MAX);
+    if (focus == DROP_VOICE_SUB) drop_set_sub_root_note(note);
+    else                         drop_set_root_note(note);
+}
+
+static void edit_at_cursor(int dir)
+{
+    switch (s_cursor) {
         case DROP_CUR_ENABLE:
             drop_set_enabled(!drop_get_enabled());
             break;
         case DROP_CUR_FOCUS:
-            drop_set_focus(drop_get_focus() == DROP_VOICE_SUB ? DROP_VOICE_MAIN : DROP_VOICE_SUB);
+            toggle_focus();
             break;
         case DROP_CUR_ROOT:
-            if (drop_get_focus() == DROP_VOICE_SUB)
-                drop_set_sub_root_note((uint8_t)SEQ_CLAMP_INT((int)drop_get_sub_root_note() + dir, 0, 127));
-            else
-                drop_set_root_note((uint8_t)SEQ_CLAMP_INT((int)drop_get_root_note() + dir, 0, 127));
+            step_focused_root_note(dir);
             break;
         case DROP_CUR_SCALE:
-            set_scale_pos(scale_pos() + dir);
+            step_scale_choice(dir);
             break;
-        case DROP_CUR_STEP:
-            drop_set_octaves((uint8_t)SEQ_CLAMP_INT((int)drop_get_octaves() + dir, 1, DROP_OCT_MAX));
+        case DROP_CUR_DEGREES_PER_ROW:
+            drop_set_degrees_per_row((uint8_t)SEQ_CLAMP_INT((int)drop_get_degrees_per_row() + dir,
+                                                            1, DROP_DEGREES_PER_ROW_MAX));
             break;
         case DROP_CUR_BARS:
-            drop_set_loop_bars((uint8_t)SEQ_CLAMP_INT((int)drop_get_loop_bars() + dir, 1, DROP_LOOP_BARS_MAX));
+            drop_set_loop_bars((uint8_t)SEQ_CLAMP_INT((int)drop_get_loop_bars() + dir,
+                                                      1, DROP_LOOP_BARS_MAX));
             break;
         case DROP_CUR_SEED:
             drop_reroll_seed();
             break;
-        case DROP_CUR_RATE: {
-            int r = SEQ_CLAMP_INT((int)drop_get_rate() + dir, 0, NOTE_DIV_STD_COUNT - 1);
-            drop_set_rate((note_div_t)r);
+        case DROP_CUR_RATE:
+            drop_set_rate((note_div_t)SEQ_CLAMP_INT((int)drop_get_rate() + dir,
+                                                    0, NOTE_DIV_STD_COUNT - 1));
             break;
-        }
         case DROP_CUR_BOUNCE:
-            drop_step_bounce(dir);
+            if (dir > 0) raise_bounce_to_next_stop();
+            else         lower_bounce_to_next_stop();
             break;
         default:
-            drop_rotate_seg(dir);
+            rotate_segment(dir);
             break;
     }
 }
 
-/* ── Input ─────────────────────────────────────────────────────────── */
+static void move_cursor(int delta)
+{
+    s_cursor = (uint8_t)SEQ_CLAMP_INT((int)s_cursor + delta, 0, DROP_CUR_COUNT - 1);
+}
 
-void synth_ui_drop_handle_encoder(long delta, bool shift, bool rows)
+static void move_cursor_by_rows(int rows)
+{
+    if (!cursor_on_cell()) {
+        if (rows > 0) s_cursor = cursor_for_cell(DROP_SPAWN_COL, 0);
+        return;
+    }
+    int row = (int)cursor_row() + rows;
+    if (row < 0) {
+        s_cursor = DROP_CUR_ENABLE;
+        return;
+    }
+    if (row > DROP_ROWS - 1) row = DROP_ROWS - 1;
+    s_cursor = cursor_for_cell(cursor_col(), row);
+}
+
+void synth_ui_drop_handle_encoder(long delta, bool shift, bool move_by_rows)
 {
     if (delta == 0) return;
     int dir = (delta > 0) ? 1 : -1;
-    if (s_held[0]) {
-        s_turned[0] = true;
-        if (shift) drop_adjust_ratio(dir);
-        else       drop_rotate_seg(dir);
-    } else if (s_held[2]) {
-        s_turned[2] = true;   /* a held Button 2 only parks the cursor */
+    if (s_buttons[DROP_BUTTON_SEGMENT].held) {
+        s_buttons[DROP_BUTTON_SEGMENT].turned_while_held = true;
+        if (shift) adjust_split_ratio(dir);
+        else       rotate_segment(dir);
+    } else if (s_buttons[DROP_BUTTON_JACKPOT].held) {
+        s_buttons[DROP_BUTTON_JACKPOT].turned_while_held = true;
     } else if (shift) {
-        drop_cycle_seg_type(dir);
+        cycle_segment_type(dir);
     } else if (s_editing) {
-        drop_edit_field(s_cursor, dir);
-    } else if (rows) {
-        if (on_cell()) {
-            int row = (int)cur_row() + (int)delta;
-            if (row < 0) {
-                s_cursor = DROP_CUR_ENABLE;
-            } else {
-                row = SEQ_CLAMP_INT(row, 0, DROP_ROWS - 1);
-                s_cursor = (uint8_t)(DROP_CUR_CELL0 + row * DROP_COLS + cur_col());
-            }
-        } else if (delta > 0) {
-            s_cursor = DROP_CUR_CELL0 + DROP_SPAWN_COL;
-        }
+        edit_at_cursor(dir);
+    } else if (move_by_rows) {
+        move_cursor_by_rows((int)delta);
     } else {
-        int c = (int)s_cursor + (int)delta;
-        s_cursor = (uint8_t)SEQ_CLAMP_INT(c, 0, DROP_CUR_COUNT - 1);
+        move_cursor((int)delta);
     }
-    s_force_redraw = true;
+    ui_force_redraw = true;
 }
 
 void synth_ui_drop_handle_button(void)
 {
     s_editing = !s_editing;
-    s_force_redraw = true;
+    ui_force_redraw = true;
 }
 
-/* The patch hold+turn (ui_patch_cycle.c) landed: Button 1's release is no
- * longer a focus tap. */
-void synth_ui_drop_patch_turned(void)
+void synth_ui_drop_mark_focus_hold_turned(void)
 {
-    s_turned[1] = true;
-    s_force_redraw = true;
+    s_buttons[DROP_BUTTON_FOCUS].turned_while_held = true;
+    ui_force_redraw = true;
 }
 
-void synth_ui_drop_button_edge(uint8_t btn, bool down)
+static void start_hold(button_hold_t *hold)
 {
-    if (btn > 2) return;
+    hold->held              = true;
+    hold->turned_while_held = false;
+    hold->long_pressed      = false;
+}
+
+void synth_ui_drop_button_edge(drop_button_t button, bool down)
+{
+    if (button >= DROP_BUTTON_COUNT) return;
+    button_hold_t *hold = &s_buttons[button];
     if (down) {
-        s_held[btn] = true;
-        s_turned[btn] = false;
-        s_long[btn] = false;
+        start_hold(hold);
         return;
     }
-    bool tap = s_held[btn] && !s_turned[btn] && !s_long[btn];
-    s_held[btn] = false;
-    if (!tap) return;
-    switch (btn) {
-        case 0: drop_toggle_seg(); break;
-        case 1: drop_set_focus(drop_get_focus() == DROP_VOICE_SUB ? DROP_VOICE_MAIN
-                                                                   : DROP_VOICE_SUB); break;
-        default: drop_toggle_jackpot(); break;
+    bool tapped = hold->held && !hold->turned_while_held && !hold->long_pressed;
+    hold->held = false;
+    if (!tapped) return;
+    switch (button) {
+        case DROP_BUTTON_SEGMENT: place_or_remove_segment(); break;
+        case DROP_BUTTON_FOCUS:   toggle_focus();            break;
+        default:                  toggle_jackpot_cell();     break;
     }
-    s_force_redraw = true;
+    ui_force_redraw = true;
 }
 
-bool synth_ui_drop_button_long(uint8_t btn)
+void synth_ui_drop_mark_long_press(drop_button_t button)
 {
-    if (btn > 2) return false;
-    s_long[btn] = true;
-    /* A hold that already turned something is a modifier, not a long press. */
-    return s_turned[btn];
+    if (button < DROP_BUTTON_COUNT) s_buttons[button].long_pressed = true;
 }
 
-void synth_ui_drop_shift0_edge(bool down)
+bool synth_ui_drop_hold_was_turned(drop_button_t button)
 {
+    return button < DROP_BUTTON_COUNT && s_buttons[button].turned_while_held;
+}
+
+void synth_ui_drop_seed_button_edge(bool down)
+{
+    /* Shares Button 0's hold: a turn during it sets the split ratio, and then the seed must stay. */
+    button_hold_t *hold = &s_buttons[DROP_BUTTON_SEGMENT];
     if (down) {
-        s_held[0] = true;
-        s_turned[0] = false;
-        s_long[0] = false;
+        start_hold(hold);
         return;
     }
-    bool spend = s_held[0] && !s_turned[0];
-    s_held[0] = false;
-    if (!spend) return;
-    if (s_long[0]) drop_set_seed_frozen(!drop_get_seed_frozen());
-    else           drop_reroll_seed();
-    s_force_redraw = true;
+    bool released_without_turn = hold->held && !hold->turned_while_held;
+    hold->held = false;
+    if (!released_without_turn) return;
+    if (hold->long_pressed) drop_set_seed_frozen(!drop_get_seed_frozen());
+    else                    drop_reroll_seed();
+    ui_force_redraw = true;
 }

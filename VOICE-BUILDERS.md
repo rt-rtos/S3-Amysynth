@@ -88,7 +88,7 @@ sequencer, still applies on top as a VCA over the carriers - both shape the
 note.
 
 A rate is a slope, not a time. The time a segment takes follows from its
-rate and the two levels it joins (`fm_voice_env_times_ms()` in `fm_voice.h`
+rate and the two levels it joins (`fm_voice_env_times_ms()` in `fm_voice.c`
 holds the law, which is the one AMY's `fm.py` converts the built-in DX7
 patches with). Six steps of rate halve the time:
 
@@ -219,7 +219,7 @@ ALGO control oscillator (it carries the algorithm, the feedback amount, the
 row's ADSR as a VCA over the carriers, and velocity), and oscs 1-6 are the
 six sine operators, each with its own DX7-curve envelope.
 
-An edit on the screen changes the one global voice (`s_fm_voice`) and then
+An edit on the screen changes the one global voice (`fm_custom_voice`) and then
 calls `sequencer_core_fm_voice_changed()`, which pushes the change to every
 melodic row on patch 276 and to the arp and each drone that plays it. The push is scoped
 to what changed: one operator's event, the routing event on osc 0, or the

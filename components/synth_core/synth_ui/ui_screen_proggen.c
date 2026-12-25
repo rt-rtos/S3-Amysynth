@@ -1,94 +1,77 @@
 #include "synth_ui/synth_ui_internal.h"
+#include "synth_ui/ui_menu_row.h"
+#include "synth_ui/ui_turn.h"
 #include "sequencer_core.h"
 #include "prog_gen.h"
 #include "arp_core.h"
-#include "quantizer.h"   /* quantizer_chord_intervals(), scale names */
+#include "quantizer.h"
 #include <stdio.h>
-
-/* ════════════════════════════════════════════════════════════════════════
- *  PROG GEN PAGE (Main Menu -> "Prog Gen")
- * ════════════════════════════════════════════════════════════════════════
- * Item model for the chord-progression generator; page state and input
- * routing live in ui_screen_menu.c. The parameters live in sequencer_core
- * beside the progression they produce; this page keeps no copy. Generate
- * overwrites the progression and enables it; Undo restores what the last
- * Generate replaced.
- *
- * Root and Scale edit the global quantizer through the same setters as the
- * main menu, so the generated roots are diatonic to what the rest of the
- * instrument plays. Style walks one list, the major family's presets then the
- * minor family's (prog_gen_params_t.style stays an index within the family).
- * Stepping across the family boundary sets the global scale to that family's
- * default (Major / Natural Minor, root unchanged); stepping within it leaves
- * the scale alone. */
 
 enum {
     PGEN_ROW_ROOT = 0,
     PGEN_ROW_SCALE,
-    PGEN_ROW_ARPQ,
+    PGEN_ROW_ARP_QUANT,
     PGEN_ROW_STYLE,
     PGEN_ROW_LEN,
     PGEN_ROW_BARS,
-    PGEN_ROW_EXT,
-    PGEN_ROW_VAR,
+    PGEN_ROW_EXTENSION,
+    PGEN_ROW_VARIATION,
     PGEN_ROW_SEED,
+    PGEN_ROW_LAST_VALUE = PGEN_ROW_SEED,
     PGEN_ROW_GENERATE,
     PGEN_ROW_UNDO,
     PGEN_ROW_BACK,
     PGEN_ROW_COUNT
 };
 
-static const uint8_t PGEN_LEN_STEPS[]  = { 2, 4, 8 };
-static const uint8_t PGEN_BARS_STEPS[] = { 1, 2, 4 };
-#define PGEN_LEN_STEP_COUNT  (sizeof(PGEN_LEN_STEPS) / sizeof(PGEN_LEN_STEPS[0]))
-#define PGEN_BARS_STEP_COUNT (sizeof(PGEN_BARS_STEPS) / sizeof(PGEN_BARS_STEPS[0]))
+#define ARRAY_COUNT(a) (sizeof(a) / sizeof((a)[0]))
 
-#define PGEN_SEED_COUNT 1000
-#define PGEN_VAR_COUNT  4
+static const uint8_t s_len_choices[]  = { 2, 4, 8 };
+static const uint8_t s_bars_choices[] = { 1, 2, 4 };
 
-/* Global quantizer scales a family-crossing Style step lands on. */
-#define PGEN_SCALE_MAJOR 1   /* Major */
-#define PGEN_SCALE_MINOR 2   /* Natural Minor */
+#define SEED_COUNT      1000
+#define VARIATION_COUNT 4
+
+#define PITCH_CLASSES     12
+#define ROOT_NOTE_FOR_PC0 60
 
 static menu_item_view_t s_items[PGEN_ROW_COUNT];
 
-/* One level of undo, runtime only: what the last Generate overwrote. Not
- * persisted - a project holds the progression, not the step before it. */
-static struct {
-    bool             valid;
+typedef struct {
     bool             enabled;
     uint8_t          count;
     prog_gen_entry_t entries[PROG_GEN_MAX_ENTRIES];
-} s_undo;
+} progression_t;
 
-/* Seed of the last Generate, -1 before the first one. An edited seed is used
- * as it stands; pressing Generate again on the same seed rolls to the next. */
-static int s_last_gen_seed = -1;
+#define NO_SEED (-1)
 
-static uint8_t wrap_index(int value, int count)
+static struct {
+    progression_t undo;
+    bool          undo_available;
+    int           last_generated_seed;
+} s_kept_between_visits = { .last_generated_seed = NO_SEED };
+
+static uint8_t step_choice(const uint8_t *choices, size_t count, uint8_t current, int delta)
 {
-    if (count <= 0) return 0;
-    value %= count;
-    if (value < 0) value += count;
-    return (uint8_t)value;
-}
-
-/* Index of a value in a step list; 0 for a value that is not on it. */
-static uint8_t step_index(const uint8_t *steps, size_t n, uint8_t value)
-{
-    for (size_t i = 0; i < n; i++) {
-        if (steps[i] == value) return (uint8_t)i;
+    int index = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (choices[i] == current) { index = (int)i; break; }
     }
-    return 0;
+    return choices[ui_wrap_index(index + delta, (int)count)];
 }
 
-static uint8_t clamped_style(prog_gen_family_t family, uint8_t style)
+static uint8_t quantizer_root_pitch_class(void)
+{
+    return (uint8_t)(sequencer_core_get_quantizer_root_note() % PITCH_CLASSES);
+}
+
+static uint8_t clamp_style(prog_gen_family_t family, uint8_t style)
 {
     uint8_t count = prog_gen_style_count(family);
     return (style >= count) ? (uint8_t)(count - 1) : style;
 }
 
-static const char *arp_quant_word(arp_quant_mode_t mode)
+static const char *arp_quant_label(arp_quant_mode_t mode)
 {
     switch (mode) {
         case ARP_QUANT_OWN:    return "OWN";
@@ -97,81 +80,79 @@ static const char *arp_quant_word(arp_quant_mode_t mode)
     }
 }
 
-static const char *ext_word(uint8_t ext)
+static const char *extension_label(uint8_t extension)
 {
-    switch (ext) {
+    switch (extension) {
         case PROG_GEN_EXT_7TH: return "7th";
         case PROG_GEN_EXT_9TH: return "9th";
         default:               return "Tri";
     }
 }
 
-/* Tones in a chord type: its interval row up to the -1 terminator. */
-static uint8_t chord_tone_count(chord_type_t ct)
+static void copy_current_progression(progression_t *out)
 {
-    const int8_t *row = quantizer_chord_intervals(ct);
-    uint8_t n = 0;
-    if (row == NULL) return 0;
-    while (n < 6 && row[n] >= 0) n++;
-    return n;
+    out->enabled = sequencer_core_progression_get_enabled();
+    out->count   = sequencer_core_progression_get_count();
+    if (out->count > PROG_GEN_MAX_ENTRIES) out->count = PROG_GEN_MAX_ENTRIES;
+    for (uint8_t i = 0; i < out->count; i++) {
+        prog_gen_entry_t *entry = &out->entries[i];
+        sequencer_core_progression_get_entry(i, &entry->root, &entry->chord_type,
+                                             &entry->duration_bars);
+    }
 }
 
-static void proggen_generate(void)
+static void replace_progression(const progression_t *progression)
 {
-    prog_gen_params_t p;
-    sequencer_core_progression_gen_params_get(&p);
-
-    if ((int)p.seed == s_last_gen_seed) {
-        p.seed = (uint16_t)((p.seed + 1u) % PGEN_SEED_COUNT);
-        sequencer_core_progression_gen_params_set(&p);
+    for (uint8_t i = 0; i < progression->count; i++) {
+        const prog_gen_entry_t *entry = &progression->entries[i];
+        sequencer_core_progression_set_entry(i, entry->root, entry->chord_type,
+                                             entry->duration_bars);
     }
+    sequencer_core_progression_set_count(progression->count);
+    sequencer_core_progression_set_enabled(progression->enabled);
+}
 
-    s_undo.valid   = true;
-    s_undo.enabled = sequencer_core_progression_get_enabled();
-    s_undo.count   = sequencer_core_progression_get_count();
-    if (s_undo.count > PROG_GEN_MAX_ENTRIES) s_undo.count = PROG_GEN_MAX_ENTRIES;
-    for (uint8_t i = 0; i < s_undo.count; i++) {
-        sequencer_core_progression_get_entry(i, &s_undo.entries[i].root,
-                                             &s_undo.entries[i].chord_type,
-                                             &s_undo.entries[i].duration_bars);
-    }
-
-    uint8_t root  = (uint8_t)(sequencer_core_get_quantizer_root_note() % 12);
-    uint8_t scale = sequencer_core_get_quantizer_scale();
-
-    prog_gen_entry_t out[PROG_GEN_MAX_ENTRIES];
-    uint8_t n = prog_gen_generate(&p, root, scale, out);
-    /* Melodic layers grow to the widest chord's tone count, so an extension
-     * has a row to snap to; applied by the progression drain before the
-     * chord apply. */
+static void request_a_row_per_chord_note(const progression_t *progression)
+{
     uint8_t rows = 0;
-    for (uint8_t i = 0; i < n; i++) {
-        uint8_t c = chord_tone_count(out[i].chord_type);
-        if (c > rows) rows = c;
+    for (uint8_t i = 0; i < progression->count; i++) {
+        uint8_t notes = quantizer_chord_tone_count(progression->entries[i].chord_type);
+        if (notes > rows) rows = notes;
     }
-    sequencer_core_progression_request_rows(rows);
-    /* Ascending order: the setter appends only at idx == count. */
-    for (uint8_t i = 0; i < n; i++) {
-        sequencer_core_progression_set_entry(i, out[i].root, out[i].chord_type,
-                                             out[i].duration_bars);
-    }
-    sequencer_core_progression_set_count(n);
-    sequencer_core_progression_set_enabled(true);
-
-    s_last_gen_seed = (int)p.seed;
+    sequencer_core_progression_grow_rows_at_apply(rows);
 }
 
-static void proggen_undo(void)
+static void advance_seed_if_already_generated(prog_gen_params_t *params)
 {
-    if (!s_undo.valid) return;
-    for (uint8_t i = 0; i < s_undo.count; i++) {
-        sequencer_core_progression_set_entry(i, s_undo.entries[i].root,
-                                             s_undo.entries[i].chord_type,
-                                             s_undo.entries[i].duration_bars);
-    }
-    sequencer_core_progression_set_count(s_undo.count);
-    sequencer_core_progression_set_enabled(s_undo.enabled);
-    s_undo.valid = false;
+    if ((int)params->seed != s_kept_between_visits.last_generated_seed) return;
+    params->seed = (uint16_t)((params->seed + 1u) % SEED_COUNT);
+    sequencer_core_progression_set_gen_params(params);
+}
+
+static void generate(void)
+{
+    prog_gen_params_t params;
+    sequencer_core_progression_get_gen_params(&params);
+    advance_seed_if_already_generated(&params);
+
+    copy_current_progression(&s_kept_between_visits.undo);
+    s_kept_between_visits.undo_available = true;
+
+    uint8_t root_pitch_class = quantizer_root_pitch_class();
+    uint8_t scale_index      = sequencer_core_get_quantizer_scale();
+    progression_t generated  = { .enabled = true };
+    generated.count = prog_gen_generate(&params, root_pitch_class, scale_index, generated.entries);
+    request_a_row_per_chord_note(&generated);
+    replace_progression(&generated);
+
+    s_kept_between_visits.last_generated_seed = (int)params.seed;
+}
+
+static void undo_generate(void)
+{
+    if (!s_kept_between_visits.undo_available) return;
+    replace_progression(&s_kept_between_visits.undo);
+    s_kept_between_visits.undo_available = false;
 }
 
 const char *proggen_menu_title(void)
@@ -181,54 +162,25 @@ const char *proggen_menu_title(void)
 
 const menu_item_view_t *proggen_menu_build_items(void)
 {
-    prog_gen_params_t p;
-    sequencer_core_progression_gen_params_get(&p);
+    prog_gen_params_t params;
+    sequencer_core_progression_get_gen_params(&params);
 
-    uint8_t scale = sequencer_core_get_quantizer_scale();
-    prog_gen_family_t family = prog_gen_family_for_scale(scale);
+    uint8_t scale_index = sequencer_core_get_quantizer_scale();
+    const quantizer_scale_t *scale = quantizer_get_scale(scale_index);
+    prog_gen_family_t family = prog_gen_family_for_scale(scale_index);
 
-    snprintf(s_items[PGEN_ROW_ROOT].label, MENU_LABEL_LEN, "Root");
-    snprintf(s_items[PGEN_ROW_ROOT].value, MENU_VALUE_LEN, "%s",
-             chord_root_name(sequencer_core_get_quantizer_root_note() % 12));
-
-    snprintf(s_items[PGEN_ROW_SCALE].label, MENU_LABEL_LEN, "Scale");
-    {
-        const musical_scale_t *sc = quantizer_get_scale(scale);
-        snprintf(s_items[PGEN_ROW_SCALE].value, MENU_VALUE_LEN, "%s",
-                 sc ? sc->name : "?");
-    }
-
-    snprintf(s_items[PGEN_ROW_ARPQ].label, MENU_LABEL_LEN, "Arp Q");
-    snprintf(s_items[PGEN_ROW_ARPQ].value, MENU_VALUE_LEN, "%s",
-             arp_quant_word(arp_get_quant_mode()));
-
-    snprintf(s_items[PGEN_ROW_STYLE].label, MENU_LABEL_LEN, "Style");
-    snprintf(s_items[PGEN_ROW_STYLE].value, MENU_VALUE_LEN, "%s",
-             prog_gen_style_name(family, clamped_style(family, p.style)));
-
-    snprintf(s_items[PGEN_ROW_LEN].label, MENU_LABEL_LEN, "Len");
-    snprintf(s_items[PGEN_ROW_LEN].value, MENU_VALUE_LEN, "%u", (unsigned)p.len);
-
-    snprintf(s_items[PGEN_ROW_BARS].label, MENU_LABEL_LEN, "Bars");
-    snprintf(s_items[PGEN_ROW_BARS].value, MENU_VALUE_LEN, "%u", (unsigned)p.bars);
-
-    snprintf(s_items[PGEN_ROW_EXT].label, MENU_LABEL_LEN, "Ext");
-    snprintf(s_items[PGEN_ROW_EXT].value, MENU_VALUE_LEN, "%s", ext_word(p.ext));
-
-    snprintf(s_items[PGEN_ROW_VAR].label, MENU_LABEL_LEN, "Var");
-    snprintf(s_items[PGEN_ROW_VAR].value, MENU_VALUE_LEN, "%u", (unsigned)p.var);
-
-    snprintf(s_items[PGEN_ROW_SEED].label, MENU_LABEL_LEN, "Seed");
-    snprintf(s_items[PGEN_ROW_SEED].value, MENU_VALUE_LEN, "%u", (unsigned)p.seed);
-
-    snprintf(s_items[PGEN_ROW_GENERATE].label, MENU_LABEL_LEN, "Generate");
-    s_items[PGEN_ROW_GENERATE].value[0] = '\0';
-
-    snprintf(s_items[PGEN_ROW_UNDO].label, MENU_LABEL_LEN, "Undo");
-    s_items[PGEN_ROW_UNDO].value[0] = '\0';
-
-    snprintf(s_items[PGEN_ROW_BACK].label, MENU_LABEL_LEN, "< Back");
-    s_items[PGEN_ROW_BACK].value[0] = '\0';
+    menu_row_set(&s_items[PGEN_ROW_ROOT], "Root", "%s", chord_root_name(quantizer_root_pitch_class()));
+    menu_row_set(&s_items[PGEN_ROW_SCALE], "Scale", "%s", scale ? scale->name : "?");
+    menu_row_set(&s_items[PGEN_ROW_ARP_QUANT], "Arp Q", "%s", arp_quant_label(arp_get_quant_mode()));
+    menu_row_set(&s_items[PGEN_ROW_STYLE], "Style", "%s", prog_gen_style_name(family, clamp_style(family, params.style)));
+    menu_row_set(&s_items[PGEN_ROW_LEN], "Len", "%u", (unsigned)params.chord_count);
+    menu_row_set(&s_items[PGEN_ROW_BARS], "Bars", "%u", (unsigned)params.bars_per_chord);
+    menu_row_set(&s_items[PGEN_ROW_EXTENSION], "Ext", "%s", extension_label(params.extension));
+    menu_row_set(&s_items[PGEN_ROW_VARIATION], "Var", "%u", (unsigned)params.variation);
+    menu_row_set(&s_items[PGEN_ROW_SEED], "Seed", "%u", (unsigned)params.seed);
+    menu_row_set_action(&s_items[PGEN_ROW_GENERATE], "Generate");
+    menu_row_set_action(&s_items[PGEN_ROW_UNDO], "Undo");
+    menu_row_set_action(&s_items[PGEN_ROW_BACK], "< Back");
     return s_items;
 }
 
@@ -244,99 +196,93 @@ bool proggen_menu_item_is_back(uint8_t idx)
 
 bool proggen_menu_item_is_value(uint8_t idx)
 {
-    return idx <= PGEN_ROW_SEED;
+    return idx <= PGEN_ROW_LAST_VALUE;
 }
 
-/* Returns the new menu_editing state (mirrors bounce_menu_handle_click). */
 bool proggen_menu_handle_click(uint8_t idx)
 {
-    if (proggen_menu_item_is_value(idx)) {
-        return !seq_state.menu_editing;   /* toggle value editing */
-    }
+    bool editing_after_click = false;
+    if (proggen_menu_item_is_value(idx)) editing_after_click = !ui_state.menu_editing;
+    else if (idx == PGEN_ROW_GENERATE)   generate();
+    else if (idx == PGEN_ROW_UNDO)       undo_generate();
+    return editing_after_click;
+}
 
-    if (idx == PGEN_ROW_GENERATE) {
-        proggen_generate();
-        return false;
-    }
+static void step_quantizer_root(int semitones)
+{
+    int pitch_class = ui_wrap_index((int)quantizer_root_pitch_class() + semitones, PITCH_CLASSES);
+    sequencer_core_set_quantizer_root_note((uint8_t)(ROOT_NOTE_FOR_PC0 + pitch_class));
+}
 
-    if (idx == PGEN_ROW_UNDO) {
-        proggen_undo();
-        return false;
-    }
+static void step_quantizer_scale(int dir)
+{
+    sequencer_core_set_quantizer_scale((uint8_t)ui_wrap_index(
+        (int)sequencer_core_get_quantizer_scale() + dir, QUANTIZER_SCALE_COUNT));
+}
 
-    return false;
+static void step_arp_quant_mode(int dir)
+{
+    arp_set_quant_mode((arp_quant_mode_t)ui_wrap_index((int)arp_get_quant_mode() + dir, ARP_QUANT_COUNT));
+}
+
+static uint8_t step_style_across_families(uint8_t style, int delta)
+{
+    int major_styles = (int)prog_gen_style_count(PROG_GEN_FAMILY_MAJOR);
+    int minor_styles = (int)prog_gen_style_count(PROG_GEN_FAMILY_MINOR);
+
+    prog_gen_family_t family = prog_gen_family_for_scale(sequencer_core_get_quantizer_scale());
+    int first_of_family = (family == PROG_GEN_FAMILY_MINOR) ? major_styles : 0;
+    int position = ui_wrap_index(first_of_family + (int)clamp_style(family, style) + delta,
+                                 major_styles + minor_styles);
+
+    bool lands_on_minor = position >= major_styles;
+    prog_gen_family_t new_family = lands_on_minor ? PROG_GEN_FAMILY_MINOR : PROG_GEN_FAMILY_MAJOR;
+    if (new_family != family) {
+        sequencer_core_set_quantizer_scale(lands_on_minor ? QUANTIZER_SCALE_NATURAL_MINOR
+                                                          : QUANTIZER_SCALE_MAJOR);
+    }
+    return (uint8_t)(lands_on_minor ? position - major_styles : position);
+}
+
+static void edit_generator_param(uint8_t row, int delta)
+{
+    prog_gen_params_t params;
+    sequencer_core_progression_get_gen_params(&params);
+    switch (row) {
+        case PGEN_ROW_STYLE:
+            params.style = step_style_across_families(params.style, delta);
+            break;
+        case PGEN_ROW_LEN:
+            params.chord_count = step_choice(s_len_choices, ARRAY_COUNT(s_len_choices),
+                                             params.chord_count, delta);
+            break;
+        case PGEN_ROW_BARS:
+            params.bars_per_chord = step_choice(s_bars_choices, ARRAY_COUNT(s_bars_choices),
+                                                params.bars_per_chord, delta);
+            break;
+        case PGEN_ROW_EXTENSION:
+            params.extension = (uint8_t)ui_wrap_index((int)params.extension + delta, PROG_GEN_EXT_COUNT);
+            break;
+        case PGEN_ROW_VARIATION:
+            params.variation = (uint8_t)ui_wrap_index((int)params.variation + delta, VARIATION_COUNT);
+            break;
+        case PGEN_ROW_SEED:
+            params.seed = (uint16_t)ui_wrap_index((int)params.seed + delta, SEED_COUNT);
+            break;
+        default:
+            return;
+    }
+    sequencer_core_progression_set_gen_params(&params);
 }
 
 void proggen_menu_edit_value(uint8_t idx, int delta)
 {
     if (delta == 0) return;
-    int move = delta;
-    int dir  = (delta > 0) ? 1 : -1;
-
-    /* Key rows: the global quantizer's own setters, stepped as the main
-     * menu's Root and Scale rows step them. */
-    if (idx == PGEN_ROW_ROOT) {
-        int pc = (int)wrap_index((int)(sequencer_core_get_quantizer_root_note() % 12) + move, 12);
-        sequencer_core_set_quantizer_root_note((uint8_t)(60 + pc));
-        return;
+    int dir = (delta > 0) ? 1 : -1;
+    switch (idx) {
+        case PGEN_ROW_ROOT:      step_quantizer_root(delta);       break;
+        case PGEN_ROW_SCALE:     step_quantizer_scale(dir);        break;
+        case PGEN_ROW_ARP_QUANT: step_arp_quant_mode(dir);         break;
+        default:                 edit_generator_param(idx, delta); break;
     }
-    if (idx == PGEN_ROW_SCALE) {
-        sequencer_core_set_quantizer_scale(
-            wrap_index((int)sequencer_core_get_quantizer_scale() + dir,
-                       (int)quantizer_scale_count()));
-        return;
-    }
-    if (idx == PGEN_ROW_ARPQ) {
-        arp_set_quant_mode((arp_quant_mode_t)wrap_index(
-            (int)arp_get_quant_mode() + dir, (int)ARP_QUANT_COUNT));
-        return;
-    }
-
-    prog_gen_params_t p;
-    sequencer_core_progression_gen_params_get(&p);
-
-    if (idx == PGEN_ROW_STYLE) {
-        /* Family read at edit time, never cached: the Scale rows here and on
-         * the main menu change it between edits. */
-        prog_gen_family_t family =
-            prog_gen_family_for_scale(sequencer_core_get_quantizer_scale());
-        int major_count = (int)prog_gen_style_count(PROG_GEN_FAMILY_MAJOR);
-        int total = major_count + (int)prog_gen_style_count(PROG_GEN_FAMILY_MINOR);
-        int base  = (family == PROG_GEN_FAMILY_MINOR) ? major_count : 0;
-        int combined = (int)wrap_index(base + (int)clamped_style(family, p.style) + move,
-                                       total);
-        prog_gen_family_t next =
-            (combined < major_count) ? PROG_GEN_FAMILY_MAJOR : PROG_GEN_FAMILY_MINOR;
-        if (next != family) {
-            sequencer_core_set_quantizer_scale(
-                (next == PROG_GEN_FAMILY_MINOR) ? PGEN_SCALE_MINOR : PGEN_SCALE_MAJOR);
-        }
-        p.style = (uint8_t)(combined - ((next == PROG_GEN_FAMILY_MINOR) ? major_count : 0));
-    } else if (idx == PGEN_ROW_LEN) {
-        uint8_t i = step_index(PGEN_LEN_STEPS, PGEN_LEN_STEP_COUNT, p.len);
-        p.len = PGEN_LEN_STEPS[wrap_index((int)i + move, (int)PGEN_LEN_STEP_COUNT)];
-    } else if (idx == PGEN_ROW_BARS) {
-        uint8_t i = step_index(PGEN_BARS_STEPS, PGEN_BARS_STEP_COUNT, p.bars);
-        p.bars = PGEN_BARS_STEPS[wrap_index((int)i + move, (int)PGEN_BARS_STEP_COUNT)];
-    } else if (idx == PGEN_ROW_EXT) {
-        p.ext = wrap_index((int)p.ext + move, (int)PROG_GEN_EXT_COUNT);
-    } else if (idx == PGEN_ROW_VAR) {
-        p.var = wrap_index((int)p.var + move, PGEN_VAR_COUNT);
-    } else if (idx == PGEN_ROW_SEED) {
-        int seed = (int)p.seed + move;
-        seed %= PGEN_SEED_COUNT;
-        if (seed < 0) seed += PGEN_SEED_COUNT;
-        p.seed = (uint16_t)seed;
-    } else {
-        return;
-    }
-
-    sequencer_core_progression_gen_params_set(&p);
-}
-
-/* Nothing on this page is per-visit: the parameters live in sequencer_core and
- * the undo buffer outlives the page deliberately, so a visit starts on what the
- * last one left. */
-void proggen_menu_reset(void)
-{
 }

@@ -13,11 +13,11 @@ the `display` component for rendering.
 
 | File | Role |
 | --- | --- |
-| `amy_helpers.c` | AMY ingress seam: shared event scratch and the ingest pump (contract in `amy_helpers.h`) |
-| `amy_fx.c` | per-bus FX caches and post-patch-load reassert (`synth_ui_fx_reassert`) |
+| `amy_helpers.c` | AMY ingress seam: shared event scratch and the ingest pump |
+| `amy_fx.c` | per-bus FX caches and post-patch-load reassert (`amy_fx_restore_bus_of_synth`) |
 | `fx_bus.c` | synth-group -> AMY bus routing table (the Split toggles) |
 | `quantizer.c` | scale tables and chord math (shared by grid, arp, progression, drone) |
-| `include/chord_types.h` | chord type enum, the pickers' display order and steppers (`chord_type_next_real()` skips OFF), and the type/root name lookup tables (header-only; the engine, the drones and the Prog screen include it) |
+| `include/chord_types.h` | chord type enum, the pickers' display order and steppers (`chord_type_next_multi_note()` skips OFF), and the type/root name lookup tables (header-only; the engine, the drones and the Prog screen include it) |
 | `prog_gen.c` | chord-progression generator: style, key, scale and seed to a list of diatonic chords |
 | `arp_core.c` | arpeggiator engine — see [ARP-ARCHITECTURE.md](ARP-ARCHITECTURE.md) |
 | `drop_core.c` | ball drop engine: an arp-shaped engine whose pattern comes from a ball game (`drop_core.h`) |
@@ -96,7 +96,7 @@ precedence resolver (`ui_view_resolve.c`), patch cycling
   per loop pass in `seq_core_trig.c`. No FreeRTOS timer fires audio.
 - **One shared voice-parameter block.** `voice_params_t` (EG0 + EG1
   envelopes, filter, LFO, LFO2, distortion, amp trim, with authored flags for
-  each group) is embedded per melodic row and once per layer (`vp_layer`), by
+  each group) is embedded per melodic row and once per layer (`layer_vp`), by
   the arp, the drone, each ball drop voice and the live voice; rules in
   [ENGINE-SEMANTICS.md](ENGINE-SEMANTICS.md#voice-blocks-and-deferred-authority).
 
@@ -107,7 +107,7 @@ precedence resolver (`ui_view_resolve.c`), patch cycling
 synth levels, mixer, engine, arp, ball drop, drone, sampler and clip
 slots, creates the boot drum + melodic layers, starts playback, and spawns the
 UI task. Input arrives via
-`synth_ui_handle_encoder(delta)` and the gesture dispatcher in `main/input_dispatch.c`.
+`synth_ui_seq_handle_encoder(delta)` and the gesture dispatcher in `main/input_dispatch.c`.
 
 ## Melodic Envelope System
 
@@ -125,35 +125,35 @@ implementations.
 ### Data flow
 
 ```
-Kconfig defaults ──seed──> layer->vp[track].env ──push──> AMY synth (EG0)
+Kconfig defaults ──seed──> layer->track_vp[track].eg0 ──push──> AMY synth (EG0)
                               ▲                            ▲
                               │                            │
                 ADSR editor commit ────────────────────────
 ```
 
 1. **Seed (compile-time).** On layer creation (`sequencer_core_add_layer`),
-   every melodic row's `vp[track]` is initialised via
+   every melodic row's `track_vp[track]` is initialised via
    `voice_params_init_defaults()`, with the EG0 values coming from
    `CONFIG_SEQ_MELODIC_ENV_*`. These are only the *initial* values of the
    per-row store.
-2. **Push to AMY.** `sequencer_configure_melodic_envelope_track()` builds an
+2. **Push to AMY.** `sequencer_push_track_eg0()` builds an
    AMY event (`bp_is_set[0]`, `eg_type[0]`, breakpoint times/values) and sends
    it, gated by `CONFIG_SEQ_MELODIC_ENVELOPE_ENABLED`. Only **authored** rows
    are pushed (see *Deferred authority*) - unauthored rows let the patch's own
    envelope play. Raw waves and wavetables have no envelope of their own, so
    their rows are always pushed.
 3. **Runtime edit.** The ADSR editor commits through
-   `sequencer_core_set_melodic_envelope()`, which overwrites the same
-   `vp[track].env` struct, marks the row **authored**, and immediately
+   `sequencer_core_set_melodic_eg0()`, which overwrites the same
+   `track_vp[track].eg0` struct, marks the row **authored**, and immediately
    re-pushes to AMY. The EG1 breakpoint set follows the same path via its own
-   store (`vp[track].env1`), switched in the editor with a MY_BUTTON_3
+   store (`track_vp[track].eg1`), switched in the editor with a MY_BUTTON_3
    tap (EG0, EG1, Filter, LFO1, LFO2 while open, DIST).
 
 ### Deferred authority over patches
 
 A patch preset carries its own envelope, so a row's stored envelope is pushed
 over a freshly loaded patch only once the user has committed it in the editor
-(`env_authored`; the filter, LFO, EG1 and distortion have their own flags).
+(`eg0_authored`; the filter, LFO, EG1 and distortion have their own flags).
 Full rules: [ENGINE-SEMANTICS.md](ENGINE-SEMANTICS.md#voice-blocks-and-deferred-authority).
 
 ```mermaid
@@ -183,9 +183,9 @@ exact same struct. Change them only if you want a different starting shape.
 
 ### ADSR editor (`synth_ui/ui_editors.c`)
 
-- `synth_ui_adsr_open_envelope()` seeds the 3-point editor (A/D/R, plus
-  origin) from the bound target's stored envelope via `adsr_seed_from_env()`.
-- `adsr_commit_to_env()` reads the points back, converts X→ms under the active
+- `synth_ui_adsr_open()` seeds the 3-point editor (A/D/R, plus
+  origin) from the bound target's stored envelope via `adsr_seed_points()`.
+- `adsr_commit_edits()` reads the points back, converts X→ms under the active
   range mapping, and commits to whichever instrument opened the editor. Edits
   reach AMY immediately on commit.
 - **SHORT/LONG time range:** the X axis is linear in SHORT (2 s) and log-squashed
@@ -197,23 +197,23 @@ exact same struct. Change them only if you want a different starting shape.
   encoder button switches between the two.
 - **Locked sustain X (auto-decay, `SEQ_ADSR_EXPLICIT_DECAY=n`).** The sustain point is **Y-only**: the user
   sets its *level*, but its *X* (the decay time) is derived, not draggable. The
-  widget enforces this via `graph_popup_set_adsr_lock_sx()`; the host
-  recomputes S.x in `adsr_recompute_decay()` after seeding and after every
-  encoder edit. The rule (`adsr_decay_ms()`, constants in `ui_editors.c`):
+  widget enforces this via `graph_popup_set_sustain_x_locked()`; the host
+  recomputes S.x in `adsr_derive_decay()` after seeding and after every
+  encoder edit. The rule (`adsr_derived_decay_ms()`, constants in `ui_editors.c`):
 
   ```
-  decay_ms = clamp(DECAY_BASE_MS + attack_ms*DECAY_ATTACK_K
-                   + (1 - sustain)*DECAY_SUSTAIN_SPAN_MS, MIN, MAX)
+  decay_ms = clamp(DECAY_BASE_MS + attack_ms*DECAY_MS_PER_ATTACK_MS
+                   + (1 - sustain)*DECAY_EXTRA_MS_TO_SILENCE, MIN, MAX)
   ```
 
   i.e. **lower sustain → longer, more audible decay**, scaling gently with
-  attack. `adsr_commit_to_env()` reconstructs `decay = cum_d - cum_a`, which
+  attack. `adsr_commit_edits()` reconstructs `decay = cum_d - cum_a`, which
   equals the derived value, so the committed `seq_env_t.decay_ms` carries the
   auto-decay.
 
 ### Voice sizing
 
-Each row synth uses `SEQ_MEL_VOICES` voices (default **1** - a row only
+Each row synth uses `CONFIG_SEQ_MEL_VOICES` voices (default **1** - a row only
 sounds one pitch at a time). Bump to 2 for note-off/note-on overlap headroom
 at the step boundary, at 2× oscillator cost. AMY's osc budget is **250**
 (the AMY default); with DX7 patches (8 oscs per voice) the worst case is 3

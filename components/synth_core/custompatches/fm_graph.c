@@ -1,200 +1,251 @@
 #include "custompatches/fm_graph.h"
 #include <string.h>
 
-/* AMY algorithms.c FmOperatorFlags (mirrored: the enum is file-private
- * upstream; amy.h documents the values next to amy_set_custom_algorithm). */
-#define OUT_BUS_ONE 0x01
-#define OUT_BUS_TWO 0x02
-#define OUT_BUS_ADD 0x04
-#define IN_BUS_ONE  0x10
-#define IN_BUS_TWO  0x20
-#define FB_IN       0x40
-#define FB_OUT      0x80
-
-enum { BUS_NONE = 0, BUS_ONE = 1, BUS_TWO = 2, BUS_OUT = 3 };
-
-void fm_graph_decode(const uint8_t ops[FM_GRAPH_OPS], fm_graph_view_t *out)
-{
-    uint8_t writers[3] = { 0, 0, 0 };   /* bitmask of ops currently on bus 1/2 */
-    memset(out, 0, sizeof(*out));
-    out->fb_op = FM_OP_NONE;
-    for (uint8_t s = 0; s < FM_GRAPH_OPS; s++) {
-        uint8_t b = ops[s];
-        uint8_t in = (b & IN_BUS_ONE) ? writers[BUS_ONE]
-                   : (b & IN_BUS_TWO) ? writers[BUS_TWO] : 0;
-        for (uint8_t w = 0; w < FM_GRAPH_OPS; w++) {
-            if (in & (1u << w)) out->out_mask[w] |= (uint8_t)(1u << s);
-        }
-        if (b & FB_IN) out->fb_op = s;
-        uint8_t bus = (b & OUT_BUS_ONE) ? BUS_ONE : (b & OUT_BUS_TWO) ? BUS_TWO : BUS_NONE;
-        if (bus == BUS_NONE) {
-            out->out_mask[s] |= FM_OUT_BIT;
-        } else if (b & OUT_BUS_ADD) {
-            writers[bus] |= (uint8_t)(1u << s);
-        } else {
-            writers[bus] = (uint8_t)(1u << s);
-        }
-    }
-}
-
-void fm_graph_trace(const fm_program_t *prog, fm_slot_trace_t out[FM_GRAPH_OPS])
-{
-    uint8_t on[3] = { 0, 0, 0 };        /* operators on bus 1/2 */
-    for (uint8_t s = 0; s < FM_GRAPH_OPS; s++) {
-        uint8_t b = prog->ops[s];
-        uint8_t bit = (uint8_t)(1u << (prog->slot_op[s] % FM_GRAPH_OPS));
-        fm_slot_trace_t *t = &out[s];
-        t->in_bus  = (b & IN_BUS_ONE) ? BUS_ONE : (b & IN_BUS_TWO) ? BUS_TWO : BUS_NONE;
-        t->out_bus = (b & OUT_BUS_ONE) ? BUS_ONE : (b & OUT_BUS_TWO) ? BUS_TWO : BUS_NONE;
-        t->add     = (b & OUT_BUS_ADD) != 0u;
-        t->fb      = (b & FB_IN) != 0u;
-        if (t->out_bus != BUS_NONE) {
-            on[t->out_bus] = t->add ? (uint8_t)(on[t->out_bus] | bit) : bit;
-        }
-        t->bus1 = on[BUS_ONE];
-        t->bus2 = on[BUS_TWO];
-    }
-}
-
-#define ALL_OPS ((uint8_t)((1u << FM_GRAPH_OPS) - 1u))
+enum fm_operator_flags_copied_from_amy_algorithms_c {
+    AMY_OUT_BUS_ONE = 1 << 0,
+    AMY_OUT_BUS_TWO = 1 << 1,
+    AMY_OUT_BUS_ADD = 1 << 2,
+    AMY_IN_BUS_ONE  = 1 << 4,
+    AMY_IN_BUS_TWO  = 1 << 5,
+    AMY_FB_IN       = 1 << 6,
+    AMY_FB_OUT      = 1 << 7,
+};
 
 #ifdef FM_GRAPH_STATS
 uint32_t fm_graph_stats_nodes;
 #endif
 
-static bool mask_valid(uint8_t op, uint8_t m)
+typedef struct {
+    fm_bus_t bus;
+    bool     adds;
+} bus_write_t;
+
+static fm_bus_t bus_read_by(uint8_t slot_flags)
 {
-    if (m == FM_OUT_BIT) return true;
-    return m != 0u && (m & (uint8_t)~ALL_OPS) == 0u && (m & (1u << op)) == 0u;
+    if (slot_flags & AMY_IN_BUS_ONE) return FM_BUS_ONE;
+    if (slot_flags & AMY_IN_BUS_TWO) return FM_BUS_TWO;
+    return FM_BUS_NONE;
 }
 
-/* in[t] = the operators whose mask has bit t, i.e. t's modulators. */
-static void graph_inputs(const uint8_t targets[FM_GRAPH_OPS], uint8_t in[FM_GRAPH_OPS])
+static bus_write_t bus_write_of(uint8_t slot_flags)
 {
-    for (uint8_t t = 0; t < FM_GRAPH_OPS; t++) {
-        in[t] = 0;
-        for (uint8_t i = 0; i < FM_GRAPH_OPS; i++) {
-            if (targets[i] & (1u << t)) in[t] |= (uint8_t)(1u << i);
+    fm_bus_t bus = (slot_flags & AMY_OUT_BUS_ONE) ? FM_BUS_ONE
+                 : (slot_flags & AMY_OUT_BUS_TWO) ? FM_BUS_TWO : FM_BUS_OUTPUT;
+    return (bus_write_t){ .bus = bus, .adds = (slot_flags & AMY_OUT_BUS_ADD) != 0 };
+}
+
+static uint8_t encode_slot_flags(fm_bus_t read, bus_write_t write, bool feedback)
+{
+    static const uint8_t read_flag[FM_BUS_COUNT]  = { 0, AMY_IN_BUS_ONE, AMY_IN_BUS_TWO };
+    static const uint8_t write_flag[FM_BUS_COUNT] = { 0, AMY_OUT_BUS_ONE, AMY_OUT_BUS_TWO };
+    uint8_t slot_flags = read_flag[read] | write_flag[write.bus];
+    if (write.adds) slot_flags |= AMY_OUT_BUS_ADD;
+    if (feedback)   slot_flags |= AMY_FB_IN | AMY_FB_OUT;
+    return slot_flags;
+}
+
+static void write_to_bus(uint8_t ops_on_bus[FM_BUS_COUNT], bus_write_t write, uint8_t op_bit)
+{
+    if (write.bus == FM_BUS_OUTPUT) return;
+    ops_on_bus[write.bus] = write.adds ? (uint8_t)(ops_on_bus[write.bus] | op_bit) : op_bit;
+}
+
+void fm_graph_decode_table_row(const uint8_t table_row[FM_NUM_OPS], fm_graph_view_t *out)
+{
+    uint8_t ops_on_bus[FM_BUS_COUNT] = { 0 };
+    memset(out, 0, sizeof(*out));
+    out->fb_op = FM_OP_NONE;
+    for (uint8_t op = 0; op < FM_NUM_OPS; op++) {
+        uint8_t modulators = ops_on_bus[bus_read_by(table_row[op])];
+        for (uint8_t modulator = 0; modulator < FM_NUM_OPS; modulator++) {
+            if (modulators & fm_op_bit(modulator)) out->op_targets[modulator] |= fm_op_bit(op);
+        }
+        if (table_row[op] & AMY_FB_IN) out->fb_op = op;
+        bus_write_t write = bus_write_of(table_row[op]);
+        if (write.bus == FM_BUS_OUTPUT) out->op_targets[op] |= FM_OUT_BIT;
+        write_to_bus(ops_on_bus, write, fm_op_bit(op));
+    }
+}
+
+void fm_graph_trace(const fm_program_t *program, fm_slot_trace_t out[FM_NUM_OPS])
+{
+    uint8_t ops_on_bus[FM_BUS_COUNT] = { 0 };
+    for (uint8_t slot = 0; slot < FM_NUM_OPS; slot++) {
+        uint8_t slot_flags = program->slot_flags[slot];
+        bus_write_t write = bus_write_of(slot_flags);
+        write_to_bus(ops_on_bus, write, fm_op_bit(program->slot_operator[slot] % FM_NUM_OPS));
+        out[slot] = (fm_slot_trace_t){
+            .reads          = bus_read_by(slot_flags),
+            .writes         = write.bus,
+            .adds           = write.adds,
+            .feedback       = (slot_flags & AMY_FB_IN) != 0,
+            .ops_on_bus_one = ops_on_bus[FM_BUS_ONE],
+            .ops_on_bus_two = ops_on_bus[FM_BUS_TWO],
+        };
+    }
+}
+
+bool fm_graph_targets_valid(uint8_t op, uint8_t targets)
+{
+    if (targets == FM_OUT_BIT) return true;
+    uint8_t other_ops = FM_ALL_OPS & (uint8_t)~fm_op_bit(op);
+    return targets != 0 && (targets & (uint8_t)~other_ops) == 0;
+}
+
+static void collect_modulators(const uint8_t targets[FM_NUM_OPS], uint8_t modulators[FM_NUM_OPS])
+{
+    memset(modulators, 0, FM_NUM_OPS);
+    for (uint8_t modulator = 0; modulator < FM_NUM_OPS; modulator++) {
+        for (uint8_t target = 0; target < FM_NUM_OPS; target++) {
+            if (targets[modulator] & fm_op_bit(target)) modulators[target] |= fm_op_bit(modulator);
         }
     }
 }
 
-bool fm_graph_is_acyclic(const uint8_t targets[FM_GRAPH_OPS])
+bool fm_graph_is_acyclic(const uint8_t targets[FM_NUM_OPS])
 {
-    uint8_t in[FM_GRAPH_OPS], placed = 0;
-    graph_inputs(targets, in);
-    /* Place every op whose modulators are all placed; ops on a cycle never
-     * become ready. Six sweeps cover the longest chain. */
-    for (uint8_t pass = 0; pass < FM_GRAPH_OPS; pass++) {
-        for (uint8_t i = 0; i < FM_GRAPH_OPS; i++) {
-            if (!(placed & (1u << i)) && (in[i] & (uint8_t)~placed) == 0u) {
-                placed |= (uint8_t)(1u << i);
-            }
+    uint8_t modulators[FM_NUM_OPS];
+    collect_modulators(targets, modulators);
+    uint8_t renderable_ops = 0;
+    for (uint8_t chain_length = 1; chain_length <= FM_NUM_OPS; chain_length++) {
+        for (uint8_t op = 0; op < FM_NUM_OPS; op++) {
+            bool modulators_renderable = (modulators[op] & (uint8_t)~renderable_ops) == 0;
+            if (modulators_renderable) renderable_ops |= fm_op_bit(op);
         }
     }
-    return placed == ALL_OPS;
+    return renderable_ops == FM_ALL_OPS;
 }
 
-/* ── compiler ─────────────────────────────────────────────────────────── */
+typedef struct {
+    uint8_t rendered_ops;
+    uint8_t ops_on_bus[FM_BUS_COUNT];
+} render_state_t;
 
 typedef struct {
     const uint8_t *targets;
-    uint8_t in[FM_GRAPH_OPS];
-    uint8_t fb_op;
-    fm_program_t *prog;
-    uint32_t nodes;
-} compile_ctx_t;
+    uint8_t        modulators[FM_NUM_OPS];
+    uint8_t        fb_op;
+    fm_program_t  *program;
+    uint32_t       nodes_visited;
+} program_search_t;
 
-/* Output choices of a modulator, in search order. */
-static const struct { uint8_t bus; bool add; } s_mod_outs[] = {
-    { BUS_ONE, false }, { BUS_TWO, false }, { BUS_ONE, true }, { BUS_TWO, true },
-};
-
-/* Bus contents only grow by adding newly placed ops or get overwritten, so an
- * unplaced op whose modulators are partly placed needs a bus holding exactly
- * that placed part right now, or it can never read its input. */
-static bool inputs_reachable(const compile_ctx_t *c, uint8_t placed, uint8_t c1, uint8_t c2)
+static bool bus_carries_exactly(const render_state_t *state, fm_bus_t bus, uint8_t modulators)
 {
-    for (uint8_t t = 0; t < FM_GRAPH_OPS; t++) {
-        if (placed & (1u << t)) continue;
-        uint8_t s = (uint8_t)(c->in[t] & placed);
-        if (s != 0u && s != c1 && s != c2) return false;
+    if (bus == FM_BUS_NONE) return modulators == 0;
+    return modulators != 0 && state->ops_on_bus[bus] == modulators;
+}
+
+static bool adds_onto_stale_samples(const render_state_t *state, bus_write_t write)
+{
+    bool written_this_render = state->ops_on_bus[write.bus] != 0;
+    return write.adds && !written_this_render;
+}
+
+static bool amy_renders_through_scratch(fm_bus_t read, bus_write_t write)
+{
+    return read == FM_BUS_ONE && write.bus == FM_BUS_ONE;
+}
+
+static bool scratch_copy_overwrites_sum(fm_bus_t read, bus_write_t write)
+{
+    return amy_renders_through_scratch(read, write) && write.adds;
+}
+
+static bool clears_bus_before_reading_it(fm_bus_t read, bus_write_t write)
+{
+    bool in_place = read == write.bus && !amy_renders_through_scratch(read, write);
+    return in_place && !write.adds;
+}
+
+static bool render_algo_supports(const render_state_t *state, fm_bus_t read, bus_write_t write)
+{
+    if (write.bus == FM_BUS_OUTPUT) return true;
+    return !adds_onto_stale_samples(state, write)
+        && !scratch_copy_overwrites_sum(read, write)
+        && !clears_bus_before_reading_it(read, write);
+}
+
+static bool waiting_ops_can_still_be_fed(const program_search_t *search, const render_state_t *state)
+{
+    for (uint8_t op = 0; op < FM_NUM_OPS; op++) {
+        if (state->rendered_ops & fm_op_bit(op)) continue;
+        uint8_t rendered_modulators = search->modulators[op] & state->rendered_ops;
+        if (rendered_modulators != 0
+            && !bus_carries_exactly(state, FM_BUS_ONE, rendered_modulators)
+            && !bus_carries_exactly(state, FM_BUS_TWO, rendered_modulators)) return false;
     }
     return true;
 }
 
-/* State: `placed` ops rendered in slots 0..n-1, c1/c2 the ops summed on
- * BUS_ONE/BUS_TWO. 0 means stale data from the last voice (render_algo never
- * clears the buses between calls), so it is neither read nor added onto. */
-static bool search(compile_ctx_t *c, uint8_t placed, uint8_t c1, uint8_t c2, uint8_t n)
+static bool search_from_slot(program_search_t *search, uint8_t slot, const render_state_t *state);
+
+static bool search_with_op_in_slot(program_search_t *search, uint8_t slot, const render_state_t *state,
+                                   uint8_t op)
 {
-    if (++c->nodes > FM_GRAPH_COMPILE_BUDGET) return false;
-    if (placed == ALL_OPS) return true;
-    for (uint8_t x = 0; x < FM_GRAPH_OPS; x++) {
-        uint8_t bit = (uint8_t)(1u << x);
-        uint8_t in = c->in[x];
-        if ((placed & bit) || (in & (uint8_t)~placed)) continue;
+    static const bus_write_t mix_into_output = { .bus = FM_BUS_OUTPUT, .adds = true };
+    static const bus_write_t modulator_writes[] = {
+        { .bus = FM_BUS_ONE, .adds = false },
+        { .bus = FM_BUS_TWO, .adds = false },
+        { .bus = FM_BUS_ONE, .adds = true },
+        { .bus = FM_BUS_TWO, .adds = true },
+    };
+    bool is_carrier = search->targets[op] == FM_OUT_BIT;
+    const bus_write_t *writes = is_carrier ? &mix_into_output : modulator_writes;
+    size_t num_writes = is_carrier ? 1 : sizeof(modulator_writes) / sizeof(modulator_writes[0]);
 
-        uint8_t ins[2], n_in = 0;
-        if (in == 0u) {
-            ins[n_in++] = BUS_NONE;
-        } else {
-            if (c1 == in) ins[n_in++] = BUS_ONE;
-            if (c2 == in) ins[n_in++] = BUS_TWO;
-        }
-        bool carrier = (c->targets[x] == FM_OUT_BIT);
-        uint8_t n_out = carrier ? 1u : (uint8_t)(sizeof(s_mod_outs) / sizeof(s_mod_outs[0]));
+    for (fm_bus_t read = FM_BUS_NONE; read < FM_BUS_COUNT; read++) {
+        if (!bus_carries_exactly(state, read, search->modulators[op])) continue;
+        for (size_t w = 0; w < num_writes; w++) {
+            if (!render_algo_supports(state, read, writes[w])) continue;
 
-        for (uint8_t a = 0; a < n_in; a++) {
-            for (uint8_t o = 0; o < n_out; o++) {
-                uint8_t ob  = carrier ? BUS_OUT : s_mod_outs[o].bus;
-                bool    add = carrier ? true    : s_mod_outs[o].add;
-                uint8_t n1 = c1, n2 = c2;
-                if (ob == BUS_ONE) {
-                    if (add && (c1 == 0u || ins[a] == BUS_ONE)) continue;   /* stale, 0x15 */
-                    n1 = add ? (uint8_t)(c1 | bit) : bit;
-                } else if (ob == BUS_TWO) {
-                    if (add ? c2 == 0u : ins[a] == BUS_TWO) continue;       /* stale, 0x22 */
-                    n2 = add ? (uint8_t)(c2 | bit) : bit;
-                }
-                uint8_t np = (uint8_t)(placed | bit);
-                if (!inputs_reachable(c, np, n1, n2)) continue;
+            render_state_t next = *state;
+            next.rendered_ops |= fm_op_bit(op);
+            write_to_bus(next.ops_on_bus, writes[w], fm_op_bit(op));
+            if (!waiting_ops_can_still_be_fed(search, &next)) continue;
 
-                uint8_t byte = 0;
-                if (ins[a] == BUS_ONE) byte |= IN_BUS_ONE;
-                if (ins[a] == BUS_TWO) byte |= IN_BUS_TWO;
-                if (ob == BUS_OUT) {
-                    byte |= OUT_BUS_ADD;             /* carriers always sum into buf */
-                } else {
-                    byte |= (ob == BUS_ONE) ? OUT_BUS_ONE : OUT_BUS_TWO;
-                    if (add) byte |= OUT_BUS_ADD;
-                }
-                if (x == c->fb_op) byte |= FB_IN | FB_OUT;
-                c->prog->ops[n]     = byte;
-                c->prog->slot_op[n] = x;
-                if (search(c, np, n1, n2, (uint8_t)(n + 1u))) return true;
-                if (c->nodes > FM_GRAPH_COMPILE_BUDGET) return false;
-            }
+            search->program->slot_flags[slot] = encode_slot_flags(read, writes[w], op == search->fb_op);
+            search->program->slot_operator[slot] = op;
+            if (search_from_slot(search, (uint8_t)(slot + 1u), &next)) return true;
+            if (search->nodes_visited > FM_GRAPH_COMPILE_NODE_BUDGET) return false;
         }
     }
     return false;
 }
 
-bool fm_graph_compile(const uint8_t targets[FM_GRAPH_OPS], uint8_t fb_op, fm_program_t *out)
+static bool search_from_slot(program_search_t *search, uint8_t slot, const render_state_t *state)
 {
-    compile_ctx_t c = { .targets = targets, .fb_op = fb_op, .prog = out, .nodes = 0 };
-    memset(out, 0, sizeof(*out));
-    bool ok = true;
-    for (uint8_t i = 0; i < FM_GRAPH_OPS; i++) {
-        if (!mask_valid(i, targets[i])) ok = false;
+    if (++search->nodes_visited > FM_GRAPH_COMPILE_NODE_BUDGET) return false;
+    if (state->rendered_ops == FM_ALL_OPS) return true;
+    for (uint8_t op = 0; op < FM_NUM_OPS; op++) {
+        bool already_rendered = (state->rendered_ops & fm_op_bit(op)) != 0;
+        bool modulators_rendered = (search->modulators[op] & (uint8_t)~state->rendered_ops) == 0;
+        if (already_rendered || !modulators_rendered) continue;
+        if (search_with_op_in_slot(search, slot, state, op)) return true;
+        if (search->nodes_visited > FM_GRAPH_COMPILE_NODE_BUDGET) return false;
     }
-    if (ok) ok = fm_graph_is_acyclic(targets);
-    if (ok) {
-        graph_inputs(targets, c.in);
-        ok = search(&c, 0, 0, 0, 0);
+    return false;
+}
+
+static bool all_targets_valid(const uint8_t targets[FM_NUM_OPS])
+{
+    for (uint8_t op = 0; op < FM_NUM_OPS; op++) {
+        if (!fm_graph_targets_valid(op, targets[op])) return false;
+    }
+    return true;
+}
+
+bool fm_graph_compile(const uint8_t targets[FM_NUM_OPS], uint8_t fb_op, fm_program_t *out)
+{
+    program_search_t search = { .targets = targets, .fb_op = fb_op, .program = out };
+    bool compiled = false;
+    memset(out, 0, sizeof(*out));
+    if (all_targets_valid(targets) && fm_graph_is_acyclic(targets)) {
+        const render_state_t nothing_rendered = { 0 };
+        collect_modulators(targets, search.modulators);
+        compiled = search_from_slot(&search, 0, &nothing_rendered);
     }
 #ifdef FM_GRAPH_STATS
-    fm_graph_stats_nodes = c.nodes;
+    fm_graph_stats_nodes = search.nodes_visited;
 #endif
-    return ok;
+    return compiled;
 }

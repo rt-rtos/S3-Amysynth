@@ -1,45 +1,22 @@
 #include "custompatches/additive_presets.h"
 #include "custompatches/additive_voice.h"
-#include "sequencer_core.h"   /* SEQ_PATCH_ADDITIVE_* */
+#include "sequencer_core.h"
 
-/* Drawbar organ: the shared default (first 8 harmonics at 1/n, no per-partial
- * decay, so the whole spectrum follows the row's ADSR). Its own function so it
- * can drift from the default without moving the custom voice's start point. */
-static void additive_preset_organ(additive_voice_t *v)
-{
-    additive_voice_default(v);
-}
-
-/* Inharmonic bell: transverse free-bar partial ratios. The character comes
- * from the staggered per-partial decays - upper partials ring down fast, hum
- * and prime linger - under whatever parent envelope the row authors. */
-static void additive_preset_bell(additive_voice_t *v)
-{
-    additive_voice_default(v);
-    v->num_partials = 6;
-
-    static const float bell_ratio[6] = { 1.0f, 2.76f, 5.40f, 8.93f, 13.34f, 18.64f };
-    static const float bell_level[6] = { 1.0f, 0.70f, 0.45f, 0.30f,  0.18f,  0.10f };
-    static const float bell_decay[6] = { 2500.0f, 1800.0f, 1200.0f, 800.0f, 500.0f, 300.0f };
-
-    for (uint8_t i = 0; i < 6; i++) {
-        v->ratio[i]    = bell_ratio[i];
-        v->level[i]    = bell_level[i];
-        v->decay_ms[i] = bell_decay[i];
-    }
-    for (uint8_t i = 6; i < ADD_MAX_PARTIALS; i++) {
-        v->ratio[i] = 1.0f; v->level[i] = 0.0f; v->decay_ms[i] = 0.0f;
-    }
-}
+static const additive_voice_t s_bell = {
+    .num_partials = 6,
+    .ratio      = {    1.0f,   2.76f,   5.40f,  8.93f, 13.34f, 18.64f },
+    .level      = {    1.0f,   0.70f,   0.45f,  0.30f,  0.18f,  0.10f },
+    .release_ms = { 2500.0f, 1800.0f, 1200.0f, 800.0f, 500.0f, 300.0f },
+};
 
 void additive_preset_configure_track(uint8_t synth_id, uint16_t patch,
                                      uint16_t num_voices)
 {
-    additive_voice_t v;
-    switch (patch) {
-        case SEQ_PATCH_ADDITIVE_ORGAN: additive_preset_organ(&v); break;
-        case SEQ_PATCH_ADDITIVE_BELL:  additive_preset_bell(&v);  break;
-        default:                       additive_voice_default(&v); break;
+    if (patch == SEQ_PATCH_ADDITIVE_BELL) {
+        additive_voice_configure_track(synth_id, num_voices, &s_bell);
+        return;
     }
-    additive_voice_configure_track(synth_id, num_voices, &v);
+    additive_voice_t organ;
+    additive_voice_default(&organ);
+    additive_voice_configure_track(synth_id, num_voices, &organ);
 }

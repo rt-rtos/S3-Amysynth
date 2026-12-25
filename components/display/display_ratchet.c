@@ -1,80 +1,100 @@
 #include "display_ratchet.h"
-#include <stdio.h>
+#include "priv_display_widgets.h"
+#include "seq_model.h"
+#include <stdbool.h>
 #include <stdlib.h>
 
-/* Title in the yellow band (rows 0..15); the step's identity is on the Step
- * Trig popup this returns to. Left of the lane: the axis name rotated, ink in
- * x 1..5, the cursor hit's marker in x 7..9 and the row values ending at
- * x 17. Lane boxes x 19..125, y 18..51, the cursor caret in rows 53..55,
- * above the hint strip (display_hint.c, y 57..63). */
-#define RG_TITLE_Y  8
-#define RG_LANE_X   19
-#define RG_LANE_Y   18
-#define RG_COL_W    9
-#define RG_ROW_H    5
-#define RG_AXIS_X   6    /* baseline of the rotated axis name */
-#define RG_MARK_X   7    /* cursor-hit marker, 3 px pointing right */
-#define RG_VAL_R    18   /* row values' ink ends left of this */
+#define LANE_X         19
+#define LANE_Y         18
+#define LANE_COL_PITCH 9
+#define LANE_ROW_PITCH 5
 
-/* One row value right-aligned before the lane on row r: the 5 px glyph spans
- * the row's box rows and the row above's gutter. */
-static void rg_row_value(u8g2_t *u8g2, int r, int val)
+_Static_assert(LANE_Y + (2 * SEQ_RATCHET_HIT_PITCH_MAX + 1) * LANE_ROW_PITCH + TICKLANE_CARET_H
+               <= DISPLAY_HINT_STRIP_Y, "the lane and its caret clear the hint strip");
+
+enum { TEXT_LEFT_TO_RIGHT = 0, TEXT_BOTTOM_TO_TOP = 3 };
+
+static int pitch_row_top(const ticklane_view_t *lane, int pitch)
 {
-    char lbl[5];
-    if (val != 0) snprintf(lbl, sizeof(lbl), "%+d", val);
-    else          snprintf(lbl, sizeof(lbl), "0");
-    int top = RG_LANE_Y + r * RG_ROW_H;
-    u8g2_DrawStr(u8g2, (u8g2_uint_t)(RG_VAL_R - u8g2_GetStrWidth(u8g2, lbl)),
-                 (u8g2_uint_t)(top + 4), lbl);
+    return LANE_Y + (lane->value_max - pitch) * LANE_ROW_PITCH;
+}
+
+static bool lane_shows_pitch(const ticklane_view_t *lane, int pitch)
+{
+    return pitch >= lane->value_min && pitch <= lane->value_max;
+}
+
+static void draw_cursor_tick(u8g2_t *u8g2, const ticklane_view_t *lane)
+{
+    char text[16];
+    snprintf(text, sizeof(text), "TICK %u/%u", lane->cursor_col + 1u, (unsigned)lane->cols);
+    u8g2_DrawStr(u8g2, DISPLAY_WIDTH - u8g2_GetStrWidth(u8g2, text) - TEXT_X, HEADER_BASELINE, text);
+}
+
+static void draw_pitch_axis_name(u8g2_t *u8g2, const ticklane_view_t *lane)
+{
+    const char *name       = "PITCH";
+    const int baseline_x   = 6;
+    const int rows         = lane->value_max - lane->value_min + 1;
+    const int lane_mid_y   = LANE_Y + (rows * LANE_ROW_PITCH - 1) / 2;
+    const int text_start_y = lane_mid_y + u8g2_GetStrWidth(u8g2, name) / 2;
+
+    u8g2_SetFontDirection(u8g2, TEXT_BOTTOM_TO_TOP);
+    u8g2_DrawStr(u8g2, baseline_x, text_start_y, name);
+    u8g2_SetFontDirection(u8g2, TEXT_LEFT_TO_RIGHT);
+}
+
+static void draw_pitch_label(u8g2_t *u8g2, const ticklane_view_t *lane, int pitch)
+{
+    const int right_x = LANE_X - 1;
+    char text[5];
+    format_signed(text, sizeof(text), pitch);
+    u8g2_DrawStr(u8g2, right_x - u8g2_GetStrWidth(u8g2, text), pitch_row_top(lane, pitch) + 4,
+                 text);
+}
+
+static void draw_cursor_hit_arrow(u8g2_t *u8g2, int row_top)
+{
+    const int x = 7;
+    u8g2_DrawVLine(u8g2, x, row_top - 1, 5);
+    u8g2_DrawVLine(u8g2, x + 1, row_top, 3);
+    u8g2_DrawPixel(u8g2, x + 2, row_top + 1);
+}
+
+static bool touches_cursor_hit_label(const ratchet_view_t *view, int pitch)
+{
+    return view->cursor_hit_pitch != RATCHET_NO_HIT && abs(view->cursor_hit_pitch - pitch) <= 1;
+}
+
+static void draw_scale_label(u8g2_t *u8g2, const ratchet_view_t *view, int pitch)
+{
+    if (!touches_cursor_hit_label(view, pitch)) draw_pitch_label(u8g2, &view->lane, pitch);
 }
 
 void display_ratchet_draw_frame(u8g2_t *u8g2, const ratchet_view_t *view)
 {
     u8g2_ClearBuffer(u8g2);
-    u8g2_SetDrawColor(u8g2, 1);
+    u8g2_SetDrawColor(u8g2, DRAW_COLOR_SET);
     u8g2_SetFont(u8g2, u8g2_font_6x10_tf);
 
-    if (view == NULL) { return; }
+    if (view == NULL) return;
     const ticklane_view_t *lane = &view->lane;
 
-    u8g2_DrawStr(u8g2, 2, RG_TITLE_Y, "RATCHET");
-    /* The cursor's tick within the step, 1-based. */
-    if (lane->cursor_col < lane->cols) {
-        char right[16];
-        snprintf(right, sizeof(right), "TICK %u/%u", (unsigned)(lane->cursor_col + 1u),
-                 (unsigned)lane->cols);
-        u8g2_DrawStr(u8g2, (u8g2_uint_t)(128 - u8g2_GetStrWidth(u8g2, right) - 2), RG_TITLE_Y,
-                     right);
-    }
-    u8g2_DrawHLine(u8g2, 0, 15, 128);
+    u8g2_DrawStr(u8g2, TEXT_X, HEADER_BASELINE, "RATCHET");
+    if (lane->cursor_col < lane->cols) draw_cursor_tick(u8g2, lane);
+    draw_header_rule(u8g2);
 
-    display_ticklane_draw(u8g2, RG_LANE_X, RG_LANE_Y, RG_COL_W, RG_ROW_H, lane);
+    display_ticklane_draw(u8g2, LANE_X, LANE_Y, LANE_COL_PITCH, LANE_ROW_PITCH, lane);
 
     u8g2_SetFont(u8g2, u8g2_font_4x6_tr);
-    int rows = lane->row_max - lane->row_min + 1;
+    draw_pitch_axis_name(u8g2, lane);
 
-    /* Axis name, reading bottom to top, centred on the lane's box rows. */
-    const char *axis = "PITCH";
-    int aw = u8g2_GetStrWidth(u8g2, axis);
-    int lane_mid = RG_LANE_Y + (rows * RG_ROW_H - 1) / 2;
-    u8g2_SetFontDirection(u8g2, 3);
-    u8g2_DrawStr(u8g2, RG_AXIS_X, (u8g2_uint_t)(lane_mid + aw / 2), axis);
-    u8g2_SetFontDirection(u8g2, 0);   /* shared u8g2 state */
-
-    /* The cursor hit's row: marker and its value. At a 5 px pitch the glyphs
-     * of neighbouring rows touch, so the static labels on that row and the
-     * rows directly above and below it give way. */
-    int hit_r = (view->cursor_pitch == RATCHET_PITCH_NONE) ? -2 * rows   /* clear of every row */
-              : lane->row_max - view->cursor_pitch;
-    if (hit_r >= 0 && hit_r < rows) {
-        int top = RG_LANE_Y + hit_r * RG_ROW_H;
-        u8g2_DrawVLine(u8g2, RG_MARK_X,     (u8g2_uint_t)(top - 1), 5);
-        u8g2_DrawVLine(u8g2, RG_MARK_X + 1, (u8g2_uint_t)top,       3);
-        u8g2_DrawPixel(u8g2, RG_MARK_X + 2, (u8g2_uint_t)(top + 1));
-        rg_row_value(u8g2, hit_r, view->cursor_pitch);
+    const bool cursor_on_hit = view->cursor_hit_pitch != RATCHET_NO_HIT;
+    if (cursor_on_hit && lane_shows_pitch(lane, view->cursor_hit_pitch)) {
+        draw_cursor_hit_arrow(u8g2, pitch_row_top(lane, view->cursor_hit_pitch));
+        draw_pitch_label(u8g2, lane, view->cursor_hit_pitch);
     }
-    if (abs(hit_r) > 1) rg_row_value(u8g2, 0, lane->row_max);
-    if (lane->row_min <= 0 && lane->row_max >= 0 && abs(hit_r - lane->row_max) > 1)
-        rg_row_value(u8g2, lane->row_max, 0);
-    if (abs(hit_r - (rows - 1)) > 1) rg_row_value(u8g2, rows - 1, lane->row_min);
+    draw_scale_label(u8g2, view, lane->value_max);
+    if (lane_shows_pitch(lane, 0)) draw_scale_label(u8g2, view, 0);
+    draw_scale_label(u8g2, view, lane->value_min);
 }

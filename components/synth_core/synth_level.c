@@ -1,73 +1,68 @@
 #include "synth_level.h"
 #include "synth_slots.h"
+#include "amy.h"
 #include "amy_helpers.h"
 
-/* Owner of amy_event.synth_level for app synths: contract in synth_level.h. */
+static float s_lfo_headroom_gain[SYNTH_SLOT_COUNT][NUM_MOD_SOURCES];
+static float s_mixer_gain[SYNTH_SLOT_COUNT];
+static float s_software_lfo_gain[SYNTH_SLOT_COUNT];
+static float s_transport_gain = 1.0f;
 
-static float s_lfo_cap[SYNTH_SLOT_COUNT][2];   /* per mod slot */
-static float s_mix[SYNTH_SLOT_COUNT];
-static float s_sw_lfo[SYNTH_SLOT_COUNT];        /* software-stepper AMP dip */
-static float s_transport = 1.0f;               /* every synth but LIVE_SYNTH */
-
-static float level_of(uint8_t synth)
+static float product_of_gains(uint8_t synth)
 {
-    float l = s_lfo_cap[synth][0] * s_lfo_cap[synth][1] * s_mix[synth]
-            * s_sw_lfo[synth];
-    return (synth == LIVE_SYNTH) ? l : l * s_transport;
+    float gain = s_lfo_headroom_gain[synth][0] * s_lfo_headroom_gain[synth][1]
+               * s_mixer_gain[synth] * s_software_lfo_gain[synth];
+    bool follows_transport = synth != LIVE_SYNTH;
+    return follows_transport ? gain * s_transport_gain : gain;
 }
 
+/* Send even an unchanged level: loading a patch resets AMY's copy to 1. */
 static void send_level(uint8_t synth)
 {
     amy_event *e = amy_helpers_event_begin();
     e->synth       = synth;
-    e->synth_level = level_of(synth);
+    e->synth_level = product_of_gains(synth);
     amy_helpers_event_send(e);
 }
 
 void synth_level_init(void)
 {
-    for (uint16_t s = 0; s < SYNTH_SLOT_COUNT; s++) {
-        s_lfo_cap[s][0] = 1.0f;
-        s_lfo_cap[s][1] = 1.0f;
-        s_mix[s]     = 1.0f;
-        s_sw_lfo[s]  = 1.0f;
+    for (uint16_t synth = 0; synth < SYNTH_SLOT_COUNT; synth++) {
+        s_lfo_headroom_gain[synth][0] = 1.0f;
+        s_lfo_headroom_gain[synth][1] = 1.0f;
+        s_mixer_gain[synth]           = 1.0f;
+        s_software_lfo_gain[synth]    = 1.0f;
     }
-    s_transport = 1.0f;
+    s_transport_gain = 1.0f;
 }
 
-void synth_level_set_lfo_cap(uint8_t synth, uint8_t slot, float cap)
+void synth_level_set_lfo_headroom_gain(uint8_t synth, uint8_t mod_slot, float gain)
 {
-    if (synth >= SYNTH_SLOT_COUNT || slot > 1u) return;
-    s_lfo_cap[synth][slot] = cap;
+    if (synth >= SYNTH_SLOT_COUNT || mod_slot >= NUM_MOD_SOURCES) return;
+    s_lfo_headroom_gain[synth][mod_slot] = gain;
     send_level(synth);
 }
 
 void synth_level_set_mix(uint8_t synth, float gain)
 {
     if (synth >= SYNTH_SLOT_COUNT) return;
-    s_mix[synth] = gain;
+    s_mixer_gain[synth] = gain;
     send_level(synth);
 }
 
-void synth_level_set_sw_lfo(uint8_t synth, float g)
+void synth_level_set_software_lfo(uint8_t synth, float gain)
 {
     if (synth >= SYNTH_SLOT_COUNT) return;
-    s_sw_lfo[synth] = g;
+    s_software_lfo_gain[synth] = gain;
     send_level(synth);
 }
 
-void synth_level_set_transport(float g)
+void synth_level_store_transport(float gain)
 {
-    s_transport = g;
+    s_transport_gain = gain;
 }
 
-float synth_level_get(uint8_t synth)
-{
-    if (synth >= SYNTH_SLOT_COUNT) return 1.0f;
-    return level_of(synth);
-}
-
-void synth_level_reassert(uint8_t synth)
+void synth_level_send(uint8_t synth)
 {
     if (synth >= SYNTH_SLOT_COUNT) return;
     send_level(synth);

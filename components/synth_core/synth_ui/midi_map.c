@@ -1,11 +1,12 @@
 #include "midi_map.h"
-#include "synth_ui/synth_ui_internal.h"   /* synth_ui_mixer_cursor_row */
+#include "synth_ui/synth_ui_internal.h"
 #include "mixer.h"
 #include "sequencer_core.h"
 #include "arp_core.h"
 #include "custompatches/drone_core.h"
 #include "ctl_param.h"
 #include "param_range.h"
+#include "voice_config.h"
 #include "sdkconfig.h"
 #if CONFIG_SYNTH_WIRELESS
 #include "live_play.h"
@@ -16,125 +17,190 @@
 #include <math.h>
 #include <stdbool.h>
 
-/* Latch, routing and CC table: contract in midi_map.h. */
-
 #if CONFIG_SYNTH_BLE_MIDI_LOG
 static const char *TAG = "midi_map";
+#define LOG_APPLIED(...) ESP_LOGI(TAG, __VA_ARGS__)
+#else
+#define LOG_APPLIED(...) ((void)0)
 #endif
 
-/* Misc dirty bit index: ch * 3 + kind. */
-enum { MISC_BEND = 0, MISC_PROGRAM, MISC_PRESSURE, MISC_PER_CH };
+#define MIDI_CHANNEL_COUNT 16
+#define MIDI_CHANNEL_MASK  0x0F
+#define MIDI_DATA_MASK     0x7F
+#define MIDI_DATA_MAX      127
+#define CC_COUNT           128
+#define CC_SWITCH_ON_MIN   64
+#define PROGRAMS_PER_BANK  128u
 
-#define CC_BANK_LSB 32
+enum {
+    CC_GLIDE_TIME    = 5,
+    CC_VOLUME        = 7,
+    CC_BANK_LSB      = 32,
+    CC_SUSTAIN_PEDAL = 64,
+    CC_RESONANCE     = 71,
+    CC_RELEASE_TIME  = 72,
+    CC_ATTACK_TIME   = 73,
+    CC_CUTOFF        = 74,
+    CC_DECAY_TIME    = 75,
+    CC_ALL_SOUND_OFF = 120,
+    CC_ALL_NOTES_OFF = 123,
+};
 
-static uint8_t  s_cc[16][128];
-static uint16_t s_bend[16];
-static uint8_t  s_program[16];
-static uint8_t  s_pressure[16];
-static uint32_t s_dirty_cc[16][4];   /* bit n of word w = CC (w * 32 + n) */
-static uint32_t s_dirty_misc[2];     /* bit (ch * 3 + kind) of the 48 */
+#define WIRE_CHANNEL(shown_channel) ((shown_channel) - 1)
 
-static void mark_misc(uint8_t ch, unsigned kind)
+enum {
+    CHANNEL_LIVE         = WIRE_CHANNEL(1),
+    CHANNEL_ARP          = WIRE_CHANNEL(2),
+    CHANNEL_DRONE        = WIRE_CHANNEL(3),
+    CHANNEL_FIRST_LAYER  = WIRE_CHANNEL(4),
+    CHANNEL_LAST_LAYER   = CHANNEL_FIRST_LAYER + SEQ_MAX_LAYERS - 1,
+    CHANNEL_DRUMS        = WIRE_CHANNEL(10),
+    CHANNEL_MIXER_CURSOR = WIRE_CHANNEL(16),
+};
+_Static_assert(CHANNEL_LAST_LAYER < CHANNEL_DRUMS, "layer channels overlap the drum channel");
+
+#define DIRTY_BITS_PER_WORD 32u
+#define CC_DIRTY_WORDS      (CC_COUNT / DIRTY_BITS_PER_WORD)
+
+static uint8_t  s_latched_cc[MIDI_CHANNEL_COUNT][CC_COUNT];
+static uint8_t  s_latched_program[MIDI_CHANNEL_COUNT];
+static uint32_t s_dirty_ccs[MIDI_CHANNEL_COUNT][CC_DIRTY_WORDS];
+static uint32_t s_dirty_programs;
+_Static_assert(MIDI_CHANNEL_COUNT <= DIRTY_BITS_PER_WORD, "one bit per channel");
+
+static void publish_dirty_bit(uint32_t *word, unsigned bit)
 {
-    unsigned k = ch * MISC_PER_CH + kind;
-    __atomic_fetch_or(&s_dirty_misc[k >> 5], 1u << (k & 31u), __ATOMIC_RELEASE);
+    __atomic_fetch_or(word, 1u << bit, __ATOMIC_RELEASE);
 }
 
-void midi_map_cc(uint8_t ch, uint8_t num, uint8_t val)
+static uint32_t take_dirty_bits(uint32_t *word)
 {
-    ch &= 0x0F;
-    num &= 0x7F;
+    return __atomic_exchange_n(word, 0u, __ATOMIC_ACQUIRE);
+}
+
 #if CONFIG_SYNTH_WIRELESS
-    if ((ch & 0x0F) == 0) {                       /* live channel: note-path controls */
-        if (num == 64) { live_play_sustain(val >= 64); return; }
-        if (num == 120 || num == 123) { live_play_all_notes_off(); return; }
+static bool handled_as_live_note_control(uint8_t cc, uint8_t value)
+{
+    switch (cc) {
+        case CC_SUSTAIN_PEDAL:
+            live_play_sustain(value >= CC_SWITCH_ON_MIN);
+            return true;
+        case CC_ALL_SOUND_OFF:
+        case CC_ALL_NOTES_OFF:
+            live_play_all_notes_off();
+            return true;
+        default:
+            return false;
     }
+}
 #endif
-    s_cc[ch][num] = val & 0x7F;
-    __atomic_fetch_or(&s_dirty_cc[ch][num >> 5], 1u << (num & 31u), __ATOMIC_RELEASE);
+
+/* BLE host task: only latch here, the setters belong to midi_map_service() on the UI task. */
+void midi_map_cc(uint8_t channel, uint8_t cc, uint8_t value)
+{
+    channel &= MIDI_CHANNEL_MASK;
+    cc &= MIDI_DATA_MASK;
+#if CONFIG_SYNTH_WIRELESS
+    if (channel == CHANNEL_LIVE && handled_as_live_note_control(cc, value)) return;
+#endif
+    s_latched_cc[channel][cc] = value & MIDI_DATA_MASK;
+    publish_dirty_bit(&s_dirty_ccs[channel][cc / DIRTY_BITS_PER_WORD], cc % DIRTY_BITS_PER_WORD);
 }
 
-void midi_map_pitch_bend(uint8_t ch, uint16_t value14)
+void midi_map_program(uint8_t channel, uint8_t program)
 {
-    ch &= 0x0F;
-    s_bend[ch] = value14 & 0x3FFF;
-    mark_misc(ch, MISC_BEND);
+    channel &= MIDI_CHANNEL_MASK;
+    s_latched_program[channel] = program & MIDI_DATA_MASK;
+    publish_dirty_bit(&s_dirty_programs, channel);
 }
 
-void midi_map_program(uint8_t ch, uint8_t num)
+void midi_map_pitch_bend(uint8_t channel, uint16_t value14)
 {
-    ch &= 0x0F;
-    s_program[ch] = num & 0x7F;
-    mark_misc(ch, MISC_PROGRAM);
+    (void)channel;
+    (void)value14;
 }
 
-void midi_map_channel_pressure(uint8_t ch, uint8_t val)
+void midi_map_channel_pressure(uint8_t channel, uint8_t value)
 {
-    ch &= 0x0F;
-    s_pressure[ch] = val & 0x7F;
-    mark_misc(ch, MISC_PRESSURE);
+    (void)channel;
+    (void)value;
 }
 
-/* ── Routing ── */
-
-static bool first_drum_layer(uint8_t *layer)
+static bool layer_target(uint8_t layer, mix_src_t *out)
 {
-    uint8_t n = sequencer_core_get_num_layers();
-    for (uint8_t l = 0; l < n; l++) {
-        if (sequencer_core_get_layer_type(l) == SEQ_LAYER_DRUM) { *layer = l; return true; }
+    *out = (mix_src_t){ .kind = MIX_SRC_LAYER, .layer = layer };
+    return layer < sequencer_core_get_num_layers();
+}
+
+static bool first_drum_layer_target(mix_src_t *out)
+{
+    uint8_t layers = sequencer_core_get_num_layers();
+    for (uint8_t layer = 0; layer < layers; layer++) {
+        if (sequencer_core_get_layer_type(layer) == SEQ_LAYER_DRUM) return layer_target(layer, out);
     }
     return false;
 }
 
-/* The channel table (0-based channel). */
-static bool target_of_channel(uint8_t ch, mix_src_t *out)
+static bool live_target(mix_src_t *out)
 {
-    *out = (mix_src_t){ 0 };
-    switch (ch) {
-        case 0:
 #if CONFIG_SYNTH_WIRELESS
-            if (!live_play_is_ready()) return false;
-            out->kind = MIX_SRC_LIVE;
-            return true;
+    *out = (mix_src_t){ .kind = MIX_SRC_LIVE };
+    return live_play_is_ready();
 #else
-            return false;
+    (void)out;
+    return false;
 #endif
-        case 1: out->kind = MIX_SRC_ARP;   return true;
-        case 2: out->kind = MIX_SRC_DRONE; return true;
-        case 3: case 4: case 5: case 6:
-            if (ch - 3 >= sequencer_core_get_num_layers()) return false;
-            out->kind = MIX_SRC_LAYER;
-            out->a = (uint8_t)(ch - 3);
-            return true;
-        case 9:
-            out->kind = MIX_SRC_LAYER;
-            return first_drum_layer(&out->a);
-        case 15: {
-            char name[12];
-            if (!synth_ui_mixer_cursor_row(out, name)) return false;
-            if (out->kind == MIX_SRC_TRACK || out->kind == MIX_SRC_CLIP) return false;
+}
+
+static bool row_takes_midi_control(uint8_t row_kind)
+{
+    return row_kind != MIX_SRC_TRACK && row_kind != MIX_SRC_CLIP;
+}
+
+static bool mixer_cursor_target(mix_src_t *out)
+{
+    char unused_row_name[MIXER_ROW_NAME_SIZE];
+    if (!synth_ui_mixer_cursor_row(out, unused_row_name)) return false;
 #if CONFIG_SYNTH_WIRELESS
-            if (out->kind == MIX_SRC_LIVE && !live_play_is_ready()) return false;
+    if (out->kind == MIX_SRC_LIVE) return live_play_is_ready();
 #endif
+    return row_takes_midi_control(out->kind);
+}
+
+static bool target_of_channel(uint8_t channel, mix_src_t *out)
+{
+    if (channel >= CHANNEL_FIRST_LAYER && channel <= CHANNEL_LAST_LAYER)
+        return layer_target((uint8_t)(channel - CHANNEL_FIRST_LAYER), out);
+    switch (channel) {
+        case CHANNEL_LIVE:
+            return live_target(out);
+        case CHANNEL_ARP:
+            *out = (mix_src_t){ .kind = MIX_SRC_ARP };
             return true;
-        }
+        case CHANNEL_DRONE:
+            *out = (mix_src_t){ .kind = MIX_SRC_DRONE };
+            return true;
+        case CHANNEL_DRUMS:
+            return first_drum_layer_target(out);
+        case CHANNEL_MIXER_CURSOR:
+            return mixer_cursor_target(out);
         default:
             return false;
     }
 }
 
-static bool is_melodic_layer(mix_src_t t)
+static bool is_melodic_layer(mix_src_t target)
 {
-    return t.kind == MIX_SRC_LAYER && t.a < sequencer_core_get_num_layers()
-        && sequencer_core_get_layer_type(t.a) == SEQ_LAYER_MELODIC;
+    return target.kind == MIX_SRC_LAYER && target.layer < sequencer_core_get_num_layers()
+        && sequencer_core_get_layer_type(target.layer) == SEQ_LAYER_MELODIC;
 }
 
-static bool apply_glide(mix_src_t t, uint16_t ms)
+static bool apply_glide(mix_src_t target, uint16_t ms)
 {
-    switch (t.kind) {
+    switch (target.kind) {
         case MIX_SRC_LAYER:
-            if (!is_melodic_layer(t)) return false;
-            sequencer_core_set_melodic_portamento_ms(t.a, ms);
+            if (!is_melodic_layer(target)) return false;
+            sequencer_core_set_melodic_portamento_ms(target.layer, ms);
             return true;
         case MIX_SRC_ARP:
             arp_set_portamento_ms(ms);
@@ -149,13 +215,13 @@ static bool apply_glide(mix_src_t t, uint16_t ms)
     }
 }
 
-static bool apply_program(mix_src_t t, uint16_t patch)
+static bool apply_patch(mix_src_t target, uint16_t patch)
 {
-    if (patch > SEQ_PATCH_FULL_MAX || sequencer_core_patch_compiled_out(patch)) return false;
-    switch (t.kind) {
+    if (patch > SEQ_PATCH_MAX || sequencer_core_patch_unavailable(patch)) return false;
+    switch (target.kind) {
         case MIX_SRC_LAYER:
-            if (!is_melodic_layer(t)) return false;
-            sequencer_core_set_layer_patch(t.a, patch);
+            if (!is_melodic_layer(target)) return false;
+            sequencer_core_set_layer_patch(target.layer, patch);
             return true;
         case MIX_SRC_ARP:
             arp_set_patch(patch);
@@ -173,79 +239,71 @@ static bool apply_program(mix_src_t t, uint16_t patch)
     }
 }
 
-/* The CC table. Returns the parameter's name when applied, NULL otherwise.
- * Jump policy: absolute, no soft takeover. */
-static const char *apply_cc(mix_src_t t, uint8_t num, uint8_t val)
+static const char *apply_cc_and_name_param(mix_src_t target, uint8_t cc, uint8_t value)
 {
-    float norm = (float)val / 127.0f;
-    switch (num) {
-        case 74: return ctl_param_set_norm(t, CTL_CUTOFF, norm) ? "cutoff"    : NULL;
-        case 71: return ctl_param_set_norm(t, CTL_Q, norm)      ? "resonance" : NULL;
-        case 73: return ctl_param_set_norm(t, CTL_EG0_A, norm)  ? "attack"    : NULL;
-        case 75: return ctl_param_set_norm(t, CTL_EG0_D, norm)  ? "decay"     : NULL;
-        case 72: return ctl_param_set_norm(t, CTL_EG0_R, norm)  ? "release"   : NULL;
-        case 5:
-            return apply_glide(t, (uint16_t)lroundf(
-                       param_range_from_norm(&PARAM_RANGE_GLIDE_MS, norm))) ? "glide" : NULL;
-        case 7:
-            mixer_set_pos(t, (uint8_t)lroundf(param_range_from_norm(&PARAM_RANGE_MIX_POS, norm)));
+    float norm = (float)value / (float)MIDI_DATA_MAX;
+    switch (cc) {
+        case CC_CUTOFF:
+            return ctl_param_set_norm(target, CTL_CUTOFF, norm) ? "cutoff" : NULL;
+        case CC_RESONANCE:
+            return ctl_param_set_norm(target, CTL_Q, norm) ? "resonance" : NULL;
+        case CC_ATTACK_TIME:
+            return ctl_param_set_norm(target, CTL_EG0_ATTACK, norm) ? "attack" : NULL;
+        case CC_DECAY_TIME:
+            return ctl_param_set_norm(target, CTL_EG0_DECAY, norm) ? "decay" : NULL;
+        case CC_RELEASE_TIME:
+            return ctl_param_set_norm(target, CTL_EG0_RELEASE, norm) ? "release" : NULL;
+        case CC_GLIDE_TIME: {
+            uint16_t ms = (uint16_t)lroundf(param_range_from_norm(&PARAM_RANGE_GLIDE_MS, norm));
+            return apply_glide(target, ms) ? "glide" : NULL;
+        }
+        case CC_VOLUME:
+            mixer_set_pos(target, (uint8_t)lroundf(param_range_from_norm(&PARAM_RANGE_MIX_POS, norm)));
             return "level";
-        /* 0 / 32: bank MSB / LSB, read by the program change. 64, 120, 123
-         * on the live channel are handled in midi_map_cc(). */
         default:
             return NULL;
     }
 }
 
-/* ── Drain ── */
+static void apply_latched_cc(uint8_t channel, mix_src_t target, uint8_t cc)
+{
+    if (target.kind == MIX_SRC_MASTER && cc != CC_VOLUME) return;
+    const char *param = apply_cc_and_name_param(target, cc, s_latched_cc[channel][cc]);
+    if (param) LOG_APPLIED("ch %u cc %u -> %s", channel + 1u, cc, param);
+}
+
+static void apply_latched_program(uint8_t channel, mix_src_t target)
+{
+    uint8_t  bank    = s_latched_cc[channel][CC_BANK_LSB];
+    uint8_t  program = s_latched_program[channel];
+    uint16_t patch   = (uint16_t)(bank * PROGRAMS_PER_BANK + program);
+    if (apply_patch(target, patch))
+        LOG_APPLIED("ch %u program %u -> patch %u", channel + 1u, program, patch);
+}
 
 void midi_map_service(void)
 {
-    uint32_t misc[2];
-    misc[0] = __atomic_exchange_n(&s_dirty_misc[0], 0u, __ATOMIC_ACQUIRE);
-    misc[1] = __atomic_exchange_n(&s_dirty_misc[1], 0u, __ATOMIC_ACQUIRE);
+    uint32_t dirty_programs = take_dirty_bits(&s_dirty_programs);
 
-    for (uint8_t ch = 0; ch < 16; ch++) {
-        uint32_t cc[4];
-        uint32_t any = 0;
-        for (unsigned w = 0; w < 4; w++) {
-            cc[w] = __atomic_exchange_n(&s_dirty_cc[ch][w], 0u, __ATOMIC_ACQUIRE);
-            any |= cc[w];
+    for (uint8_t channel = 0; channel < MIDI_CHANNEL_COUNT; channel++) {
+        uint32_t dirty_ccs[CC_DIRTY_WORDS];
+        bool any_cc_dirty = false;
+        for (unsigned word = 0; word < CC_DIRTY_WORDS; word++) {
+            dirty_ccs[word] = take_dirty_bits(&s_dirty_ccs[channel][word]);
+            any_cc_dirty |= dirty_ccs[word] != 0;
         }
-        unsigned k = ch * MISC_PER_CH;
-        bool program = (misc[(k + MISC_PROGRAM) >> 5] >> ((k + MISC_PROGRAM) & 31u)) & 1u;
-        /* Bend and pressure are latched only; their bits are consumed above. */
-        if (!any && !program) continue;
+        bool program_dirty = (dirty_programs >> channel) & 1u;
+        if (!any_cc_dirty && !program_dirty) continue;
 
-        mix_src_t t;
-        if (!target_of_channel(ch, &t)) continue;
-        /* MASTER (auto channel) takes CC 7 only. */
-        bool master = (t.kind == MIX_SRC_MASTER);
+        mix_src_t target;
+        if (!target_of_channel(channel, &target)) continue;
 
-        for (unsigned w = 0; w < 4; w++) {
-            uint32_t bits = cc[w];
-            while (bits) {
-                unsigned n = (unsigned)__builtin_ctz(bits);
-                bits &= bits - 1u;
-                uint8_t num = (uint8_t)(w * 32u + n);
-                if (master && num != 7) continue;
-                const char *what = apply_cc(t, num, s_cc[ch][num]);
-#if CONFIG_SYNTH_BLE_MIDI_LOG
-                if (what) ESP_LOGI(TAG, "ch %u cc %u -> %s", ch + 1u, num, what);
-#else
-                (void)what;
-#endif
+        for (unsigned word = 0; word < CC_DIRTY_WORDS; word++) {
+            for (uint32_t bits = dirty_ccs[word]; bits; bits &= bits - 1u) {
+                unsigned bit = (unsigned)__builtin_ctz(bits);
+                apply_latched_cc(channel, target, (uint8_t)(word * DIRTY_BITS_PER_WORD + bit));
             }
         }
-
-        if (program) {
-            uint16_t patch = (uint16_t)((uint16_t)s_cc[ch][CC_BANK_LSB] * 128u + s_program[ch]);
-            bool applied = apply_program(t, patch);
-#if CONFIG_SYNTH_BLE_MIDI_LOG
-            if (applied) ESP_LOGI(TAG, "ch %u program %u -> patch %u", ch + 1u, s_program[ch], patch);
-#else
-            (void)applied;
-#endif
-        }
+        if (program_dirty) apply_latched_program(channel, target);
     }
 }

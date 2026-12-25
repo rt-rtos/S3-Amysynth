@@ -3,303 +3,390 @@
 #include "sequencer_core.h"
 #include "custompatches/fm_voice.h"
 #include "synth_ui/eg_shape.h"
-#include "amy.h"           /* ENVELOPE_DX7 */
+#include "amy.h"
 #include "seq_clamp.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 
-/* ════════════════════════════════════════════════════════════════════════
- *  FM/ALGO voice editor - two pages over the selected operator
- * ════════════════════════════════════════════════════════════════════════
- * Edits the single live SEQ_PATCH_FM_CUSTOM voice (s_fm_voice, owned by
- * custompatches/fm_voice.c). Rendered by display_fm.c.
- *
- * Page 0: one flat cursor walks the six operator boxes (selecting as it goes)
- * and then the panel rows RATIO / LEVEL / TO / FB / ALGO for the selected
- * operator. Page 1: the selected operator's frequency mode, coarse and fine
- * frequency, and its 4-level envelope. Each page keeps its own cursor and
- * adjust flag; both share the selected operator. The page is UI state only.
- *
- * Link mode (page 0 only; API in synth_ui.h): s_fm_link_src is the source
- * operator, FM_OP_NONE when off. A separate link cursor walks the boxes, and
- * each Button 1 press edits the source's target set by the click rule
- * (fm_link_click_mask) through fm_voice_set_op_targets(). The selection and
- * the page 0 cursor stay put. s_fm_link_bad (boxes whose click would be
- * refused) is recomputed only when linking starts and after a successful
- * click, never in the per-tick view build: failing compiles are the costly
- * ones. Controls: CONTROLS.md. */
+_Static_assert(FM_VIEW_EG_STAGES == FM_EG_STAGES, "display_fm.h stage count");
 
-static uint8_t s_fm_page     = 0;
-static uint8_t s_fm_cursor   = FM_CUR_OP_BASE + 5;   /* start on OP1 */
-static uint8_t s_fm_selected = 5;
-static bool    s_fm_editing  = false;
-static uint8_t s_fm2_cursor  = FM2_CUR_OP;
-static bool    s_fm2_editing = false;
+static uint8_t s_fm_page        = FM_PAGE_GRAPH;
+static uint8_t s_fm_selected_op = FM_OP1;
 
-enum { FM_LINK_MSG_NONE, FM_LINK_MSG_LOOP, FM_LINK_MSG_NO_BUS };
-static uint8_t s_fm_link_src    = FM_OP_NONE;
-static uint8_t s_fm_link_cursor = 0;      /* box index 0..5 */
-static uint8_t s_fm_link_count  = 0;      /* successful clicks since linking started */
-static uint8_t s_fm_link_msg    = FM_LINK_MSG_NONE;
-static uint8_t s_fm_link_bad    = 0;      /* bit t: a click on box t would be refused */
+static uint8_t s_fm_graph_cursor    = FM_GRAPH_CUR_OP_BASE + FM_OP1;
+static bool    s_fm_graph_editing   = false;
+static uint8_t s_fm_freq_eg_cursor  = FM_FREQ_EG_CUR_OP;
+static bool    s_fm_freq_eg_editing = false;
 
-static bool fm_op_is_fixed(uint8_t op)
+static struct {
+    uint8_t           source_op;
+    uint8_t           cursor_op;
+    bool              targets_replaced;
+    fm_route_result_t last_result;
+    uint8_t           refused_ops;
+} s_fm_link = { .source_op = FM_OP_NONE };
+
+static uint8_t fm_op_number(uint8_t op)
 {
-    return (s_fm_voice.op_fixed & (1u << op)) != 0u;
+    return (uint8_t)(FM_NUM_OPS - op);
+}
+
+static bool fm_graph_cursor_on_op(void)
+{
+    return s_fm_graph_cursor < FM_GRAPH_CUR_FREQ;
+}
+
+static uint8_t fm_feedback_op(void)
+{
+    fm_graph_view_t graph;
+    fm_voice_graph(&fm_custom_voice, &graph);
+    return graph.fb_op;
+}
+
+static uint8_t fm_op_targets(uint8_t op)
+{
+    fm_graph_view_t graph;
+    fm_voice_graph(&fm_custom_voice, &graph);
+    return graph.op_targets[op];
+}
+
+static uint8_t fm_first_op_in(uint8_t ops)
+{
+    for (uint8_t op = 0; op < FM_NUM_OPS; op++) {
+        if (ops & fm_op_bit(op)) return op;
+    }
+    return FM_OP_NONE;
 }
 
 bool synth_ui_fm_is_active(void)
 {
-    return seq_state.ui_mode == UI_MODE_FM && !seq_state.menu_open;
+    return ui_state.ui_mode == UI_MODE_FM && !ui_state.menu_open;
 }
 
-uint8_t synth_ui_fm_page(void)
+bool synth_ui_fm_on_freq_eg_page(void)
 {
-    return s_fm_page;
+    return s_fm_page == FM_PAGE_FREQ_EG;
 }
 
-/* TO row: "TO  OUT", "TO  OP1" for one target; for several, the target
- * labels ascending, '+'-joined up to three ("TO 1+2+3") and packed above
- * that ("TO 1234"). */
-static void fm_format_to_row(char *out, size_t n, uint8_t mask)
+static bool fm_graph_page_active(void)
 {
-    uint8_t count = 0, only = 0;
-    for (uint8_t i = 0; i < FM_NUM_OPS; i++) {
-        if (mask & (1u << i)) { count++; only = i; }
+    return synth_ui_fm_is_active() && s_fm_page == FM_PAGE_GRAPH;
+}
+
+static void fm_format_targets(char *out, size_t size, uint8_t targets)
+{
+    const int max_joined_with_plus = 3;
+    int num_ops = __builtin_popcount(targets & FM_ALL_OPS);
+    if (num_ops == 0) { snprintf(out, size, "TO  OUT"); return; }
+    if (num_ops == 1) { snprintf(out, size, "TO  OP%u", fm_op_number(fm_first_op_in(targets))); return; }
+
+    char text[FM_ROW_LEN] = "TO ";
+    const size_t prefix_len = strlen(text);
+    size_t len = prefix_len;
+    for (int op = FM_OP1; op >= FM_OP6; op--) {
+        if (!(targets & fm_op_bit((uint8_t)op))) continue;
+        if (num_ops <= max_joined_with_plus && len > prefix_len) text[len++] = '+';
+        text[len++] = (char)('0' + fm_op_number((uint8_t)op));
     }
-    if (count == 0u) { snprintf(out, n, "TO  OUT"); return; }
-    if (count == 1u) { snprintf(out, n, "TO  OP%u", (unsigned)(FM_NUM_OPS - only)); return; }
-    char buf[FM_ROW_LEN] = "TO ";
-    size_t len = 3;
-    for (int i = FM_NUM_OPS - 1; i >= 0; i--) {     /* label 6-i ascending */
-        if (!(mask & (1u << i))) continue;
-        if (count <= 3u && len > 3u) buf[len++] = '+';
-        buf[len++] = (char)('0' + (FM_NUM_OPS - i));
+    text[len] = '\0';
+    snprintf(out, size, "%s", text);
+}
+
+static void fm_format_freq_coarse(char *out, size_t size, uint8_t op)
+{
+    if (fm_voice_op_is_fixed(&fm_custom_voice, op)) {
+        snprintf(out, size, "FIX %u", (unsigned)(fm_custom_voice.op_fixed_hz[op] + 0.5f));
+    } else {
+        snprintf(out, size, "RAT %.2f", (double)fm_custom_voice.op_ratio[op]);
     }
-    buf[len] = '\0';
-    snprintf(out, n, "%s", buf);
 }
 
-/* The coarse frequency readout, shared by page 0's RAT row and page 1. */
-static void fm_format_coarse(char *out, size_t n, uint8_t op)
+static void fm_format_freq_fine(char *out, size_t size, uint8_t op)
 {
-    if (fm_op_is_fixed(op)) snprintf(out, n, "FIX %u", (unsigned)(s_fm_voice.op_fixed_hz[op] + 0.5f));
-    else                    snprintf(out, n, "RAT %.2f", (double)s_fm_voice.op_ratio[op]);
+    bool fixed = fm_voice_op_is_fixed(&fm_custom_voice, op);
+    float hz = fixed ? fm_custom_voice.op_fixed_hz[op] : FM_A4_HZ * fm_custom_voice.op_ratio[op];
+    const char *prefix = fixed ? "HZ " : "A4:";
+    const char *suffix = fixed ? "" : "Hz";
+    int decimals = hz < 1000.0f ? 1 : 0;
+    snprintf(out, size, "%s%.*f%s", prefix, decimals, (double)hz, suffix);
 }
 
-/* Fine readout in Hz: the fixed frequency, or in ratio mode what the operator
- * sounds for A4. One decimal below 1 kHz. */
-static void fm_format_fine(char *out, size_t n, uint8_t op)
+static unsigned fm_rounded_percent(float fraction)
 {
-    bool fixed = fm_op_is_fixed(op);
-    float hz = fixed ? s_fm_voice.op_fixed_hz[op] : FM_A4_HZ * s_fm_voice.op_ratio[op];
-    const char *pre = fixed ? "HZ " : "A4:";
-    const char *suf = fixed ? "" : "Hz";
-    if (hz < 1000.0f) snprintf(out, n, "%s%.1f%s", pre, (double)hz, suf);
-    else              snprintf(out, n, "%s%.0f%s", pre, (double)hz, suf);
+    return (unsigned)(fraction * 100.0f + 0.5f);
 }
 
-/* Inverse of fm_voice_level_to_amp() for the plot: L = 99 + 8 * log2(amp). */
-static uint8_t fm_plot_amp_to_level(float amp)
+static uint8_t fm_round_eg_level(float level)
+{
+    return (uint8_t)SEQ_CLAMP_INT((int)floorf(level + 0.5f), 0, FM_EG_LEVEL_MAX);
+}
+
+static uint8_t fm_amp_to_eg_level(float amp)
 {
     if (amp <= 0.0f) return 0u;
-    float l = 99.0f + 8.0f * log2f(amp);
-    return (uint8_t)SEQ_CLAMP_INT((int)floorf(l + 0.5f), 0, FM_EG_LEVEL_MAX);
+    return fm_round_eg_level((float)FM_EG_LEVEL_MAX + FM_EG_LEVELS_PER_DOUBLING * log2f(amp));
 }
 
-/* The page 1 envelope trace. Segment widths are the segment times
- * (fm_voice_env_times_ms()) log-compressed, log(1 + T / 10 ms), sharing the plot width left after the sustain stub;
- * a nonzero segment gets at least one column. Rising segments follow the DX7
- * attack law (evaluated in amplitude), falling ones are straight in level. */
+#define FM_PLOT_SUSTAIN_W         10
+#define FM_PLOT_LOG_TIME_SCALE_MS 10.0f
+
+static void fm_plot_stage_widths(const fm_op_env_t *env, int width_px[FM_EG_STAGES])
+{
+    const int available_px = FM_PLOT_LAST_COLUMN - FM_PLOT_SUSTAIN_W;
+    uint32_t stage_ms[FM_EG_STAGES];
+    fm_voice_env_times_ms(env, stage_ms);
+
+    float log_time[FM_EG_STAGES], total_log_time = 0.0f;
+    for (uint8_t stage = 0; stage < FM_EG_STAGES; stage++) {
+        log_time[stage] = logf(1.0f + (float)stage_ms[stage] / FM_PLOT_LOG_TIME_SCALE_MS);
+        total_log_time += log_time[stage];
+    }
+
+    int used_px = 0, widest = 0;
+    for (uint8_t stage = 0; stage < FM_EG_STAGES; stage++) {
+        width_px[stage] = 0;
+        if (stage_ms[stage] != 0) {
+            int proportional_px = (int)((float)available_px * log_time[stage] / total_log_time + 0.5f);
+            width_px[stage] = proportional_px < 1 ? 1 : proportional_px;
+        }
+        used_px += width_px[stage];
+        if (width_px[stage] > width_px[widest]) widest = stage;
+    }
+    int rounding_error_px = available_px - used_px;
+    width_px[widest] += rounding_error_px;
+}
+
+static void fm_plot_segment(uint8_t plot_level[FM_PLOT_W], uint8_t first_x, uint8_t last_x,
+                            uint8_t from_level, uint8_t to_level)
+{
+    float from_amp = fm_eg_level_to_amp(from_level);
+    float to_amp   = fm_eg_level_to_amp(to_level);
+    for (uint8_t x = first_x; x <= last_x; x++) {
+        float t = (last_x > first_x) ? (float)(x - first_x) / (float)(last_x - first_x) : 1.0f;
+        if (to_level > from_level) {
+            plot_level[x] = fm_amp_to_eg_level(eg_shape_eval(ENVELOPE_DX7, from_amp, to_amp, t));
+        } else {
+            plot_level[x] = fm_round_eg_level((float)from_level + ((float)to_level - (float)from_level) * t);
+        }
+    }
+}
+
 static void fm_build_plot(fm_view_t *out, const fm_op_env_t *env)
 {
-    const int span = FM_PLOT_W - 1 - FM_PLOT_STUB_W;
-    float w[4], total = 0.0f;
-    uint32_t t_ms[4];
-    fm_voice_env_times_ms(env, t_ms);
-    for (uint8_t s = 0; s < 4u; s++) {
-        w[s] = logf(1.0f + (float)t_ms[s] / 10.0f);
-        total += w[s];
-    }
-    int px[4], used = 0, big = 0;
-    for (uint8_t s = 0; s < 4u; s++) {
-        px[s] = 0;
-        if (t_ms[s] != 0u && total > 0.0f) {
-            px[s] = (int)((float)span * w[s] / total + 0.5f);
-            if (px[s] < 1) px[s] = 1;
-        }
-        used += px[s];
-        if (px[s] > px[big]) big = (int)s;
-    }
-    px[big] += span - used;   /* rounding drift goes to the widest segment */
+    int width_px[FM_EG_STAGES];
+    fm_plot_stage_widths(env, width_px);
 
-    uint8_t *bp = out->plot_bp_x;
-    bp[0] = 0u;
-    bp[1] = (uint8_t)px[0];
-    bp[2] = (uint8_t)(bp[1] + px[1]);
-    bp[3] = (uint8_t)(bp[2] + px[2]);
-    bp[4] = (uint8_t)(bp[3] + FM_PLOT_STUB_W);
-    bp[5] = (uint8_t)(FM_PLOT_W - 1);
+    uint8_t *column = out->plot_breakpoint_column;
+    column[FM_PLOT_BP_START]       = 0;
+    column[FM_PLOT_BP_R1_END]      = (uint8_t)(column[FM_PLOT_BP_START] + width_px[FM_EG_ATTACK]);
+    column[FM_PLOT_BP_R2_END]      = (uint8_t)(column[FM_PLOT_BP_R1_END] + width_px[FM_EG_DECAY_1]);
+    column[FM_PLOT_BP_R3_END]      = (uint8_t)(column[FM_PLOT_BP_R2_END] + width_px[FM_EG_DECAY_2]);
+    column[FM_PLOT_BP_SUSTAIN_END] = (uint8_t)(column[FM_PLOT_BP_R3_END] + FM_PLOT_SUSTAIN_W);
+    column[FM_PLOT_BP_R4_END]      = FM_PLOT_LAST_COLUMN;
 
-    const uint8_t *L = env->level;
-    const uint8_t from[5] = { L[3], L[0], L[1], L[2], L[2] };
-    const uint8_t to[5]   = { L[0], L[1], L[2], L[2], L[3] };
-    /* In order, so a shared column ends up with the later segment's start,
-     * which is the earlier one's end. */
-    for (uint8_t g = 0; g < 5u; g++) {
-        uint8_t xa = bp[g], xb = bp[g + 1u];
-        float a0 = fm_voice_level_to_amp(from[g]), a1 = fm_voice_level_to_amp(to[g]);
-        for (uint8_t x = xa; x <= xb; x++) {
-            float t = (xb > xa) ? (float)(x - xa) / (float)(xb - xa) : 1.0f;
-            uint8_t lv;
-            if (to[g] > from[g]) {
-                lv = fm_plot_amp_to_level(eg_shape_eval(ENVELOPE_DX7, a0, a1, t));
-            } else {
-                float l = (float)from[g] + ((float)to[g] - (float)from[g]) * t;
-                lv = (uint8_t)SEQ_CLAMP_INT((int)floorf(l + 0.5f), 0, FM_EG_LEVEL_MAX);
-            }
-            out->plot_level[x] = lv;
-        }
+    const uint8_t start_level   = env->level[FM_EG_RELEASE];
+    const uint8_t sustain_level = env->level[FM_EG_DECAY_2];
+    const uint8_t bp_level[FM_PLOT_BPS] = {
+        start_level, env->level[FM_EG_ATTACK], env->level[FM_EG_DECAY_1],
+        sustain_level, sustain_level, env->level[FM_EG_RELEASE],
+    };
+    for (uint8_t bp = 0; bp + 1 < FM_PLOT_BPS; bp++) {
+        fm_plot_segment(out->plot_level, column[bp], column[bp + 1], bp_level[bp], bp_level[bp + 1]);
     }
     memcpy(out->eg_level, env->level, sizeof(out->eg_level));
 }
 
-static void fm_build_page_freq_eg(fm_view_t *out)
-{
-    const fm_voice_t *v = &s_fm_voice;
-    uint8_t op = s_fm_selected;
-    const fm_op_env_t *env = &v->op_env[op];
+#define FM_CELLS_PER_EG_STAGE 2
+_Static_assert(FM_FREQ_EG_CUR_L1 == FM_FREQ_EG_CUR_R1 + 1
+               && FM_FREQ_EG_CUR_R2 == FM_FREQ_EG_CUR_R1 + FM_CELLS_PER_EG_STAGE
+               && FM_FREQ_EG_CUR_L4 == FM_FREQ_EG_CUR_L1 + 3 * FM_CELLS_PER_EG_STAGE,
+               "rate and level cells alternate, stage by stage");
 
-    snprintf(out->title, sizeof(out->title), "OP%u FREQ/EG", (unsigned)(FM_NUM_OPS - op));
-    snprintf(out->cells[FM2_CUR_OP], FM_CELL_LEN, "OP  %u", (unsigned)(FM_NUM_OPS - op));
-    snprintf(out->cells[FM2_CUR_FRQ], FM_CELL_LEN, "FRQ %s", fm_op_is_fixed(op) ? "FIX" : "RAT");
-    fm_format_coarse(out->cells[FM2_CUR_COARSE], FM_CELL_LEN, op);
-    fm_format_fine(out->cells[FM2_CUR_FINE], FM_CELL_LEN, op);
-    /* Compact column: "R1 77" then "L99" on the same line. */
-    for (uint8_t s = 0; s < 4u; s++) {
-        snprintf(out->cells[FM2_CUR_R1 + 2u * s], FM_CELL_LEN, "R%u %2u",
-                 (unsigned)(s + 1u), (unsigned)env->rate[s]);
-        snprintf(out->cells[FM2_CUR_L1 + 2u * s], FM_CELL_LEN, "L%2u",
-                 (unsigned)env->level[s]);
+static void fm_build_freq_eg_page(fm_view_t *out)
+{
+    uint8_t op = s_fm_selected_op;
+    const fm_op_env_t *env = &fm_custom_voice.op_env[op];
+
+    snprintf(out->title, sizeof(out->title), "OP%u FREQ/EG", fm_op_number(op));
+    snprintf(out->cells[FM_FREQ_EG_CUR_OP], FM_CELL_LEN, "OP  %u", fm_op_number(op));
+    snprintf(out->cells[FM_FREQ_EG_CUR_FREQ_MODE], FM_CELL_LEN, "FRQ %s",
+             fm_voice_op_is_fixed(&fm_custom_voice, op) ? "FIX" : "RAT");
+    fm_format_freq_coarse(out->cells[FM_FREQ_EG_CUR_COARSE], FM_CELL_LEN, op);
+    fm_format_freq_fine(out->cells[FM_FREQ_EG_CUR_FINE], FM_CELL_LEN, op);
+    for (uint8_t stage = 0; stage < FM_EG_STAGES; stage++) {
+        int first_cell = stage * FM_CELLS_PER_EG_STAGE;
+        snprintf(out->cells[FM_FREQ_EG_CUR_R1 + first_cell], FM_CELL_LEN, "R%u %2u",
+                 (unsigned)(stage + 1), (unsigned)env->rate[stage]);
+        snprintf(out->cells[FM_FREQ_EG_CUR_L1 + first_cell], FM_CELL_LEN, "L%2u",
+                 (unsigned)env->level[stage]);
     }
     fm_build_plot(out, env);
 }
 
+static void fm_format_graph_title(char *out, size_t size)
+{
+    if (synth_ui_fm_link_active()) {
+        switch (s_fm_link.last_result) {
+            case FM_ROUTE_LOOP:   snprintf(out, size, "LINK: LOOP");   break;
+            case FM_ROUTE_NO_BUS: snprintf(out, size, "LINK: NO BUS"); break;
+            default:              snprintf(out, size, "LINK OP%u", fm_op_number(s_fm_link.source_op)); break;
+        }
+    } else if (fm_custom_voice.algorithm == FM_ALGO_CUSTOM) {
+        snprintf(out, size, "FM CUSTOM");
+    } else {
+        snprintf(out, size, "FM ALG %u", (unsigned)fm_custom_voice.algorithm);
+    }
+}
+
+static char *fm_panel_row(fm_view_t *out, int cursor)
+{
+    return out->rows[cursor - FM_GRAPH_CUR_FREQ];
+}
+
+static void fm_build_graph_page(fm_view_t *out)
+{
+    const fm_voice_t *v = &fm_custom_voice;
+    uint8_t op = s_fm_selected_op;
+
+    fm_format_graph_title(out->title, sizeof(out->title));
+    fm_format_freq_coarse(fm_panel_row(out, FM_GRAPH_CUR_FREQ), FM_ROW_LEN, op);
+    snprintf(fm_panel_row(out, FM_GRAPH_CUR_LEVEL), FM_ROW_LEN, "LVL %3u%%", fm_rounded_percent(v->op_level[op]));
+    fm_format_targets(fm_panel_row(out, FM_GRAPH_CUR_TARGETS), FM_ROW_LEN, out->graph.op_targets[op]);
+    snprintf(fm_panel_row(out, FM_GRAPH_CUR_FEEDBACK), FM_ROW_LEN, "FB  %3u%%", fm_rounded_percent(v->feedback));
+    if (v->algorithm == FM_ALGO_CUSTOM) {
+        snprintf(fm_panel_row(out, FM_GRAPH_CUR_ALGO), FM_ROW_LEN, "ALG CUST");
+    } else {
+        snprintf(fm_panel_row(out, FM_GRAPH_CUR_ALGO), FM_ROW_LEN, "ALG %u", (unsigned)v->algorithm);
+    }
+}
+
 void fm_build_view(fm_view_t *out)
 {
-    const fm_voice_t *v = &s_fm_voice;
-    /* Zeroed first: the signature hashes the whole struct. */
+    bool on_graph_page = s_fm_page == FM_PAGE_GRAPH;
     memset(out, 0, sizeof(*out));
-    fm_voice_graph(v, &out->graph);
-    out->page        = s_fm_page;
-    out->selected_op = s_fm_selected;
-    out->muted       = v->op_mute;
-    out->cursor      = s_fm_page ? s_fm2_cursor  : s_fm_cursor;
-    out->editing     = s_fm_page ? s_fm2_editing : s_fm_editing;
-    out->fb_applies  = (out->graph.fb_op == s_fm_selected);
+    fm_voice_graph(&fm_custom_voice, &out->graph);
+    out->page                     = s_fm_page;
+    out->selected_op              = s_fm_selected_op;
+    out->muted_ops                = fm_custom_voice.op_mute_mask;
+    out->cursor                   = on_graph_page ? s_fm_graph_cursor  : s_fm_freq_eg_cursor;
+    out->editing                  = on_graph_page ? s_fm_graph_editing : s_fm_freq_eg_editing;
+    out->selected_op_has_feedback = (out->graph.fb_op == s_fm_selected_op);
     if (synth_ui_fm_link_active()) {
-        out->linking     = true;
-        out->link_src    = s_fm_link_src;
-        out->link_cursor = s_fm_link_cursor;
-        out->link_bad    = s_fm_link_bad;
+        out->linking          = true;
+        out->link_source_op   = s_fm_link.source_op;
+        out->link_cursor_op   = s_fm_link.cursor_op;
+        out->link_refused_ops = s_fm_link.refused_ops;
     }
 
-    if (s_fm_page) {
-        fm_build_page_freq_eg(out);
-        return;
-    }
-
-    if (out->linking) {
-        if (s_fm_link_msg == FM_LINK_MSG_LOOP)        snprintf(out->title, sizeof(out->title), "LINK: LOOP");
-        else if (s_fm_link_msg == FM_LINK_MSG_NO_BUS) snprintf(out->title, sizeof(out->title), "LINK: NO BUS");
-        else snprintf(out->title, sizeof(out->title), "LINK OP%u", (unsigned)(FM_NUM_OPS - s_fm_link_src));
-    } else if (v->algorithm == FM_ALGO_CUSTOM) {
-        snprintf(out->title, sizeof(out->title), "FM CUSTOM");
-    } else {
-        snprintf(out->title, sizeof(out->title), "FM ALG %u", (unsigned)v->algorithm);
-    }
-
-    uint8_t op = s_fm_selected;
-    fm_format_coarse(out->rows[FM_CUR_RATIO - FM_CUR_RATIO], FM_ROW_LEN, op);
-    snprintf(out->rows[FM_CUR_LEVEL - FM_CUR_RATIO], FM_ROW_LEN, "LVL %3u%%",
-             (unsigned)(v->op_level[op] * 100.0f + 0.5f));
-    fm_format_to_row(out->rows[FM_CUR_TO - FM_CUR_RATIO], FM_ROW_LEN, out->graph.out_mask[op]);
-    snprintf(out->rows[FM_CUR_FB - FM_CUR_RATIO], FM_ROW_LEN, "FB  %3u%%",
-             (unsigned)(v->feedback * 100.0f + 0.5f));
-    if (v->algorithm == FM_ALGO_CUSTOM) snprintf(out->rows[FM_CUR_ALGO - FM_CUR_RATIO], FM_ROW_LEN, "ALG CUST");
-    else snprintf(out->rows[FM_CUR_ALGO - FM_CUR_RATIO], FM_ROW_LEN, "ALG %u", (unsigned)v->algorithm);
+    if (on_graph_page) fm_build_graph_page(out);
+    else               fm_build_freq_eg_page(out);
 }
 
-uint32_t fm_view_signature(fm_view_t *out)
+uint32_t fm_view_build_and_hash(fm_view_t *out)
 {
     fm_build_view(out);
-    return fnv1a_bytes(FNV1A_OFFSET, out, sizeof(*out));
+    return FNV1A_VALUE(FNV1A_OFFSET, *out);
 }
 
-/* Walk the TO row's candidates (OUT, then the other operators) from the
- * current (lowest) target in `delta`'s direction until one the compiler
- * accepts. Each candidate is a single target and replaces the whole set. */
-static void fm_edit_target(uint8_t op, int delta)
+enum { FM_TARGET_RING_OUT = 0, FM_TARGET_RING_FIRST_OP = 1, FM_TARGET_RING_SIZE = 1 + FM_NUM_OPS };
+
+static int fm_target_ring_position(uint8_t targets)
 {
-    fm_graph_view_t g;
-    fm_voice_graph(&s_fm_voice, &g);
-    /* Candidate ring: index 0 = OUT, 1..6 = operator 0..5 (self skipped). */
-    int cur = 0;
-    for (uint8_t i = 0; i < FM_NUM_OPS; i++) { if (g.out_mask[op] & (1u << i)) { cur = i + 1; break; } }
-    int step = (delta > 0) ? 1 : -1;
-    int n = FM_NUM_OPS + 1;
-    int c = cur;
-    for (int tries = 0; tries < n; tries++) {
-        c = ((c + step) % n + n) % n;
-        uint8_t target = (c == 0) ? FM_TO_OUT : (uint8_t)(c - 1);
-        if (target == op) continue;
-        uint8_t mask = (target == FM_TO_OUT) ? FM_OUT_BIT : (uint8_t)(1u << target);
-        if (fm_voice_set_op_targets(&s_fm_voice, op, mask, NULL)) {
+    uint8_t op = fm_first_op_in(targets);
+    return op == FM_OP_NONE ? FM_TARGET_RING_OUT : FM_TARGET_RING_FIRST_OP + op;
+}
+
+static uint8_t fm_target_ring_mask(int position)
+{
+    return position == FM_TARGET_RING_OUT ? FM_OUT_BIT
+                                          : fm_op_bit((uint8_t)(position - FM_TARGET_RING_FIRST_OP));
+}
+
+static void fm_step_to_next_valid_target(uint8_t op, int delta)
+{
+    int position = fm_target_ring_position(fm_op_targets(op));
+    int step = (delta > 0) ? 1 : FM_TARGET_RING_SIZE - 1;
+    for (int tries = 0; tries < FM_TARGET_RING_SIZE; tries++) {
+        position = (position + step) % FM_TARGET_RING_SIZE;
+        if (fm_voice_set_op_targets(&fm_custom_voice, op, fm_target_ring_mask(position)) == FM_ROUTE_OK) {
             sequencer_core_fm_voice_changed(FM_PUSH_ROUTING);
             return;
         }
     }
 }
 
-/* One field by `delta` detents on the grid of fm_voice.h, then the push. */
-static void fm_step(uint8_t op, fm_field_t field, int delta)
+static void fm_step_field_and_push(uint8_t op, fm_field_t field, int delta)
 {
-    fm_voice_step(&s_fm_voice, op, field, delta);
-    sequencer_core_fm_voice_changed(field == FM_FIELD_FEEDBACK ? FM_PUSH_ROUTING : op);
+    fm_voice_step(&fm_custom_voice, op, field, delta);
+    sequencer_core_fm_voice_changed(field == FM_FIELD_FEEDBACK ? FM_PUSH_ROUTING : FM_PUSH_OP(op));
 }
 
-/* RAT <-> FIX. Leaving ratio mode needs the osc reset (FM_PUSH_OP_RESET,
- * fm_voice.h). */
-static void fm_toggle_fixed(uint8_t op)
+static void fm_step_algorithm_and_push(int delta)
 {
-    bool reset = fm_voice_toggle_fixed(&s_fm_voice, op);
-    sequencer_core_fm_voice_changed(reset ? FM_PUSH_OP_RESET(op) : op);
+    fm_voice_step_algorithm(&fm_custom_voice, delta);
+    sequencer_core_fm_voice_changed(FM_PUSH_ROUTING);
 }
 
-static void fm_edit_page_freq_eg(int delta)
+static void fm_toggle_fixed_and_push(uint8_t op)
 {
-    uint8_t op = s_fm_selected;
-    switch (s_fm2_cursor) {
-        case FM2_CUR_OP:
-            /* Label order OP1..OP6 is index 5..0. */
-            s_fm_selected = (uint8_t)SEQ_CLAMP_INT((int)s_fm_selected - delta, 0, FM_NUM_OPS - 1);
+    bool now_fixed = fm_voice_toggle_fixed(&fm_custom_voice, op);
+    sequencer_core_fm_voice_changed(now_fixed ? FM_PUSH_OP_UNSETTING_RATIO(op) : FM_PUSH_OP(op));
+}
+
+static void fm_edit_graph_page_value(int delta)
+{
+    uint8_t op = s_fm_selected_op;
+    switch (s_fm_graph_cursor) {
+        case FM_GRAPH_CUR_FREQ:     fm_step_field_and_push(op, FM_FIELD_FREQ_COARSE, delta); break;
+        case FM_GRAPH_CUR_LEVEL:    fm_step_field_and_push(op, FM_FIELD_LEVEL, delta);       break;
+        case FM_GRAPH_CUR_TARGETS:  fm_step_to_next_valid_target(op, delta);        break;
+        case FM_GRAPH_CUR_FEEDBACK: fm_step_field_and_push(op, FM_FIELD_FEEDBACK, delta);    break;
+        case FM_GRAPH_CUR_ALGO:     fm_step_algorithm_and_push(delta);                       break;
+        default:                    break;
+    }
+}
+
+static void fm_edit_freq_eg_page_value(int delta)
+{
+    uint8_t op = s_fm_selected_op;
+    int stage = (s_fm_freq_eg_cursor - FM_FREQ_EG_CUR_R1) / FM_CELLS_PER_EG_STAGE;
+    switch (s_fm_freq_eg_cursor) {
+        case FM_FREQ_EG_CUR_OP:
+            s_fm_selected_op = (uint8_t)SEQ_CLAMP_INT((int)op - delta, FM_OP6, FM_OP1);
             break;
-        case FM2_CUR_COARSE:
-            fm_step(op, FM_FIELD_COARSE, delta);
+        case FM_FREQ_EG_CUR_COARSE:
+            fm_step_field_and_push(op, FM_FIELD_FREQ_COARSE, delta);
             break;
-        case FM2_CUR_FINE:
-            fm_step(op, FM_FIELD_FINE, delta);
+        case FM_FREQ_EG_CUR_FINE:
+            fm_step_field_and_push(op, FM_FIELD_FREQ_FINE, delta);
             break;
-        case FM2_CUR_R1: case FM2_CUR_R2: case FM2_CUR_R3: case FM2_CUR_R4:
-            fm_step(op, (fm_field_t)(FM_FIELD_R1 + (s_fm2_cursor - FM2_CUR_R1) / 2u), delta);
+        case FM_FREQ_EG_CUR_R1: case FM_FREQ_EG_CUR_R2: case FM_FREQ_EG_CUR_R3: case FM_FREQ_EG_CUR_R4:
+            fm_step_field_and_push(op, (fm_field_t)(FM_FIELD_EG_R1 + stage), delta);
             break;
-        case FM2_CUR_L1: case FM2_CUR_L2: case FM2_CUR_L3: case FM2_CUR_L4:
-            fm_step(op, (fm_field_t)(FM_FIELD_L1 + (s_fm2_cursor - FM2_CUR_L1) / 2u), delta);
+        case FM_FREQ_EG_CUR_L1: case FM_FREQ_EG_CUR_L2: case FM_FREQ_EG_CUR_L3: case FM_FREQ_EG_CUR_L4:
+            fm_step_field_and_push(op, (fm_field_t)(FM_FIELD_EG_L1 + stage), delta);
             break;
         default:
             break;
     }
+}
+
+static uint8_t fm_moved_cursor(uint8_t cursor, int delta, int num_positions)
+{
+    return (uint8_t)SEQ_CLAMP_INT((int)cursor + delta, 0, num_positions - 1);
+}
+
+static void fm_move_graph_cursor(int delta)
+{
+    s_fm_graph_cursor = fm_moved_cursor(s_fm_graph_cursor, delta, FM_GRAPH_CUR_COUNT);
+    if (fm_graph_cursor_on_op()) s_fm_selected_op = (uint8_t)(s_fm_graph_cursor - FM_GRAPH_CUR_OP_BASE);
+}
+
+static void fm_move_link_cursor(int delta)
+{
+    s_fm_link.cursor_op   = fm_moved_cursor(s_fm_link.cursor_op, delta, FM_NUM_OPS);
+    s_fm_link.last_result = FM_ROUTE_OK;
 }
 
 bool synth_ui_fm_handle_encoder(int delta)
@@ -308,91 +395,54 @@ bool synth_ui_fm_handle_encoder(int delta)
     if (delta == 0) return true;
 
     if (synth_ui_fm_link_active()) {
-        int c = (int)s_fm_link_cursor + delta;
-        s_fm_link_cursor = (uint8_t)SEQ_CLAMP_INT(c, 0, FM_NUM_OPS - 1);
-        s_fm_link_msg    = FM_LINK_MSG_NONE;
-        s_force_redraw   = true;
-        return true;
-    }
-
-    if (s_fm_page) {
-        if (s_fm2_editing) {
-            fm_edit_page_freq_eg(delta);
-        } else {
-            int c = (int)s_fm2_cursor + delta;
-            s_fm2_cursor = (uint8_t)SEQ_CLAMP_INT(c, 0, (int)FM2_CUR_COUNT - 1);
-        }
-    } else if (s_fm_editing) {
-        uint8_t op = s_fm_selected;
-        switch (s_fm_cursor) {
-            case FM_CUR_RATIO:
-                fm_step(op, FM_FIELD_COARSE, delta);
-                break;
-            case FM_CUR_LEVEL:
-                fm_step(op, FM_FIELD_LEVEL, delta);
-                break;
-            case FM_CUR_TO:
-                fm_edit_target(op, delta);
-                break;
-            case FM_CUR_FB:
-                fm_step(op, FM_FIELD_FEEDBACK, delta);
-                break;
-            case FM_CUR_ALGO:
-                fm_voice_step_algorithm(&s_fm_voice, delta);
-                sequencer_core_fm_voice_changed(FM_PUSH_ROUTING);
-                break;
-            default:
-                break;
-        }
+        fm_move_link_cursor(delta);
+    } else if (s_fm_page == FM_PAGE_GRAPH) {
+        if (s_fm_graph_editing) fm_edit_graph_page_value(delta);
+        else                    fm_move_graph_cursor(delta);
     } else {
-        int c = (int)s_fm_cursor + delta;
-        c = SEQ_CLAMP_INT(c, 0, (int)FM_CUR_COUNT - 1);
-        s_fm_cursor = (uint8_t)c;
-        if (s_fm_cursor < FM_CUR_RATIO) s_fm_selected = (uint8_t)(s_fm_cursor - FM_CUR_OP_BASE);
+        if (s_fm_freq_eg_editing) fm_edit_freq_eg_page_value(delta);
+        else s_fm_freq_eg_cursor = fm_moved_cursor(s_fm_freq_eg_cursor, delta, FM_FREQ_EG_CUR_COUNT);
     }
-    s_force_redraw = true;
+    ui_force_redraw = true;
     return true;
+}
+
+static void fm_click_graph_page(void)
+{
+    bool feedback_is_elsewhere = fm_feedback_op() != s_fm_selected_op;
+    if (fm_graph_cursor_on_op()) {
+        s_fm_graph_cursor  = FM_GRAPH_CUR_FREQ;
+        s_fm_graph_editing = false;
+    } else if (s_fm_graph_cursor == FM_GRAPH_CUR_FEEDBACK && !s_fm_graph_editing && feedback_is_elsewhere) {
+        fm_voice_set_fb_op(&fm_custom_voice, s_fm_selected_op);
+        sequencer_core_fm_voice_changed(FM_PUSH_ROUTING);
+    } else {
+        s_fm_graph_editing = !s_fm_graph_editing;
+    }
+}
+
+static void fm_click_freq_eg_page(void)
+{
+    if (s_fm_freq_eg_cursor == FM_FREQ_EG_CUR_FREQ_MODE) fm_toggle_fixed_and_push(s_fm_selected_op);
+    else                                                 s_fm_freq_eg_editing = !s_fm_freq_eg_editing;
 }
 
 bool synth_ui_fm_handle_button(void)
 {
     if (!synth_ui_fm_is_active()) return false;
-    if (synth_ui_fm_link_active()) {
-        synth_ui_fm_link_end();
-        return true;
-    }
-    if (s_fm_page) {
-        /* FRQ has no adjust phase: the click is the toggle. */
-        if (s_fm2_cursor == FM2_CUR_FRQ) fm_toggle_fixed(s_fm_selected);
-        else                             s_fm2_editing = !s_fm2_editing;
-    } else if (s_fm_cursor < FM_CUR_RATIO) {
-        s_fm_cursor  = FM_CUR_RATIO;
-        s_fm_editing = false;
-    } else if (s_fm_cursor == FM_CUR_FB && !s_fm_editing) {
-        /* On an operator without the loop the click moves the loop there;
-         * on the loop's operator it enters adjust of the amount. */
-        fm_graph_view_t g;
-        fm_voice_graph(&s_fm_voice, &g);
-        if (g.fb_op != s_fm_selected) {
-            if (fm_voice_set_fb_op(&s_fm_voice, s_fm_selected)) {
-                sequencer_core_fm_voice_changed(FM_PUSH_ROUTING);
-            }
-        } else {
-            s_fm_editing = true;
-        }
-    } else {
-        s_fm_editing = !s_fm_editing;
-    }
-    s_force_redraw = true;
+    if (synth_ui_fm_link_active())       synth_ui_fm_link_end();
+    else if (s_fm_page == FM_PAGE_GRAPH) fm_click_graph_page();
+    else                                 fm_click_freq_eg_page();
+    ui_force_redraw = true;
     return true;
 }
 
 bool synth_ui_fm_toggle_mute(void)
 {
     if (!synth_ui_fm_is_active()) return false;
-    s_fm_voice.op_mute = (uint8_t)(s_fm_voice.op_mute ^ (1u << s_fm_selected));
-    sequencer_core_fm_voice_changed(s_fm_selected);
-    s_force_redraw = true;
+    fm_custom_voice.op_mute_mask ^= fm_op_bit(s_fm_selected_op);
+    sequencer_core_fm_voice_changed(FM_PUSH_OP(s_fm_selected_op));
+    ui_force_redraw = true;
     return true;
 }
 
@@ -400,13 +450,11 @@ bool synth_ui_fm_toggle_page(void)
 {
     if (!synth_ui_fm_is_active()) return false;
     synth_ui_fm_link_end();
-    s_fm_page = s_fm_page ? 0u : 1u;
-    /* Page 1 may have changed the selection: a page 0 cursor parked on an
-     * operator box follows it. */
-    if (s_fm_page == 0u && s_fm_cursor < FM_CUR_RATIO) {
-        s_fm_cursor = (uint8_t)(FM_CUR_OP_BASE + s_fm_selected);
+    s_fm_page = (s_fm_page == FM_PAGE_GRAPH) ? FM_PAGE_FREQ_EG : FM_PAGE_GRAPH;
+    if (s_fm_page == FM_PAGE_GRAPH && fm_graph_cursor_on_op()) {
+        s_fm_graph_cursor = (uint8_t)(FM_GRAPH_CUR_OP_BASE + s_fm_selected_op);
     }
-    s_force_redraw = true;
+    ui_force_redraw = true;
     return true;
 }
 
@@ -414,90 +462,81 @@ bool synth_ui_fm_step_algorithm(int delta)
 {
     if (!synth_ui_fm_is_active()) return false;
     if (delta == 0 || synth_ui_fm_link_active()) return true;
-    fm_voice_step_algorithm(&s_fm_voice, delta);
-    sequencer_core_fm_voice_changed(FM_PUSH_ROUTING);
-    s_force_redraw = true;
+    fm_step_algorithm_and_push(delta);
+    ui_force_redraw = true;
     return true;
 }
 
-/* ── Link mode ─────────────────────────────────────────────────────────── */
-
 bool synth_ui_fm_link_active(void)
 {
-    return s_fm_link_src != FM_OP_NONE && synth_ui_fm_is_active() && s_fm_page == 0u;
+    return s_fm_link.source_op != FM_OP_NONE && fm_graph_page_active();
 }
 
 void synth_ui_fm_link_end(void)
 {
-    s_fm_link_src  = FM_OP_NONE;
-    s_fm_link_msg  = FM_LINK_MSG_NONE;
-    s_fm_link_bad  = 0;
-    s_force_redraw = true;
+    s_fm_link.source_op   = FM_OP_NONE;
+    s_fm_link.last_result = FM_ROUTE_OK;
+    s_fm_link.refused_ops = 0;
+    ui_force_redraw = true;
 }
 
-/* The click rule for box t: false when the click is a no-op, else the
- * source's new target mask. The first click of a session replaces the set;
- * later ones toggle t in or out, never emptying it. */
-static bool fm_link_click_mask(uint8_t t, uint8_t *mask)
+static bool fm_link_targets_after_click(uint8_t clicked_op, uint8_t *new_targets)
 {
-    if (t == s_fm_link_src) return false;
-    fm_graph_view_t g;
-    fm_voice_graph(&s_fm_voice, &g);
-    uint8_t cur = g.out_mask[s_fm_link_src];
-    uint8_t bit = (uint8_t)(1u << t);
-    if (s_fm_link_count == 0u) {
-        *mask = bit;
-    } else if (cur & bit) {
-        if (cur == bit) return false;
-        *mask = (uint8_t)(cur & ~bit);
-    } else {
-        *mask = (uint8_t)(cur | bit);
+    if (clicked_op == s_fm_link.source_op) return false;
+    uint8_t clicked_bit = fm_op_bit(clicked_op);
+    uint8_t targets = fm_op_targets(s_fm_link.source_op);
+    if (!s_fm_link.targets_replaced) {
+        *new_targets = clicked_bit;
+        return true;
     }
+    if (targets == clicked_bit) return false;
+    *new_targets = targets ^ clicked_bit;
     return true;
 }
 
-/* Try every box's click on a copy of the voice. */
-static void fm_link_refresh_bad(void)
+static void fm_link_update_refused_ops(void)
 {
-    s_fm_link_bad = 0;
-    for (uint8_t t = 0; t < FM_NUM_OPS; t++) {
-        uint8_t mask;
-        if (!fm_link_click_mask(t, &mask)) continue;
-        fm_voice_t trial = s_fm_voice;
-        if (!fm_voice_set_op_targets(&trial, s_fm_link_src, mask, NULL)) {
-            s_fm_link_bad = (uint8_t)(s_fm_link_bad | (1u << t));
+    s_fm_link.refused_ops = 0;
+    for (uint8_t op = 0; op < FM_NUM_OPS; op++) {
+        uint8_t new_targets;
+        if (!fm_link_targets_after_click(op, &new_targets)) continue;
+        fm_voice_t trial = fm_custom_voice;
+        if (fm_voice_set_op_targets(&trial, s_fm_link.source_op, new_targets) != FM_ROUTE_OK) {
+            s_fm_link.refused_ops |= fm_op_bit(op);
         }
     }
+}
+
+static void fm_link_start(void)
+{
+    s_fm_link.source_op        = s_fm_selected_op;
+    s_fm_link.cursor_op        = s_fm_selected_op;
+    s_fm_link.targets_replaced = false;
+    s_fm_link.last_result      = FM_ROUTE_OK;
+    s_fm_graph_editing         = false;
+    fm_link_update_refused_ops();
+}
+
+static void fm_link_click(void)
+{
+    uint8_t new_targets;
+    s_fm_link.last_result = FM_ROUTE_OK;
+    if (!fm_link_targets_after_click(s_fm_link.cursor_op, &new_targets)) return;
+    s_fm_link.last_result = fm_voice_set_op_targets(&fm_custom_voice, s_fm_link.source_op, new_targets);
+    if (s_fm_link.last_result != FM_ROUTE_OK) return;
+    s_fm_link.targets_replaced = true;
+    sequencer_core_fm_voice_changed(FM_PUSH_ROUTING);
+    fm_link_update_refused_ops();
 }
 
 bool synth_ui_fm_link_button(void)
 {
-    if (!synth_ui_fm_link_active()) s_fm_link_src = FM_OP_NONE;   /* drop stale state */
-    if (!synth_ui_fm_is_active() || s_fm_page != 0u) return false;
-
-    if (s_fm_link_src == FM_OP_NONE) {
-        s_fm_link_src    = s_fm_selected;
-        s_fm_link_cursor = s_fm_selected;
-        s_fm_link_count  = 0;
-        s_fm_link_msg    = FM_LINK_MSG_NONE;
-        s_fm_editing     = false;
-        fm_link_refresh_bad();
-    } else {
-        uint8_t mask;
-        s_fm_link_msg = FM_LINK_MSG_NONE;
-        if (fm_link_click_mask(s_fm_link_cursor, &mask)) {
-            fm_route_err_t err;
-            if (fm_voice_set_op_targets(&s_fm_voice, s_fm_link_src, mask, &err)) {
-                if (s_fm_link_count < UINT8_MAX) s_fm_link_count++;
-                sequencer_core_fm_voice_changed(FM_PUSH_ROUTING);
-                fm_link_refresh_bad();
-            } else if (err == FM_ROUTE_LOOP) {
-                s_fm_link_msg = FM_LINK_MSG_LOOP;
-            } else if (err == FM_ROUTE_NO_BUS) {
-                s_fm_link_msg = FM_LINK_MSG_NO_BUS;
-            }
-        }
+    if (!fm_graph_page_active()) {
+        s_fm_link.source_op = FM_OP_NONE;
+        return false;
     }
-    s_force_redraw = true;
+    if (synth_ui_fm_link_active()) fm_link_click();
+    else                           fm_link_start();
+    ui_force_redraw = true;
     return true;
 }

@@ -5,8 +5,8 @@
 #include "amy_fx.h"
 #include "custompatches/drone_core.h"
 #include "custompatches/clip_player.h"
-#include "seq_core_config.h"   /* SEQ_TICKS_PER_BAR */
-#include "sequencer.h"         /* sequencer_ticks */
+#include "seq_core_config.h"
+#include "sequencer.h"
 #include "sdkconfig.h"
 #if CONFIG_SYNTH_WIRELESS
 #include "live_play.h"
@@ -14,65 +14,69 @@
 #include <math.h>
 #include <string.h>
 
-/* Model and frame service: contract in mixer.h. */
-
 _Static_assert(CLIP_SLOT_COUNT == MIX_MISC_CLIP1 - MIX_MISC_CLIP0 + 1, "one misc entry per clip slot");
-_Static_assert(MAX_LAYERS <= 8 && SEQ_TRACKS <= 8 && MIX_MISC_COUNT <= 8, "mute masks are 8-bit");
+_Static_assert(SEQ_MAX_LAYERS <= 8 && SEQ_MAX_TRACKS <= 8 && MIX_MISC_COUNT <= 8, "mute masks are 8-bit");
 
-/* Sub-unity present synths re-sent per frame (patch-load reset recovery). */
-#define MIXER_REASSERT_PER_FRAME 8u
+#define ALL_LAYERS_MASK ((uint8_t)((1u << SEQ_MAX_LAYERS) - 1u))
+#define ALL_TRACKS_MASK ((uint8_t)((1u << SEQ_MAX_TRACKS) - 1u))
+#define ALL_MISC_MASK   ((uint8_t)((1u << MIX_MISC_COUNT) - 1u))
 
-#define LAYER_MASK  ((uint8_t)((1u << MAX_LAYERS) - 1u))
-#define TRACK_MASK  ((uint8_t)((1u << SEQ_TRACKS) - 1u))
-#define MISC_MASK   ((uint8_t)((1u << MIX_MISC_COUNT) - 1u))
-#define SYNTH_BYTES ((SYNTH_SLOT_COUNT + 7) / 8)
+#define UNITY_GAIN 1.0f
+#define PATCH_RESET_RESENDS_PER_FRAME 8u
 
-static mixer_snapshot_t s_mix;
-
-/* Fades, one slot per fadeable source (fade_index()): master, the layers,
- * their tracks, the misc sources. restore_pos is where the last fade-out
- * started, the target of the next fade-in. s_link is the slot's link group,
- * kept apart from the fade runtime that fade_clear*() resets. */
-#define FADE_LAYER0  1
-#define FADE_TRACK0  (FADE_LAYER0 + MAX_LAYERS)
-#define FADE_MISC0   (FADE_TRACK0 + MAX_LAYERS * SEQ_TRACKS)
-#define FADE_SLOTS   (FADE_MISC0 + MIX_MISC_COUNT)
+enum {
+    SRC_INDEX_NONE        = -1,
+    SRC_INDEX_MASTER      = 0,
+    SRC_INDEX_FIRST_LAYER = 1,
+    SRC_INDEX_FIRST_TRACK = SRC_INDEX_FIRST_LAYER + SEQ_MAX_LAYERS,
+    SRC_INDEX_FIRST_MISC  = SRC_INDEX_FIRST_TRACK + SEQ_MAX_LAYERS * SEQ_MAX_TRACKS,
+    SRC_INDEX_COUNT       = SRC_INDEX_FIRST_MISC + MIX_MISC_COUNT
+};
 
 typedef struct {
     uint8_t  active;
     uint8_t  from_pos, to_pos;
-    uint32_t start_tick;     /* first tick of the ramp */
-    uint32_t len_ticks;      /* bars * SEQ_TICKS_PER_BAR */
+    uint32_t start_tick;
+    uint32_t len_ticks;
 } mix_fade_t;
 
+typedef uint8_t synth_bitset_t[(SYNTH_SLOT_COUNT + 7) / 8];
+
 static const uint8_t s_fade_bars[MIXER_FADE_BARS_COUNT] = { 1, 2, 4, 8, 16, 32 };
-static mix_fade_t s_fade[FADE_SLOTS];
-static uint8_t    s_restore_pos[FADE_SLOTS];
-static uint8_t    s_link[FADE_SLOTS];
 
-/* Sources whose synths go out on the next frame. */
-static uint8_t s_layer_dirty;
-static uint8_t s_track_dirty[MAX_LAYERS];
-static uint8_t s_misc_dirty;
+static mixer_levels_t s_mix;
+static mix_fade_t s_fade[SRC_INDEX_COUNT];
+static uint8_t    s_pos_before_fade_out[SRC_INDEX_COUNT];
+static uint8_t    s_link_group[SRC_INDEX_COUNT];
 
-/* Per synth: present last frame, and the mixer factor last handed to
- * synth_level (1.0 = AMY's own reset value). */
-static uint8_t  s_present_last[SYNTH_BYTES];
-static float    s_sent[SYNTH_SLOT_COUNT];
-static uint16_t s_rr;   /* reassert cursor, a synth number */
+static uint8_t s_dirty_layers;
+static uint8_t s_dirty_tracks[SEQ_MAX_LAYERS];
+static uint8_t s_dirty_misc;
 
-/* Frame scratch, rebuilt by every mixer_service(). */
-static float   s_factor[SYNTH_SLOT_COUNT];
-static uint8_t s_present[SYNTH_BYTES];
-static uint8_t s_want[SYNTH_BYTES];
+static float          s_synth_gain[SYNTH_SLOT_COUNT];
+static float          s_last_sent_gain[SYNTH_SLOT_COUNT];
+static synth_bitset_t s_synth_present;
+static synth_bitset_t s_synth_present_last_frame;
+static synth_bitset_t s_synth_dirty;
+static uint16_t       s_resend_cursor;
 
-static inline bool bit_get(const uint8_t *m, uint16_t i) { return (m[i >> 3] >> (i & 7u)) & 1u; }
-static inline void bit_set(uint8_t *m, uint16_t i)       { m[i >> 3] |= (uint8_t)(1u << (i & 7u)); }
+static inline bool bitset_has(const uint8_t *set, uint16_t i) { return (set[i >> 3] >> (i & 7u)) & 1u; }
+static inline void bitset_add(uint8_t *set, uint16_t i)       { set[i >> 3] |= (uint8_t)(1u << (i & 7u)); }
 
-static float gain(uint8_t pos)
+static inline bool mask_has(uint8_t mask, uint8_t bit) { return (mask >> bit) & 1u; }
+static inline void mask_add(uint8_t *mask, uint8_t bit) { *mask |= (uint8_t)(1u << bit); }
+
+static void mask_assign(uint8_t *mask, uint8_t bit, bool on)
 {
-    float g = (float)pos * 0.01f;
-    return g * g;
+    uint8_t cleared = (uint8_t)(*mask & ~(1u << bit));
+    *mask = (uint8_t)(cleared | ((on ? 1u : 0u) << bit));
+}
+
+static uint8_t mask_with_bit_removed(uint8_t mask, uint8_t bit)
+{
+    uint8_t below = (uint8_t)(mask & ((1u << bit) - 1u));
+    uint8_t above = (uint8_t)((mask >> (bit + 1u)) << bit);
+    return (uint8_t)(below | above);
 }
 
 static uint8_t clamp_pos(uint8_t pos)
@@ -80,104 +84,174 @@ static uint8_t clamp_pos(uint8_t pos)
     return (pos > MIXER_POS_MAX) ? (uint8_t)MIXER_POS_MAX : pos;
 }
 
-void mixer_params_defaults(mixer_snapshot_t *out)
+static uint8_t clamp_link_group(uint8_t group)
 {
-    memset(out, 0, sizeof(*out));
-    memset(out->layer_pos, MIXER_POS_MAX, sizeof(out->layer_pos));
-    memset(out->track_pos, MIXER_POS_MAX, sizeof(out->track_pos));
-    memset(out->misc_pos, MIXER_POS_MAX, sizeof(out->misc_pos));
-    out->fade_bars_idx = MIXER_FADE_BARS_DEFAULT;
+    return (group > MIXER_LINK_GROUP_MAX) ? (uint8_t)MIXER_LINK_GROUP_MAX : group;
 }
 
-/* Layer L's entries back to mixer_params_defaults(). */
-static void layer_defaults(uint8_t L)
+float mixer_pos_gain(uint8_t pos)
 {
-    mixer_snapshot_t d;
-    mixer_params_defaults(&d);
-    s_mix.layer_pos[L] = d.layer_pos[L];
-    s_mix.layer_mute  = (uint8_t)((s_mix.layer_mute & ~(1u << L)) | (d.layer_mute & (1u << L)));
-    memcpy(s_mix.track_pos[L], d.track_pos[L], sizeof(s_mix.track_pos[L]));
-    s_mix.track_mute[L] = d.track_mute[L];
+    float unit = (float)pos * (1.0f / (float)MIXER_POS_MAX);
+    return unit * unit;
 }
 
-static void fade_clear(int i)
+static uint8_t pos_of_gain(float gain)
 {
-    s_fade[i].active = 0;
-    s_restore_pos[i] = 0;
+    if (gain > UNITY_GAIN) gain = UNITY_GAIN;
+    if (gain < 0.0f) gain = 0.0f;
+    return (uint8_t)((float)MIXER_POS_MAX * sqrtf(gain) + 0.5f);
 }
 
-static void fade_clear_all(void)
+static int layer_index(uint8_t layer)
 {
-    memset(s_fade, 0, sizeof(s_fade));
-    memset(s_restore_pos, 0, sizeof(s_restore_pos));
+    return SRC_INDEX_FIRST_LAYER + layer;
 }
 
-/* A layer's slot and its tracks' slots. */
-static void fade_clear_layer(uint8_t L)
+static int track_index(uint8_t layer, uint8_t track)
 {
-    fade_clear(FADE_LAYER0 + L);
-    for (uint8_t t = 0; t < SEQ_TRACKS; t++) fade_clear(FADE_TRACK0 + L * SEQ_TRACKS + t);
+    return SRC_INDEX_FIRST_TRACK + layer * SEQ_MAX_TRACKS + track;
 }
 
-static void link_clear_layer(uint8_t L)
+static uint8_t misc_of_src(mix_src_t src)
 {
-    s_link[FADE_LAYER0 + L] = MIXER_LINK_NONE;
-    memset(&s_link[FADE_TRACK0 + L * SEQ_TRACKS], MIXER_LINK_NONE, SEQ_TRACKS);
-}
-
-static void mark_all_dirty(void)
-{
-    s_layer_dirty = LAYER_MASK;
-    s_misc_dirty  = MISC_MASK;
-}
-
-/* Misc index of a non-layer source, or MIX_MISC_COUNT. */
-static uint8_t misc_index(mix_src_t s)
-{
-    switch (s.kind) {
-        case MIX_SRC_ARP:        return MIX_MISC_ARP;
-        case MIX_SRC_DRONE:      return MIX_MISC_DRONE;
-        case MIX_SRC_LIVE:       return MIX_MISC_LIVE;
+    switch (src.kind) {
+        case MIX_SRC_ARP:   return MIX_MISC_ARP;
+        case MIX_SRC_DRONE: return MIX_MISC_DRONE;
+        case MIX_SRC_LIVE:  return MIX_MISC_LIVE;
         case MIX_SRC_CLIP:
-            return (s.a < CLIP_SLOT_COUNT) ? (uint8_t)(MIX_MISC_CLIP0 + s.a) : (uint8_t)MIX_MISC_COUNT;
-        default:                 return MIX_MISC_COUNT;
+            return (src.clip_slot < CLIP_SLOT_COUNT) ? (uint8_t)(MIX_MISC_CLIP0 + src.clip_slot)
+                                                     : (uint8_t)MIX_MISC_COUNT;
+        default:            return MIX_MISC_COUNT;
     }
 }
 
-/* Fade slot of a source, -1 for a source with none. */
-static int fade_index(mix_src_t s)
+static int index_of_src(mix_src_t src)
 {
-    switch (s.kind) {
-        case MIX_SRC_MASTER: return 0;
-        case MIX_SRC_LAYER:  return (s.a < MAX_LAYERS) ? FADE_LAYER0 + s.a : -1;
+    switch (src.kind) {
+        case MIX_SRC_MASTER: return SRC_INDEX_MASTER;
+        case MIX_SRC_LAYER:  return (src.layer < SEQ_MAX_LAYERS) ? layer_index(src.layer) : SRC_INDEX_NONE;
         case MIX_SRC_TRACK:
-            return (s.a < MAX_LAYERS && s.b < SEQ_TRACKS) ? FADE_TRACK0 + s.a * SEQ_TRACKS + s.b : -1;
+            return (src.layer < SEQ_MAX_LAYERS && src.track < SEQ_MAX_TRACKS) ? track_index(src.layer, src.track)
+                                                                              : SRC_INDEX_NONE;
         default: {
-            uint8_t k = misc_index(s);
-            return (k < MIX_MISC_COUNT) ? FADE_MISC0 + k : -1;
+            uint8_t misc = misc_of_src(src);
+            return (misc < MIX_MISC_COUNT) ? SRC_INDEX_FIRST_MISC + misc : SRC_INDEX_NONE;
         }
     }
 }
 
-/* The source a fade slot belongs to (fade_index() inverted). */
-static mix_src_t fade_src(int i)
+static mix_src_t src_of_index(int index)
 {
-    static const uint8_t misc_kind[MIX_MISC_COUNT] = {
-        MIX_SRC_ARP, MIX_SRC_DRONE, MIX_SRC_LIVE, MIX_SRC_CLIP, MIX_SRC_CLIP,
-    };
-    if (i == 0) return (mix_src_t){ .kind = MIX_SRC_MASTER };
-    if (i < FADE_TRACK0) return (mix_src_t){ .kind = MIX_SRC_LAYER, .a = (uint8_t)(i - FADE_LAYER0) };
-    if (i < FADE_MISC0) {
-        int j = i - FADE_TRACK0;
-        return (mix_src_t){ .kind = MIX_SRC_TRACK, .a = (uint8_t)(j / SEQ_TRACKS),
-                            .b = (uint8_t)(j % SEQ_TRACKS) };
+    if (index == SRC_INDEX_MASTER) return (mix_src_t){ .kind = MIX_SRC_MASTER };
+    if (index < SRC_INDEX_FIRST_TRACK) {
+        return (mix_src_t){ .kind = MIX_SRC_LAYER, .layer = (uint8_t)(index - SRC_INDEX_FIRST_LAYER) };
     }
-    uint8_t k = (uint8_t)(i - FADE_MISC0);
-    return (mix_src_t){ .kind = misc_kind[k],
-                        .a = (k >= MIX_MISC_CLIP0) ? (uint8_t)(k - MIX_MISC_CLIP0) : 0u };
+    if (index < SRC_INDEX_FIRST_MISC) {
+        int track_number = index - SRC_INDEX_FIRST_TRACK;
+        return (mix_src_t){ .kind = MIX_SRC_TRACK, .layer = (uint8_t)(track_number / SEQ_MAX_TRACKS),
+                            .track = (uint8_t)(track_number % SEQ_MAX_TRACKS) };
+    }
+    int misc = index - SRC_INDEX_FIRST_MISC;
+    switch (misc) {
+        case MIX_MISC_ARP:   return (mix_src_t){ .kind = MIX_SRC_ARP };
+        case MIX_MISC_DRONE: return (mix_src_t){ .kind = MIX_SRC_DRONE };
+        case MIX_MISC_LIVE:  return (mix_src_t){ .kind = MIX_SRC_LIVE };
+        default:
+            return (mix_src_t){ .kind = MIX_SRC_CLIP, .clip_slot = (uint8_t)(misc - MIX_MISC_CLIP0) };
+    }
 }
 
-static bool live_ready(void)
+static void levels_defaults(mixer_levels_t *defaults)
+{
+    memset(defaults, 0, sizeof(*defaults));
+    memset(defaults->layer_pos, MIXER_POS_MAX, sizeof(defaults->layer_pos));
+    memset(defaults->track_pos, MIXER_POS_MAX, sizeof(defaults->track_pos));
+    memset(defaults->misc_pos, MIXER_POS_MAX, sizeof(defaults->misc_pos));
+    defaults->fade_bars_idx = MIXER_FADE_BARS_IDX_DEFAULT;
+}
+
+void mixer_params_file_defaults(mixer_snapshot_t *defaults)
+{
+    memset(defaults, 0, sizeof(*defaults));
+    levels_defaults(&defaults->levels);
+}
+
+static void reset_layer_levels_and_mutes(uint8_t layer)
+{
+    mixer_levels_t defaults;
+    levels_defaults(&defaults);
+    s_mix.layer_pos[layer] = defaults.layer_pos[layer];
+    mask_assign(&s_mix.layer_mute, layer, mask_has(defaults.layer_mute, layer));
+    memcpy(s_mix.track_pos[layer], defaults.track_pos[layer], sizeof(s_mix.track_pos[layer]));
+    s_mix.track_mute[layer] = defaults.track_mute[layer];
+}
+
+static void reset_fade(int index)
+{
+    s_fade[index].active = 0;
+    s_pos_before_fade_out[index] = 0;
+}
+
+static void reset_layer_fades(uint8_t layer)
+{
+    reset_fade(layer_index(layer));
+    for (uint8_t track = 0; track < SEQ_MAX_TRACKS; track++) reset_fade(track_index(layer, track));
+}
+
+static void reset_all_fades(void)
+{
+    memset(s_fade, 0, sizeof(s_fade));
+    memset(s_pos_before_fade_out, 0, sizeof(s_pos_before_fade_out));
+}
+
+static void clear_layer_links(uint8_t layer)
+{
+    s_link_group[layer_index(layer)] = MIXER_LINK_NONE;
+    memset(&s_link_group[track_index(layer, 0)], MIXER_LINK_NONE, SEQ_MAX_TRACKS);
+}
+
+void mixer_clear_links(void)
+{
+    memset(s_link_group, MIXER_LINK_NONE, sizeof(s_link_group));
+}
+
+static void mark_all_dirty(void)
+{
+    s_dirty_layers = ALL_LAYERS_MASK;
+    s_dirty_misc   = ALL_MISC_MASK;
+}
+
+static void clear_all_dirty(void)
+{
+    s_dirty_layers = 0;
+    memset(s_dirty_tracks, 0, sizeof(s_dirty_tracks));
+    s_dirty_misc = 0;
+}
+
+void mixer_init(void)
+{
+    levels_defaults(&s_mix);
+    reset_all_fades();
+    mixer_clear_links();
+    clear_all_dirty();
+    memset(s_synth_present_last_frame, 0, sizeof(s_synth_present_last_frame));
+    for (uint16_t synth = 0; synth < SYNTH_SLOT_COUNT; synth++) s_last_sent_gain[synth] = UNITY_GAIN;
+    s_resend_cursor = 0;
+}
+
+static uint8_t existing_layer_count(void)
+{
+    uint8_t count = sequencer_core_get_num_layers();
+    return (count > SEQ_MAX_LAYERS) ? (uint8_t)SEQ_MAX_LAYERS : count;
+}
+
+static uint8_t existing_track_count(uint8_t layer)
+{
+    uint8_t count = sequencer_core_get_layer_tracks(layer);
+    return (count > SEQ_MAX_TRACKS) ? (uint8_t)SEQ_MAX_TRACKS : count;
+}
+
+static bool live_play_present(void)
 {
 #if CONFIG_SYNTH_WIRELESS
     return live_play_is_ready();
@@ -186,167 +260,136 @@ static bool live_ready(void)
 #endif
 }
 
-void mixer_init(void)
+static bool clip_present(uint8_t clip_slot)
 {
-    mixer_params_defaults(&s_mix);
-    fade_clear_all();
-    memset(s_link, MIXER_LINK_NONE, sizeof(s_link));
-    s_layer_dirty = 0;
-    memset(s_track_dirty, 0, sizeof(s_track_dirty));
-    s_misc_dirty = 0;
-    memset(s_present_last, 0, sizeof(s_present_last));
-    for (uint16_t i = 0; i < SYNTH_SLOT_COUNT; i++) s_sent[i] = 1.0f;
-    s_rr = 0;
+    return clip_player_slot_state(clip_slot) == CLIP_SLOT_ALLOCATED;
 }
 
-void mixer_reset_defaults(void)
+bool mixer_src_present(mix_src_t src)
 {
-    mixer_params_defaults(&s_mix);
-    fade_clear_all();
-    mixer_clear_links();
-    mark_all_dirty();
-}
-
-bool mixer_src_present(mix_src_t s)
-{
-    uint8_t n = sequencer_core_get_num_layers();
-    switch (s.kind) {
-        case MIX_SRC_MASTER:     return true;
-        case MIX_SRC_LAYER:      return s.a < n;
-        case MIX_SRC_TRACK:      return s.a < n && s.b < sequencer_core_get_layer_tracks(s.a);
-        case MIX_SRC_ARP:        return true;
-        case MIX_SRC_DRONE:      return drone_get_enabled();
-        case MIX_SRC_LIVE:       return live_ready();
-        case MIX_SRC_CLIP:
-            return s.a < CLIP_SLOT_COUNT && clip_player_slot_state(s.a) == CLIP_SLOT_LOADED;
-        default:                 return false;
+    uint8_t layer_count = sequencer_core_get_num_layers();
+    switch (src.kind) {
+        case MIX_SRC_MASTER: return true;
+        case MIX_SRC_LAYER:  return src.layer < layer_count;
+        case MIX_SRC_TRACK:
+            return src.layer < layer_count && src.track < sequencer_core_get_layer_tracks(src.layer);
+        case MIX_SRC_ARP:    return true;
+        case MIX_SRC_DRONE:  return drone_get_enabled();
+        case MIX_SRC_LIVE:   return live_play_present();
+        case MIX_SRC_CLIP:   return src.clip_slot < CLIP_SLOT_COUNT && clip_present(src.clip_slot);
+        default:             return false;
     }
 }
 
-bool mixer_synth_present(uint8_t synth)
+static bool any_track_plays_synth(uint8_t synth)
 {
-    /* The synth-to-source map and presence rules of mixer_service(). */
-    if (synth == 0u || synth >= SYNTH_SLOT_COUNT) return false;
-    uint8_t n = sequencer_core_get_num_layers();
-    if (n > MAX_LAYERS) n = MAX_LAYERS;
-    for (uint8_t L = 0; L < n; L++) {
-        uint8_t tracks = sequencer_core_get_layer_tracks(L);
-        if (tracks > SEQ_TRACKS) tracks = SEQ_TRACKS;
-        for (uint8_t t = 0; t < tracks; t++) {
-            if (sequencer_core_get_track_synth(L, t) == synth) return true;
+    uint8_t layer_count = existing_layer_count();
+    for (uint8_t layer = 0; layer < layer_count; layer++) {
+        uint8_t track_count = existing_track_count(layer);
+        for (uint8_t track = 0; track < track_count; track++) {
+            if (sequencer_core_get_track_synth(layer, track) == synth) return true;
         }
-    }
-    switch (synth) {
-        case SEQ_ARP_SYNTH:        return true;
-        case DRONE_SYNTH_MAIN:     return drone_get_enabled();
-        case DRONE_SYNTH_SUB:      return drone_get_enabled() && drone_get_sub_enabled();
-        case LIVE_SYNTH:           return live_ready();
-        default: break;
-    }
-    if (synth >= CLIP_SYNTH_BASE && synth < CLIP_SYNTH_BASE + CLIP_SLOT_COUNT) {
-        return clip_player_slot_state((uint8_t)(synth - CLIP_SYNTH_BASE)) == CLIP_SLOT_LOADED;
     }
     return false;
 }
 
-uint8_t mixer_get_pos(mix_src_t s)
+bool mixer_synth_present(uint8_t synth)
 {
-    switch (s.kind) {
-        case MIX_SRC_MASTER: {
-            float v = amy_fx_get_master_volume();
-            if (v > 1.0f) v = 1.0f;
-            if (v < 0.0f) v = 0.0f;
-            return (uint8_t)(100.0f * sqrtf(v) + 0.5f);
-        }
+    if (synth == SYNTH_SLOT_NONE || synth >= SYNTH_SLOT_COUNT) return false;
+    if (any_track_plays_synth(synth)) return true;
+    switch (synth) {
+        case SEQ_ARP_SYNTH:    return true;
+        case DRONE_SYNTH_MAIN: return drone_get_enabled();
+        case DRONE_SYNTH_SUB:  return drone_get_enabled() && drone_get_sub_enabled();
+        case LIVE_SYNTH:       return live_play_present();
+        default: break;
+    }
+    bool is_clip_synth = synth >= CLIP_SYNTH_BASE && synth < CLIP_SYNTH_BASE + CLIP_SLOT_COUNT;
+    return is_clip_synth && clip_present((uint8_t)(synth - CLIP_SYNTH_BASE));
+}
+
+uint8_t mixer_get_pos(mix_src_t src)
+{
+    switch (src.kind) {
+        case MIX_SRC_MASTER:
+            return pos_of_gain(amy_fx_get_master_volume());
         case MIX_SRC_LAYER:
-            return (s.a < MAX_LAYERS) ? s_mix.layer_pos[s.a] : (uint8_t)MIXER_POS_MAX;
+            return (src.layer < SEQ_MAX_LAYERS) ? s_mix.layer_pos[src.layer] : (uint8_t)MIXER_POS_MAX;
         case MIX_SRC_TRACK:
-            return (s.a < MAX_LAYERS && s.b < SEQ_TRACKS) ? s_mix.track_pos[s.a][s.b]
-                                                          : (uint8_t)MIXER_POS_MAX;
+            return (src.layer < SEQ_MAX_LAYERS && src.track < SEQ_MAX_TRACKS) ? s_mix.track_pos[src.layer][src.track]
+                                                                              : (uint8_t)MIXER_POS_MAX;
         default: {
-            uint8_t k = misc_index(s);
-            return (k < MIX_MISC_COUNT) ? s_mix.misc_pos[k] : (uint8_t)MIXER_POS_MAX;
+            uint8_t misc = misc_of_src(src);
+            return (misc < MIX_MISC_COUNT) ? s_mix.misc_pos[misc] : (uint8_t)MIXER_POS_MAX;
         }
     }
 }
 
-/* Position write shared by the public setter and the fade stepper; marks
- * the source dirty (master: written at once). Does not touch the fade. */
-static void write_pos(mix_src_t s, uint8_t pos)
+static void set_pos_keeping_fade(mix_src_t src, uint8_t pos)
 {
     pos = clamp_pos(pos);
-    switch (s.kind) {
+    switch (src.kind) {
         case MIX_SRC_MASTER:
-            amy_fx_set_master_volume(gain(pos));
+            amy_fx_set_master_volume(mixer_pos_gain(pos));
             return;
         case MIX_SRC_LAYER:
-            if (s.a >= MAX_LAYERS) return;
-            s_mix.layer_pos[s.a] = pos;
-            s_layer_dirty |= (uint8_t)(1u << s.a);
+            if (src.layer >= SEQ_MAX_LAYERS) return;
+            s_mix.layer_pos[src.layer] = pos;
+            mask_add(&s_dirty_layers, src.layer);
             return;
         case MIX_SRC_TRACK:
-            if (s.a >= MAX_LAYERS || s.b >= SEQ_TRACKS) return;
-            s_mix.track_pos[s.a][s.b] = pos;
-            s_track_dirty[s.a] |= (uint8_t)(1u << s.b);
+            if (src.layer >= SEQ_MAX_LAYERS || src.track >= SEQ_MAX_TRACKS) return;
+            s_mix.track_pos[src.layer][src.track] = pos;
+            mask_add(&s_dirty_tracks[src.layer], src.track);
             return;
         default: {
-            uint8_t k = misc_index(s);
-            if (k >= MIX_MISC_COUNT) return;
-            s_mix.misc_pos[k] = pos;
-            s_misc_dirty |= (uint8_t)(1u << k);
+            uint8_t misc = misc_of_src(src);
+            if (misc >= MIX_MISC_COUNT) return;
+            s_mix.misc_pos[misc] = pos;
+            mask_add(&s_dirty_misc, misc);
             return;
         }
     }
 }
 
-void mixer_set_pos(mix_src_t s, uint8_t pos)
+void mixer_set_pos(mix_src_t src, uint8_t pos)
 {
-    int f = fade_index(s);
-    if (f >= 0) s_fade[f].active = 0;   /* manual wins */
-    write_pos(s, pos);
+    int index = index_of_src(src);
+    if (index != SRC_INDEX_NONE) s_fade[index].active = 0;
+    set_pos_keeping_fade(src, pos);
 }
 
-bool mixer_has_mute(mix_src_t s)
+bool mixer_has_mute(mix_src_t src)
 {
-    switch (s.kind) {
-        case MIX_SRC_MASTER: return false;
-        case MIX_SRC_LAYER:  return s.a < MAX_LAYERS;
-        case MIX_SRC_TRACK:  return s.a < MAX_LAYERS && s.b < SEQ_TRACKS;
-        default:             return misc_index(s) < MIX_MISC_COUNT;
+    return src.kind != MIX_SRC_MASTER && index_of_src(src) != SRC_INDEX_NONE;
+}
+
+bool mixer_get_mute(mix_src_t src)
+{
+    if (!mixer_has_mute(src)) return false;
+    switch (src.kind) {
+        case MIX_SRC_LAYER: return mask_has(s_mix.layer_mute, src.layer);
+        case MIX_SRC_TRACK: return mask_has(s_mix.track_mute[src.layer], src.track);
+        default:            return mask_has(s_mix.misc_mute, misc_of_src(src));
     }
 }
 
-bool mixer_get_mute(mix_src_t s)
+void mixer_set_mute(mix_src_t src, bool on)
 {
-    if (!mixer_has_mute(s)) return false;
-    switch (s.kind) {
-        case MIX_SRC_LAYER: return (s_mix.layer_mute >> s.a) & 1u;
-        case MIX_SRC_TRACK: return (s_mix.track_mute[s.a] >> s.b) & 1u;
-        default:            return (s_mix.misc_mute >> misc_index(s)) & 1u;
-    }
-}
-
-void mixer_set_mute(mix_src_t s, bool on)
-{
-    if (!mixer_has_mute(s)) return;
-    switch (s.kind) {
-        case MIX_SRC_LAYER: {
-            uint8_t b = (uint8_t)(1u << s.a);
-            s_mix.layer_mute = on ? (uint8_t)(s_mix.layer_mute | b) : (uint8_t)(s_mix.layer_mute & ~b);
-            s_layer_dirty |= b;
+    if (!mixer_has_mute(src)) return;
+    switch (src.kind) {
+        case MIX_SRC_LAYER:
+            mask_assign(&s_mix.layer_mute, src.layer, on);
+            mask_add(&s_dirty_layers, src.layer);
             return;
-        }
-        case MIX_SRC_TRACK: {
-            uint8_t b = (uint8_t)(1u << s.b);
-            s_mix.track_mute[s.a] = on ? (uint8_t)(s_mix.track_mute[s.a] | b)
-                                       : (uint8_t)(s_mix.track_mute[s.a] & ~b);
-            s_track_dirty[s.a] |= b;
+        case MIX_SRC_TRACK:
+            mask_assign(&s_mix.track_mute[src.layer], src.track, on);
+            mask_add(&s_dirty_tracks[src.layer], src.track);
             return;
-        }
         default: {
-            uint8_t b = (uint8_t)(1u << misc_index(s));
-            s_mix.misc_mute = on ? (uint8_t)(s_mix.misc_mute | b) : (uint8_t)(s_mix.misc_mute & ~b);
-            s_misc_dirty |= b;
+            uint8_t misc = misc_of_src(src);
+            mask_assign(&s_mix.misc_mute, misc, on);
+            mask_add(&s_dirty_misc, misc);
             return;
         }
     }
@@ -367,331 +410,353 @@ uint8_t mixer_fade_bars(uint8_t idx)
     return s_fade_bars[(idx < MIXER_FADE_BARS_COUNT) ? idx : MIXER_FADE_BARS_COUNT - 1];
 }
 
-/* One slot's toggle; returns true when it now heads out (to_pos 0). */
-static bool fade_toggle_one(int i, mix_src_t s)
+static uint8_t fade_in_target(int index)
 {
-    mix_fade_t *f = &s_fade[i];
-    uint8_t pos = mixer_get_pos(s);
-    uint8_t back = s_restore_pos[i] ? s_restore_pos[i] : (uint8_t)MIXER_POS_MAX;
-    f->len_ticks = (uint32_t)mixer_fade_bars(s_mix.fade_bars_idx) * SEQ_TICKS_PER_BAR;
-    if (f->active) {
-        if (pos == f->from_pos) {
-            /* Not moving yet (armed for the bar line, or just started):
-             * flip the shape. An out becomes an in from silence, the row
-             * goes quiet now and rises from the same start; an in becomes
-             * an out from its remembered level. */
-            if (f->to_pos == 0u) { f->from_pos = 0;    f->to_pos = back; write_pos(s, 0); }
-            else                 { f->from_pos = back; f->to_pos = 0;    write_pos(s, back); }
-            return f->to_pos == 0u;
-        }
-        /* Under way: turn around from where it is, at once, no re-quantize. */
-        f->to_pos     = (f->to_pos != 0u) ? 0u : back;
-        f->from_pos   = pos;
-        f->start_tick = sequencer_ticks();
-        return f->to_pos == 0u;
-    }
-    if (pos > 0u) {
-        s_restore_pos[i] = pos;
-        f->to_pos = 0;
+    return s_pos_before_fade_out[index] ? s_pos_before_fade_out[index] : (uint8_t)MIXER_POS_MAX;
+}
+
+static void start_fade_on_next_bar(int index, uint8_t pos)
+{
+    mix_fade_t *fade = &s_fade[index];
+    if (pos > 0u) s_pos_before_fade_out[index] = pos;
+    fade->from_pos = pos;
+    fade->to_pos   = (pos > 0u) ? 0u : fade_in_target(index);
+    uint32_t next_bar_tick = sequencer_core_next_bar_tick();
+    fade->start_tick = next_bar_tick != SEQ_TICK_NOW ? next_bar_tick : sequencer_ticks();
+    fade->active = 1;
+}
+
+static void jump_to_far_end_and_fade_back(int index, mix_src_t src)
+{
+    mix_fade_t *fade = &s_fade[index];
+    bool was_fading_out = fade->to_pos == 0u;
+    fade->from_pos = was_fading_out ? 0u : fade_in_target(index);
+    fade->to_pos   = was_fading_out ? fade_in_target(index) : 0u;
+    set_pos_keeping_fade(src, fade->from_pos);
+}
+
+static void turn_running_fade_around(int index, uint8_t pos)
+{
+    mix_fade_t *fade = &s_fade[index];
+    fade->from_pos   = pos;
+    fade->to_pos     = (fade->to_pos != 0u) ? 0u : fade_in_target(index);
+    fade->start_tick = sequencer_ticks();
+}
+
+static bool fade_has_not_moved_yet(const mix_fade_t *fade, uint8_t pos)
+{
+    return pos == fade->from_pos;
+}
+
+static void toggle_fade(int index, mix_src_t src)
+{
+    mix_fade_t *fade = &s_fade[index];
+    uint8_t pos = mixer_get_pos(src);
+    fade->len_ticks = (uint32_t)mixer_fade_bars(s_mix.fade_bars_idx) * SEQ_TICKS_PER_BAR;
+    if (!fade->active) {
+        start_fade_on_next_bar(index, pos);
+    } else if (fade_has_not_moved_yet(fade, pos)) {
+        jump_to_far_end_and_fade_back(index, src);
     } else {
-        f->to_pos = back;
-    }
-    f->from_pos = pos;
-    /* Next bar line; no bar grid while stopped, so start now. */
-    uint32_t bar = sequencer_core_next_bar_tick();
-    f->start_tick = bar ? bar : sequencer_ticks();
-    f->active = 1;
-    return f->to_pos == 0u;
-}
-
-/* The direction a toggle of slot i would choose: true = out. */
-static bool fade_would_go_out(int i, mix_src_t s)
-{
-    if (s_fade[i].active) return s_fade[i].to_pos != 0u;   /* a toggle reverses it */
-    return mixer_get_pos(s) > 0u;
-}
-
-void mixer_fade_toggle(mix_src_t s)
-{
-    int i = fade_index(s);
-    if (i < 0) return;
-    bool out = fade_toggle_one(i, s);
-    if (s_link[i] == MIXER_LINK_NONE) return;
-    /* Members already at the target or already heading there are left
-     * alone; the rest toggle, reading the same next bar line. */
-    for (int j = 0; j < FADE_SLOTS; j++) {
-        if (j == i || s_link[j] != s_link[i]) continue;
-        mix_src_t src = fade_src(j);
-        if (!mixer_src_present(src)) continue;
-        if (fade_would_go_out(j, src) == out) fade_toggle_one(j, src);
+        turn_running_fade_around(index, pos);
     }
 }
 
-uint8_t mixer_get_link(mix_src_t s)
+static bool toggle_would_fade_out(int index, mix_src_t src)
 {
-    int i = fade_index(s);
-    return (i < 0) ? (uint8_t)MIXER_LINK_NONE : s_link[i];
+    if (s_fade[index].active) return s_fade[index].to_pos != 0u;
+    return mixer_get_pos(src) > 0u;
 }
 
-void mixer_set_link(mix_src_t s, uint8_t group)
+void mixer_fade_toggle(mix_src_t src)
 {
-    int i = fade_index(s);
-    if (i < 0) return;
-    s_link[i] = (group > MIXER_LINK_COUNT) ? (uint8_t)MIXER_LINK_COUNT : group;
+    int index = index_of_src(src);
+    if (index == SRC_INDEX_NONE) return;
+    toggle_fade(index, src);
+    if (s_link_group[index] == MIXER_LINK_NONE) return;
+
+    bool fading_out = s_fade[index].to_pos == 0u;
+    for (int other = 0; other < SRC_INDEX_COUNT; other++) {
+        if (other == index || s_link_group[other] != s_link_group[index]) continue;
+        mix_src_t other_src = src_of_index(other);
+        if (!mixer_src_present(other_src)) continue;
+        if (toggle_would_fade_out(other, other_src) == fading_out) toggle_fade(other, other_src);
+    }
 }
 
-void mixer_clear_links(void)
+uint8_t mixer_get_link(mix_src_t src)
 {
-    memset(s_link, MIXER_LINK_NONE, sizeof(s_link));
+    int index = index_of_src(src);
+    return (index == SRC_INDEX_NONE) ? (uint8_t)MIXER_LINK_NONE : s_link_group[index];
 }
 
-bool mixer_fade_active(mix_src_t s, uint8_t *to_pos)
+void mixer_set_link(mix_src_t src, uint8_t group)
 {
-    int i = fade_index(s);
-    if (i < 0 || !s_fade[i].active) return false;
-    if (to_pos) *to_pos = s_fade[i].to_pos;
+    int index = index_of_src(src);
+    if (index == SRC_INDEX_NONE) return;
+    s_link_group[index] = clamp_link_group(group);
+}
+
+bool mixer_fade_active(mix_src_t src, uint8_t *to_pos)
+{
+    int index = index_of_src(src);
+    if (index == SRC_INDEX_NONE || !s_fade[index].active) return false;
+    if (to_pos) *to_pos = s_fade[index].to_pos;
     return true;
 }
 
+static int32_t divide_to_nearest(int32_t numerator, int32_t denominator)
+{
+    int32_t half = (numerator >= 0) ? denominator / 2 : -denominator / 2;
+    return (numerator + half) / denominator;
+}
+
 uint8_t mixer_fade_pos(uint8_t from_pos, uint8_t to_pos, uint32_t start_tick,
-                       uint32_t len_ticks, uint32_t now, bool *done)
+                       uint32_t len_ticks, uint32_t now_tick, bool *done)
 {
     *done = false;
-    if ((int32_t)(now - start_tick) < 0) return from_pos;
-    uint32_t elapsed = now - start_tick;
-    if (elapsed >= len_ticks) {
+    if ((int32_t)(now_tick - start_tick) < 0) return from_pos;
+    uint32_t elapsed_ticks = now_tick - start_tick;
+    if (elapsed_ticks >= len_ticks) {
         *done = true;
         return to_pos;
     }
-    int32_t d    = (int32_t)to_pos - (int32_t)from_pos;
-    int32_t len  = (int32_t)len_ticks;
-    int32_t num  = d * (int32_t)elapsed;
-    int32_t step = (num + ((num >= 0) ? len / 2 : -len / 2)) / len;
-    int32_t p    = (int32_t)from_pos + step;
-    int32_t lo   = (d >= 0) ? from_pos : to_pos;
-    int32_t hi   = (d >= 0) ? to_pos : from_pos;
-    return (uint8_t)((p < lo) ? lo : (p > hi) ? hi : p);
+    int32_t distance = (int32_t)to_pos - (int32_t)from_pos;
+    int32_t moved    = divide_to_nearest(distance * (int32_t)elapsed_ticks, (int32_t)len_ticks);
+    int32_t pos      = (int32_t)from_pos + moved;
+    int32_t lowest   = (distance >= 0) ? from_pos : to_pos;
+    int32_t highest  = (distance >= 0) ? to_pos : from_pos;
+    return (uint8_t)((pos < lowest) ? lowest : (pos > highest) ? highest : pos);
 }
 
-float mixer_pos_gain(uint8_t pos)
+static void advance_fades(void)
 {
-    return gain(pos);
-}
-
-/* Step 0: every active fade's position from the tick count, written only
- * when it moved. */
-static void fade_step(void)
-{
-    uint32_t now = sequencer_ticks();
-    for (int i = 0; i < FADE_SLOTS; i++) {
-        mix_fade_t *f = &s_fade[i];
-        if (!f->active) continue;
-        mix_src_t s = fade_src(i);
+    uint32_t now_tick = sequencer_ticks();
+    for (int index = 0; index < SRC_INDEX_COUNT; index++) {
+        mix_fade_t *fade = &s_fade[index];
+        if (!fade->active) continue;
+        mix_src_t src = src_of_index(index);
         bool done;
-        uint8_t pos = mixer_fade_pos(f->from_pos, f->to_pos, f->start_tick, f->len_ticks, now, &done);
-        if (done) f->active = 0;
-        if (pos != mixer_get_pos(s)) write_pos(s, pos);
+        uint8_t pos = mixer_fade_pos(fade->from_pos, fade->to_pos, fade->start_tick, fade->len_ticks,
+                                     now_tick, &done);
+        if (done) fade->active = 0;
+        if (pos != mixer_get_pos(src)) set_pos_keeping_fade(src, pos);
     }
 }
 
-static float track_factor(uint8_t L, uint8_t t)
+static float track_gain(uint8_t layer, uint8_t track)
 {
-    if (((s_mix.layer_mute >> L) & 1u) || ((s_mix.track_mute[L] >> t) & 1u)) return 0.0f;
-    return gain(s_mix.layer_pos[L]) * gain(s_mix.track_pos[L][t]);
+    if (mask_has(s_mix.layer_mute, layer) || mask_has(s_mix.track_mute[layer], track)) return 0.0f;
+    return mixer_pos_gain(s_mix.layer_pos[layer]) * mixer_pos_gain(s_mix.track_pos[layer][track]);
 }
 
-static float misc_factor(uint8_t k)
+static float misc_gain(uint8_t misc)
 {
-    return ((s_mix.misc_mute >> k) & 1u) ? 0.0f : gain(s_mix.misc_pos[k]);
+    return mask_has(s_mix.misc_mute, misc) ? 0.0f : mixer_pos_gain(s_mix.misc_pos[misc]);
 }
 
-/* Record one present synth for this frame. */
-static void note_synth(uint8_t synth, float factor, bool dirty)
+static void collect_synth(uint8_t synth, float gain, bool dirty)
 {
-    if (synth == 0u || synth >= SYNTH_SLOT_COUNT) return;
-    bit_set(s_present, synth);
-    s_factor[synth] = factor;
-    if (dirty) bit_set(s_want, synth);
+    if (synth == SYNTH_SLOT_NONE || synth >= SYNTH_SLOT_COUNT) return;
+    bitset_add(s_synth_present, synth);
+    s_synth_gain[synth] = gain;
+    if (dirty) bitset_add(s_synth_dirty, synth);
 }
 
-static void note_misc(uint8_t k, uint8_t synth, bool present)
+static void collect_track_synths(void)
 {
-    if (present) note_synth(synth, misc_factor(k), (s_misc_dirty >> k) & 1u);
+    uint8_t layer_count = existing_layer_count();
+    for (uint8_t layer = 0; layer < layer_count; layer++) {
+        uint8_t track_count = existing_track_count(layer);
+        for (uint8_t track = 0; track < track_count; track++) {
+            bool dirty = mask_has(s_dirty_layers, layer) || mask_has(s_dirty_tracks[layer], track);
+            collect_synth(sequencer_core_get_track_synth(layer, track), track_gain(layer, track), dirty);
+        }
+    }
+}
+
+static void collect_misc_synth(uint8_t misc, uint8_t synth, bool present)
+{
+    if (present) collect_synth(synth, misc_gain(misc), mask_has(s_dirty_misc, misc));
+}
+
+static void collect_misc_synths(void)
+{
+    collect_misc_synth(MIX_MISC_ARP, SEQ_ARP_SYNTH, true);
+    bool drone_on = drone_get_enabled();
+    collect_misc_synth(MIX_MISC_DRONE, DRONE_SYNTH_MAIN, drone_on);
+    collect_misc_synth(MIX_MISC_DRONE, DRONE_SYNTH_SUB, drone_on && drone_get_sub_enabled());
+    collect_misc_synth(MIX_MISC_LIVE, LIVE_SYNTH, live_play_present());
+    for (uint8_t slot = 0; slot < CLIP_SLOT_COUNT; slot++) {
+        collect_misc_synth((uint8_t)(MIX_MISC_CLIP0 + slot), (uint8_t)(CLIP_SYNTH_BASE + slot),
+                           clip_present(slot));
+    }
+}
+
+static void send_gain(uint16_t synth)
+{
+    synth_level_set_mix((uint8_t)synth, s_synth_gain[synth]);
+    s_last_sent_gain[synth] = s_synth_gain[synth];
+}
+
+static void send_changed_gains(synth_bitset_t sent)
+{
+    for (uint16_t synth = SYNTH_SLOT_NONE + 1; synth < SYNTH_SLOT_COUNT; synth++) {
+        if (!bitset_has(s_synth_present, synth)) continue;
+        bool appeared = !bitset_has(s_synth_present_last_frame, synth);
+        if (!appeared && !bitset_has(s_synth_dirty, synth)) continue;
+        if (s_synth_gain[synth] == UNITY_GAIN && s_last_sent_gain[synth] == UNITY_GAIN) continue;
+        send_gain(synth);
+        bitset_add(sent, synth);
+    }
+}
+
+static void resend_gains_a_patch_load_may_have_reset(const synth_bitset_t already_sent)
+{
+    uint8_t  resends = 0;
+    uint16_t visited;
+    for (visited = 0; visited < SYNTH_SLOT_COUNT && resends < PATCH_RESET_RESENDS_PER_FRAME; visited++) {
+        uint16_t synth = (uint16_t)((s_resend_cursor + visited) % SYNTH_SLOT_COUNT);
+        if (!bitset_has(s_synth_present, synth) || bitset_has(already_sent, synth)) continue;
+        if (s_synth_gain[synth] == UNITY_GAIN) continue;
+        send_gain(synth);
+        resends++;
+    }
+    s_resend_cursor = (uint16_t)((s_resend_cursor + visited) % SYNTH_SLOT_COUNT);
 }
 
 void mixer_service(void)
 {
-    fade_step();
+    advance_fades();
 
-    memset(s_present, 0, sizeof(s_present));
-    memset(s_want, 0, sizeof(s_want));
+    memset(s_synth_present, 0, sizeof(s_synth_present));
+    memset(s_synth_dirty, 0, sizeof(s_synth_dirty));
+    collect_track_synths();
+    collect_misc_synths();
+    clear_all_dirty();
 
-    /* Present synths and their factors; dirty sources request a push. */
-    uint8_t n = sequencer_core_get_num_layers();
-    if (n > MAX_LAYERS) n = MAX_LAYERS;
-    for (uint8_t L = 0; L < n; L++) {
-        uint8_t tracks = sequencer_core_get_layer_tracks(L);
-        if (tracks > SEQ_TRACKS) tracks = SEQ_TRACKS;
-        for (uint8_t t = 0; t < tracks; t++) {
-            bool dirty = ((s_layer_dirty >> L) & 1u) || ((s_track_dirty[L] >> t) & 1u);
-            note_synth(sequencer_core_get_track_synth(L, t), track_factor(L, t), dirty);
-        }
-    }
-    note_misc(MIX_MISC_ARP, SEQ_ARP_SYNTH, true);
-    bool drone_on = drone_get_enabled();
-    note_misc(MIX_MISC_DRONE, DRONE_SYNTH_MAIN, drone_on);
-    note_misc(MIX_MISC_DRONE, DRONE_SYNTH_SUB, drone_on && drone_get_sub_enabled());
-    note_misc(MIX_MISC_LIVE, LIVE_SYNTH, live_ready());
-    for (uint8_t c = 0; c < CLIP_SLOT_COUNT; c++) {
-        note_misc((uint8_t)(MIX_MISC_CLIP0 + c), (uint8_t)(CLIP_SYNTH_BASE + c),
-                  clip_player_slot_state(c) == CLIP_SLOT_LOADED);
-    }
-    /* A dirty source that is not present is dropped: it is brought to its
-     * gain by the presence edge once it appears. */
-    s_layer_dirty = 0;
-    memset(s_track_dirty, 0, sizeof(s_track_dirty));
-    s_misc_dirty = 0;
-
-    /* Steps 1 and 2: dirty sources and presence edges. A synth at unity
-     * whose last mixer factor was unity already sits at AMY's own value. */
-    uint8_t pushed[SYNTH_BYTES];
-    memset(pushed, 0, sizeof(pushed));
-    for (uint16_t s = 1; s < SYNTH_SLOT_COUNT; s++) {
-        if (!bit_get(s_present, s)) continue;
-        if (!bit_get(s_want, s) && bit_get(s_present_last, s)) continue;
-        float f = s_factor[s];
-        if (f == 1.0f && s_sent[s] == 1.0f) continue;
-        synth_level_set_mix((uint8_t)s, f);
-        s_sent[s] = f;
-        bit_set(pushed, s);
-    }
-    memcpy(s_present_last, s_present, sizeof(s_present_last));
-
-    /* Step 3: re-send sub-unity present synths round robin, re-establishing
-     * a level a patch load reset to unity. */
-    uint8_t  sent = 0;
-    uint16_t i;
-    for (i = 0; i < SYNTH_SLOT_COUNT && sent < MIXER_REASSERT_PER_FRAME; i++) {
-        uint16_t s = (uint16_t)((s_rr + i) % SYNTH_SLOT_COUNT);
-        if (!bit_get(s_present, s) || bit_get(pushed, s) || s_factor[s] == 1.0f) continue;
-        synth_level_set_mix((uint8_t)s, s_factor[s]);
-        s_sent[s] = s_factor[s];
-        sent++;
-    }
-    s_rr = (uint16_t)((s_rr + i) % SYNTH_SLOT_COUNT);
+    synth_bitset_t sent = { 0 };
+    send_changed_gains(sent);
+    memcpy(s_synth_present_last_frame, s_synth_present, sizeof(s_synth_present_last_frame));
+    resend_gains_a_patch_load_may_have_reset(sent);
 }
 
-void mixer_on_layer_added(uint8_t idx)
+void mixer_on_layer_added(uint8_t layer)
 {
-    if (idx >= MAX_LAYERS) return;
-    layer_defaults(idx);
-    fade_clear_layer(idx);
-    link_clear_layer(idx);
-    s_layer_dirty |= (uint8_t)(1u << idx);
+    if (layer >= SEQ_MAX_LAYERS) return;
+    reset_layer_levels_and_mutes(layer);
+    reset_layer_fades(layer);
+    clear_layer_links(layer);
+    mask_add(&s_dirty_layers, layer);
 }
 
-void mixer_on_layer_deleted(uint8_t idx)
+static void copy_fades_and_links(int to, int from, size_t count)
 {
-    if (idx >= MAX_LAYERS) return;
-    for (uint8_t L = idx; L + 1u < MAX_LAYERS; L++) {
-        s_mix.layer_pos[L] = s_mix.layer_pos[L + 1u];
-        memcpy(s_mix.track_pos[L], s_mix.track_pos[L + 1u], sizeof(s_mix.track_pos[L]));
-        s_mix.track_mute[L] = s_mix.track_mute[L + 1u];
-        s_fade[FADE_LAYER0 + L]        = s_fade[FADE_LAYER0 + L + 1];
-        s_restore_pos[FADE_LAYER0 + L] = s_restore_pos[FADE_LAYER0 + L + 1];
-        s_link[FADE_LAYER0 + L]        = s_link[FADE_LAYER0 + L + 1];
-        memcpy(&s_fade[FADE_TRACK0 + L * SEQ_TRACKS], &s_fade[FADE_TRACK0 + (L + 1) * SEQ_TRACKS],
-               SEQ_TRACKS * sizeof(s_fade[0]));
-        memcpy(&s_restore_pos[FADE_TRACK0 + L * SEQ_TRACKS],
-               &s_restore_pos[FADE_TRACK0 + (L + 1) * SEQ_TRACKS], SEQ_TRACKS);
-        memcpy(&s_link[FADE_TRACK0 + L * SEQ_TRACKS],
-               &s_link[FADE_TRACK0 + (L + 1) * SEQ_TRACKS], SEQ_TRACKS);
+    memcpy(&s_fade[to], &s_fade[from], count * sizeof(s_fade[0]));
+    memcpy(&s_pos_before_fade_out[to], &s_pos_before_fade_out[from], count);
+    memcpy(&s_link_group[to], &s_link_group[from], count);
+}
+
+static void copy_layer_except_layer_mute(uint8_t to, uint8_t from)
+{
+    s_mix.layer_pos[to] = s_mix.layer_pos[from];
+    memcpy(s_mix.track_pos[to], s_mix.track_pos[from], sizeof(s_mix.track_pos[to]));
+    s_mix.track_mute[to] = s_mix.track_mute[from];
+    copy_fades_and_links(layer_index(to), layer_index(from), 1);
+    copy_fades_and_links(track_index(to, 0), track_index(from, 0), SEQ_MAX_TRACKS);
+}
+
+void mixer_on_layer_deleted(uint8_t deleted)
+{
+    if (deleted >= SEQ_MAX_LAYERS) return;
+    const uint8_t last = SEQ_MAX_LAYERS - 1;
+    for (uint8_t layer = deleted; layer < last; layer++) {
+        copy_layer_except_layer_mute(layer, (uint8_t)(layer + 1u));
     }
-    uint8_t below = (uint8_t)(s_mix.layer_mute & ((1u << idx) - 1u));
-    uint8_t above = (uint8_t)((s_mix.layer_mute >> (idx + 1u)) << idx);
-    s_mix.layer_mute = (uint8_t)(below | above);
-    layer_defaults(MAX_LAYERS - 1u);
-    fade_clear_layer(MAX_LAYERS - 1u);
-    link_clear_layer(MAX_LAYERS - 1u);
-    s_layer_dirty |= (uint8_t)(LAYER_MASK & ~((1u << idx) - 1u));
+    s_mix.layer_mute = mask_with_bit_removed(s_mix.layer_mute, deleted);
+    reset_layer_levels_and_mutes(last);
+    reset_layer_fades(last);
+    clear_layer_links(last);
+    for (uint8_t layer = deleted; layer < SEQ_MAX_LAYERS; layer++) mask_add(&s_dirty_layers, layer);
 }
 
 void mixer_export(mixer_snapshot_t *out)
 {
     if (!out) return;
-    *out = s_mix;
-    out->master_link = s_link[0];
-    memcpy(out->layer_link, &s_link[FADE_LAYER0], sizeof(out->layer_link));
-    memcpy(out->track_link, &s_link[FADE_TRACK0], sizeof(out->track_link));
-    memcpy(out->misc_link, &s_link[FADE_MISC0], sizeof(out->misc_link));
-    out->master_back = s_restore_pos[0];
-    memcpy(out->layer_back, &s_restore_pos[FADE_LAYER0], sizeof(out->layer_back));
-    memcpy(out->track_back, &s_restore_pos[FADE_TRACK0], sizeof(out->track_back));
-    memcpy(out->misc_back, &s_restore_pos[FADE_MISC0], sizeof(out->misc_back));
+    out->levels = s_mix;
+    out->master_link = s_link_group[SRC_INDEX_MASTER];
+    memcpy(out->layer_link, &s_link_group[SRC_INDEX_FIRST_LAYER], sizeof(out->layer_link));
+    memcpy(out->track_link, &s_link_group[SRC_INDEX_FIRST_TRACK], sizeof(out->track_link));
+    memcpy(out->misc_link, &s_link_group[SRC_INDEX_FIRST_MISC], sizeof(out->misc_link));
+    out->master_pos_before_fade_out = s_pos_before_fade_out[SRC_INDEX_MASTER];
+    memcpy(out->layer_pos_before_fade_out, &s_pos_before_fade_out[SRC_INDEX_FIRST_LAYER],
+           sizeof(out->layer_pos_before_fade_out));
+    memcpy(out->track_pos_before_fade_out, &s_pos_before_fade_out[SRC_INDEX_FIRST_TRACK],
+           sizeof(out->track_pos_before_fade_out));
+    memcpy(out->misc_pos_before_fade_out, &s_pos_before_fade_out[SRC_INDEX_FIRST_MISC],
+           sizeof(out->misc_pos_before_fade_out));
 }
 
-static uint8_t clamp_link(uint8_t g)
+static void import_link_and_stop_fade(int index, uint8_t link_group, uint8_t pos_before_fade_out)
 {
-    return (g > MIXER_LINK_COUNT) ? (uint8_t)MIXER_LINK_COUNT : g;
+    s_fade[index].active         = 0;
+    s_link_group[index]          = clamp_link_group(link_group);
+    s_pos_before_fade_out[index] = clamp_pos(pos_before_fade_out);
 }
 
-/* Layer L and its tracks from the snapshot, their fades cancelled; a layer at
- * or past the live count n goes back to defaults. */
-static void import_layer(const mixer_snapshot_t *in, uint8_t L, uint8_t n)
+static void import_layer(const mixer_snapshot_t *in, uint8_t layer)
 {
-    fade_clear_layer(L);
-    if (L >= n) {
-        layer_defaults(L);
-        link_clear_layer(L);
-        return;
-    }
-    uint8_t b = (uint8_t)(1u << L);
-    s_mix.layer_pos[L] = clamp_pos(in->layer_pos[L]);
-    s_mix.layer_mute = (in->layer_mute & b) ? (uint8_t)(s_mix.layer_mute | b)
-                                            : (uint8_t)(s_mix.layer_mute & ~b);
-    s_mix.track_mute[L] = (uint8_t)(in->track_mute[L] & TRACK_MASK);
-    s_link[FADE_LAYER0 + L]        = clamp_link(in->layer_link[L]);
-    s_restore_pos[FADE_LAYER0 + L] = clamp_pos(in->layer_back[L]);
-    for (uint8_t t = 0; t < SEQ_TRACKS; t++) {
-        int i = FADE_TRACK0 + L * SEQ_TRACKS + t;
-        s_mix.track_pos[L][t] = clamp_pos(in->track_pos[L][t]);
-        s_link[i]             = clamp_link(in->track_link[L][t]);
-        s_restore_pos[i]      = clamp_pos(in->track_back[L][t]);
+    s_mix.layer_pos[layer] = clamp_pos(in->levels.layer_pos[layer]);
+    mask_assign(&s_mix.layer_mute, layer, mask_has(in->levels.layer_mute, layer));
+    s_mix.track_mute[layer] = (uint8_t)(in->levels.track_mute[layer] & ALL_TRACKS_MASK);
+    import_link_and_stop_fade(layer_index(layer), in->layer_link[layer],
+                              in->layer_pos_before_fade_out[layer]);
+    for (uint8_t track = 0; track < SEQ_MAX_TRACKS; track++) {
+        s_mix.track_pos[layer][track] = clamp_pos(in->levels.track_pos[layer][track]);
+        import_link_and_stop_fade(track_index(layer, track), in->track_link[layer][track],
+                                  in->track_pos_before_fade_out[layer][track]);
     }
 }
 
-/* Misc source k from the snapshot, its fade cancelled. */
-static void import_misc(const mixer_snapshot_t *in, uint8_t k)
+static void import_existing_layers_reset_others(const mixer_snapshot_t *in)
 {
-    uint8_t b = (uint8_t)(1u << k);
-    fade_clear(FADE_MISC0 + k);
-    s_mix.misc_pos[k] = clamp_pos(in->misc_pos[k]);
-    s_mix.misc_mute = (in->misc_mute & b) ? (uint8_t)(s_mix.misc_mute | b)
-                                          : (uint8_t)(s_mix.misc_mute & ~b);
-    s_link[FADE_MISC0 + k]        = clamp_link(in->misc_link[k]);
-    s_restore_pos[FADE_MISC0 + k] = clamp_pos(in->misc_back[k]);
+    uint8_t layer_count = sequencer_core_get_num_layers();
+    for (uint8_t layer = 0; layer < SEQ_MAX_LAYERS; layer++) {
+        if (layer < layer_count) {
+            import_layer(in, layer);
+        } else {
+            reset_layer_levels_and_mutes(layer);
+            reset_layer_fades(layer);
+            clear_layer_links(layer);
+        }
+    }
+}
+
+static void import_misc(const mixer_snapshot_t *in, uint8_t misc)
+{
+    s_mix.misc_pos[misc] = clamp_pos(in->levels.misc_pos[misc]);
+    mask_assign(&s_mix.misc_mute, misc, mask_has(in->levels.misc_mute, misc));
+    import_link_and_stop_fade(SRC_INDEX_FIRST_MISC + misc, in->misc_link[misc],
+                              in->misc_pos_before_fade_out[misc]);
 }
 
 void mixer_import(const mixer_snapshot_t *in)
 {
     if (!in) return;
-    uint8_t n = sequencer_core_get_num_layers();
-    for (uint8_t L = 0; L < MAX_LAYERS; L++) import_layer(in, L, n);
-    for (uint8_t k = 0; k < MIX_MISC_COUNT; k++) import_misc(in, k);
-    fade_clear(0);
-    s_link[0]        = clamp_link(in->master_link);
-    s_restore_pos[0] = clamp_pos(in->master_back);
-    mixer_set_fade_bars_idx(in->fade_bars_idx);
+    import_existing_layers_reset_others(in);
+    for (uint8_t misc = 0; misc < MIX_MISC_COUNT; misc++) import_misc(in, misc);
+    import_link_and_stop_fade(SRC_INDEX_MASTER, in->master_link, in->master_pos_before_fade_out);
+    mixer_set_fade_bars_idx(in->levels.fade_bars_idx);
     mark_all_dirty();
 }
 
-void mixer_import_sources(const mixer_snapshot_t *in)
+void mixer_import_bounced_sources(const mixer_snapshot_t *in)
 {
     if (!in) return;
-    uint8_t n = sequencer_core_get_num_layers();
-    for (uint8_t L = 0; L < MAX_LAYERS; L++) import_layer(in, L, n);
+    import_existing_layers_reset_others(in);
     import_misc(in, MIX_MISC_ARP);
     import_misc(in, MIX_MISC_DRONE);
-    s_layer_dirty = LAYER_MASK;
-    s_misc_dirty |= (uint8_t)((1u << MIX_MISC_ARP) | (1u << MIX_MISC_DRONE));
+    s_dirty_layers = ALL_LAYERS_MASK;
+    mask_add(&s_dirty_misc, MIX_MISC_ARP);
+    mask_add(&s_dirty_misc, MIX_MISC_DRONE);
 }

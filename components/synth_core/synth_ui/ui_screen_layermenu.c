@@ -1,554 +1,552 @@
 #include "synth_ui/synth_ui_internal.h"
 #include "synth_ui.h"
+#include "synth_ui/ui_turn.h"
 #include "sequencer_core.h"
-#include "amy.h"               /* AMY_SEQUENCER_PPQ behind SEQ_TICKS_PER_STEP */
-#include "seq_core_config.h"   /* SEQ_MELODIC_PORTAMENTO_MAX_MS, SEQ_SWING_* */
+#include "amy.h"
+#include "seq_core_config.h"
 #include "seq_clamp.h"
 #include <math.h>
 #include <stdio.h>
 
-/* ════════════════════════════════════════════════════════════════════════
- *  LAYER SUBMENU PAGE
- * ════════════════════════════════════════════════════════════════════════
- * Everything that belongs to ONE layer, on one page. First the Track selector
- * and the per-track block it drives (level/key/follow/mute/solo, frame,
- * the Unison/PCM dives; Follow: the row's progression follow mode,
- * sequencer_core_set_track_follow), then the layer-wide rows: step count,
- * swing, the melodic patch scope, the note controls (gate/glide/groove), the
- * manual chord. Reached from the `Layer >` dive
- * row on the main menu; page state and input routing live in ui_screen_menu.c,
- * this file only builds the rows and applies clicks and encoder edits.
- *
- * The layer is always seq_state.active_layer_idx - the one the grid shows -
- * so there is no layer selector to keep in sync. The Track row is the grid's
- * own selected track (seq_state.selected_track): it picks which row
- * Level/Key/Follow/Repeat/Mute/Solo/Frame and the two sub-pages edit, and
- * leaving the menu lands the grid cursor on that row. Level is that row's
- * amp trim (sequencer_core_set_melodic_amp_scale), on every layer type. Key,
- * melodic layers only, is its filter key tracking (seq_filter_t.key_track),
- * written back through sequencer_core_set_melodic_filter.
- *
- * Two dive rows sit above Back: `Unison >` on a melodic layer and `PCM >` on
- * the drum layer while the drum engine is PCM (sub-pages in
- * ui_screen_layer_sub.c). Frame, above them, is the wavetable frame position
- * of the Track row's track ("Auto" or 0..63, sequencer_core.h "Melodic
- * per-track wavetable frame"), shown only while that track plays a wavetable
- * patch; like Unison it follows the patch scope: LAYER scope writes every
- * track, TRACK scope the one track.
- *
- * Drum layer: the melodic-only rows render "--" and their edits no-op, so the
- * page is always safe to open. ClrSolo exists only while something is soloed;
- * it and the dive rows are what make the row list dynamic. Row ids
- * (layer_item_id_t) are in synth_ui_internal.h, so the page router can land
- * on a row by id.
- *
- * The page's entries (s_lm_kind): the sequencer layer described above, the
- * arp ("ARP"), the drop's focused synth ("DROP"/"SUB"), the live-play voice
- * ("LIVE") and the drone ("DRONE"). The voice entries show only
- * their per-voice rows, the Unison dive among them - on the drone that dive and
- * Back alone; Level, Key, Mute, Solo, Gate and Glide here and the Unison
- * sub-page read and write through ui_voice_target.h on every entry. */
+#define PERCENT_PER_DETENT       5
+#define PITCH_CLASSES            12
 
-static menu_item_view_t s_lm_items[LM_COUNT];
-static voice_target_kind_t s_lm_kind = VT_MELODIC;
+typedef struct {
+    uint8_t count;
+    uint8_t ids[LM_COUNT];
+} visible_rows_t;
 
-void layermenu_menu_set_kind(voice_target_kind_t kind)
-{
-    s_lm_kind = kind;
-}
+typedef struct {
+    bool         enabled;
+    uint8_t      root;
+    chord_type_t type;
+} layer_chord_t;
 
-voice_target_kind_t layermenu_menu_kind(void)
-{
-    return s_lm_kind;
-}
+static menu_item_view_t    s_items[LM_COUNT];
+static voice_target_kind_t s_target = VT_SELECTED_TRACK;
 
-/* Swing detents are engine ticks, not swing_pct points: pct values that floor
- * to the same tick play identically, so each detent lands on its tick's
- * smallest pct. */
-uint8_t ui_swing_step(uint8_t swing_pct, int dir)
-{
-    int t = (int)SEQ_SWING_TICKS(swing_pct) + dir;
-    t = SEQ_CLAMP_INT(t, 0, (int)SEQ_SWING_TICKS(SEQ_SWING_MAX));
-    return SEQ_SWING_PCT_FOR_TICKS(t);
-}
+static const char *const ROW_LABELS[] = {
+    [LM_TRACK]       = "Track",
+    [LM_LEVEL]       = "Level",
+    [LM_KEYTRACK]    = "Key",
+    [LM_FOLLOW]      = "Follow",
+    [LM_MUTE]        = "Mute",
+    [LM_SOLO]        = "Solo",
+    [LM_CLEAR_SOLOS] = "ClrSolo",
+    [LM_FRAME]       = "Frame",
+    [LM_UNISON]      = "Unison",
+    [LM_PCM]         = "PCM",
+    [LM_STEPS]       = "Steps",
+    [LM_SWING]       = "Swing",
+    [LM_PATCH_SCOPE] = "Patch",
+    [LM_GATE]        = "Gate",
+    [LM_GLIDE]       = "Glide",
+    [LM_GROOVE]      = "Groove",
+    [LM_CHORD]       = "Chord",
+    [LM_ROOT]        = "Root",
+    [LM_TYPE]        = "Type",
+    [LM_BACK]        = "< Back",
+};
+_Static_assert(sizeof(ROW_LABELS) / sizeof(ROW_LABELS[0]) == LM_COUNT, "one label per row");
 
-/* The long/short ratio of a 16th pair (MPC convention), not the stored
- * percent-of-a-step: 50 is straight, 67T is triplet swing. */
-void ui_swing_format(char *buf, size_t len, uint8_t swing_pct)
-{
-    uint32_t t = SEQ_SWING_TICKS(swing_pct);
-    unsigned ratio = (unsigned)((100u * (SEQ_TICKS_PER_STEP + t) + SEQ_TICKS_PER_STEP - 1u)
-                                / (2u * SEQ_TICKS_PER_STEP));
-    snprintf(buf, len, (3u * t == SEQ_TICKS_PER_STEP) ? "%uT" : "%u%%", ratio);
-}
+static const char *const FOLLOW_NAMES[SEQ_FOLLOW_COUNT] = {
+    [SEQ_FOLLOW_CHORD] = "CHORD",
+    [SEQ_FOLLOW_ROOT]  = "ROOT",
+    [SEQ_FOLLOW_OFF]   = "OFF",
+};
 
-/* Rows the active layer has; the Track row wraps inside them. */
-static uint8_t layermenu_num_tracks(void)
-{
-    uint8_t li = seq_state.active_layer_idx;
-    if (li >= seq_state.num_layers) return SEQ_TRACKS_DEFAULT;
-    return seq_state.layers[li].num_tracks;
-}
-
-/* Active layer index if it is melodic, else 0xFF (nothing to edit). */
-static uint8_t layermenu_active_melodic_layer(void)
-{
-    uint8_t li = seq_state.active_layer_idx;
-    if (li >= seq_state.num_layers) return 0xFF;
-    if (seq_state.layers[li].type != SEQ_LAYER_MELODIC) return 0xFF;
-    return li;
-}
-
-/* The rows the cursor can land on, in navigation order. ClrSolo comes and goes
- * with the global solo state and the dive rows with the layer type and drum
- * engine, so the visible list is built per frame rather than indexed as a
- * fixed range. Returns the count; `rows` holds LM_COUNT. */
-static uint8_t lm_row_list(uint8_t *rows)
-{
-    if (s_lm_kind != VT_MELODIC) {
-        /* Per-voice rows only, in enum order. */
-        static const uint8_t arp_rows[]  = { LM_LEVEL, LM_KEYTRACK, LM_MUTE, LM_SOLO,
-                                             LM_CLRSOLO, LM_UNISON, LM_GATE, LM_GLIDE,
-                                             LM_BACK };
-        static const uint8_t live_rows[] = { LM_LEVEL, LM_KEYTRACK, LM_UNISON, LM_GLIDE,
-                                             LM_BACK };
-        static const uint8_t drone_rows[] = { LM_UNISON, LM_BACK };
-        /* The drop's focused synth takes the arp's rows. */
-        const uint8_t *src = arp_rows;
-        uint8_t        cnt = (uint8_t)sizeof(arp_rows);
-        if (s_lm_kind == VT_LIVE) {
-            src = live_rows;
-            cnt = (uint8_t)sizeof(live_rows);
-        } else if (s_lm_kind == VT_DRONE) {
-            src = drone_rows;
-            cnt = (uint8_t)sizeof(drone_rows);
-        }
-        uint8_t n = 0;
-        for (uint8_t i = 0; i < cnt; i++) {
-            if (src[i] == LM_CLRSOLO && !sequencer_core_any_solo()) continue;
-            rows[n++] = src[i];
-        }
-        return n;
-    }
-    uint8_t li  = seq_state.active_layer_idx;
-    bool    mel = (layermenu_active_melodic_layer() != 0xFF);
-    bool    pcm = li < seq_state.num_layers &&
-                  seq_state.layers[li].type == SEQ_LAYER_DRUM &&
-                  sequencer_core_get_drum_engine() == SEQ_DRUM_PCM;
-    bool    wt  = mel && sequencer_core_is_wavetable_patch(
-                         sequencer_core_get_melodic_track_patch(li, seq_state.selected_track));
-    uint8_t n = 0;
-    for (uint8_t id = 0; id < LM_COUNT; id++) {
-        if (id == LM_CLRSOLO && !sequencer_core_any_solo()) continue;
-        if (id == LM_FRAME && !wt) continue;
-        if ((id == LM_UNISON || id == LM_KEYTRACK) && !mel) continue;
-        if (id == LM_PCM && !pcm) continue;
-        rows[n++] = id;
-    }
-    return n;
-}
-
-/* Row id under a visible-list index, or LM_COUNT when out of range. */
-static uint8_t lm_row_at(uint8_t idx)
-{
-    uint8_t rows[LM_COUNT];
-    uint8_t n = lm_row_list(rows);
-    return (idx < n) ? rows[idx] : (uint8_t)LM_COUNT;
-}
-
-void layermenu_menu_reset(void)
-{
-    if (s_lm_kind != VT_MELODIC) return;
-    if (seq_state.selected_track >= layermenu_num_tracks()) seq_state.selected_track = 0;
-}
-
-/* Pull the shared menu cursor back into the visible list after ClrSolo has
- * disappeared under it. Input-handler side only - the build path must stay
- * side-effect-free. */
-void layermenu_menu_clamp_cursor(void)
-{
-    uint8_t n = layermenu_menu_item_count();
-    if (seq_state.menu_cursor >= n) seq_state.menu_cursor = (uint8_t)(n - 1u);
-}
-
-uint8_t layermenu_menu_row_index(uint8_t id)
-{
-    uint8_t rows[LM_COUNT];
-    uint8_t n = lm_row_list(rows);
-    for (uint8_t i = 0; i < n; i++) {
-        if (rows[i] == id) return i;
-    }
-    return 0xFF;
-}
-
-uint8_t layermenu_menu_track(void)
-{
-    return seq_state.selected_track;
-}
-
-uint8_t layermenu_menu_item_count(void)
-{
-    uint8_t rows[LM_COUNT];
-    return lm_row_list(rows);
-}
-
-const char *layermenu_menu_title(void)
-{
-    /* Names the layer always, even at "L1/1", so it stays discoverable that
-     * every layer carries its own set of these values. */
-    const char *vt = vt_title(s_lm_kind);
-    if (vt) return vt;
-    static char s_title[28];
-    snprintf(s_title, sizeof(s_title), "LAYER  L%u/%u  T%u",
-             (unsigned)(seq_state.active_layer_idx + 1u),
-             (unsigned)seq_state.num_layers,
-             (unsigned)(seq_state.selected_track + 1u));
-    return s_title;
-}
-
-const menu_item_view_t *layermenu_menu_build_items(void)
-{
-    uint8_t rows[LM_COUNT];
-    uint8_t n  = lm_row_list(rows);
-    uint8_t li = seq_state.active_layer_idx;
-    uint8_t mel = layermenu_active_melodic_layer();
-    uint8_t tr = seq_state.selected_track;
-
-    bool chord_mode = false; uint8_t chord_root = 0; chord_type_t ct = CHORD_MAJ;
-    if (mel != 0xFF) sequencer_core_get_layer_chord(mel, &chord_mode, &chord_root, &ct);
-    bool chord_locked = sequencer_core_progression_get_enabled();
-
-    for (uint8_t i = 0; i < n; i++) {
-        menu_item_view_t *it = &s_lm_items[i];
-        it->value[0] = '\0';
-        switch (rows[i]) {
-        case LM_STEPS:
-            snprintf(it->label, MENU_LABEL_LEN, "Steps");
-            snprintf(it->value, MENU_VALUE_LEN, "%u",
-                     (unsigned)seq_state.layers[li].num_steps);
-            break;
-        case LM_SWING:
-            snprintf(it->label, MENU_LABEL_LEN, "Swing");
-            ui_swing_format(it->value, MENU_VALUE_LEN, sequencer_core_get_layer_swing(li));
-            break;
-        case LM_PATCH_SCOPE:
-            snprintf(it->label, MENU_LABEL_LEN, "Patch");
-            if (mel == 0xFF) snprintf(it->value, MENU_VALUE_LEN, "--");
-            else snprintf(it->value, MENU_VALUE_LEN, "%s",
-                          sequencer_core_get_patch_scope(mel) == SEQ_PATCH_SCOPE_TRACK
-                              ? "TRACK" : "LAYER");
-            break;
-        case LM_GATE: {
-            snprintf(it->label, MENU_LABEL_LEN, "Gate");
-            ui_gate_format(it->value, MENU_VALUE_LEN, vt_get_gate_pct(s_lm_kind));
-            break;
-        }
-        case LM_GLIDE:
-            snprintf(it->label, MENU_LABEL_LEN, "Glide");
-            if (s_lm_kind == VT_MELODIC && mel == 0xFF)
-                snprintf(it->value, MENU_VALUE_LEN, "--");
-            else snprintf(it->value, MENU_VALUE_LEN, "%ums",
-                          (unsigned)vt_get_glide_ms(s_lm_kind));
-            break;
-        case LM_GROOVE:
-            snprintf(it->label, MENU_LABEL_LEN, "Groove");
-            if (mel == 0xFF) snprintf(it->value, MENU_VALUE_LEN, "--");
-            else snprintf(it->value, MENU_VALUE_LEN, "%u%%",
-                          (unsigned)sequencer_core_get_melodic_groove_pct(mel));
-            break;
-        case LM_CHORD:
-            snprintf(it->label, MENU_LABEL_LEN, "Chord");
-            /* Read-only while the global progression drives harmony - show
-             * "(prog)" so edits don't silently no-op. */
-            if (mel == 0xFF)        snprintf(it->value, MENU_VALUE_LEN, "--");
-            else if (chord_locked)  snprintf(it->value, MENU_VALUE_LEN, "(prog)");
-            else snprintf(it->value, MENU_VALUE_LEN, "%s", chord_mode ? "ON" : "OFF");
-            break;
-        case LM_ROOT:
-            snprintf(it->label, MENU_LABEL_LEN, "Root");
-            if (mel == 0xFF || chord_locked) snprintf(it->value, MENU_VALUE_LEN, "--");
-            else snprintf(it->value, MENU_VALUE_LEN, "%s", chord_root_name(chord_root));
-            break;
-        case LM_TYPE:
-            snprintf(it->label, MENU_LABEL_LEN, "Type");
-            if (mel == 0xFF || chord_locked) snprintf(it->value, MENU_VALUE_LEN, "--");
-            else snprintf(it->value, MENU_VALUE_LEN, "%s", chord_type_name(ct));
-            break;
-        case LM_TRACK:
-            snprintf(it->label, MENU_LABEL_LEN, "Track");
-            snprintf(it->value, MENU_VALUE_LEN, "%u", (unsigned)(tr + 1u));
-            break;
-        case LM_LEVEL:
-            snprintf(it->label, MENU_LABEL_LEN, "Level");
-            snprintf(it->value, MENU_VALUE_LEN, "%u%%",
-                     (unsigned)lroundf(vt_get_level(s_lm_kind) * 100.0f));
-            break;
-        case LM_KEYTRACK: {
-            seq_filter_t f = {0};
-            vt_get_filter(s_lm_kind, &f);
-            snprintf(it->label, MENU_LABEL_LEN, "Key");
-            snprintf(it->value, MENU_VALUE_LEN, "%u%%",
-                     (unsigned)lroundf(f.key_track * 100.0f));
-            break;
-        }
-        case LM_FOLLOW: {
-            static const char *const follow_names[SEQ_FOLLOW_COUNT] = {
-                "CHORD", "ROOT", "OFF"
-            };
-            snprintf(it->label, MENU_LABEL_LEN, "Follow");
-            if (mel == 0xFF) snprintf(it->value, MENU_VALUE_LEN, "--");
-            else snprintf(it->value, MENU_VALUE_LEN, "%s",
-                          follow_names[sequencer_core_get_track_follow(mel, tr)]);
-            break;
-        }
-        case LM_MUTE:
-            snprintf(it->label, MENU_LABEL_LEN, "Mute");
-            snprintf(it->value, MENU_VALUE_LEN, "%s",
-                     vt_get_mute(s_lm_kind) ? "ON" : "OFF");
-            break;
-        case LM_SOLO:
-            snprintf(it->label, MENU_LABEL_LEN, "Solo");
-            snprintf(it->value, MENU_VALUE_LEN, "%s",
-                     vt_get_solo(s_lm_kind) ? "ON" : "OFF");
-            break;
-        case LM_CLRSOLO:
-            snprintf(it->label, MENU_LABEL_LEN, "ClrSolo");
-            break;
-        case LM_FRAME: {
-            uint8_t v = sequencer_core_get_track_wt_frame(mel, tr);
-            snprintf(it->label, MENU_LABEL_LEN, "Frame");
-            if (v == 0u) snprintf(it->value, MENU_VALUE_LEN, "Auto");
-            else         snprintf(it->value, MENU_VALUE_LEN, "%u", (unsigned)(v - 1u));
-            break;
-        }
-        case LM_UNISON:
-        case LM_PCM:
-            snprintf(it->label, MENU_LABEL_LEN, "%s",
-                     rows[i] == LM_UNISON ? "Unison" : "PCM");
-            snprintf(it->value, MENU_VALUE_LEN, ">");
-            break;
-        case LM_BACK:
-        default:
-            snprintf(it->label, MENU_LABEL_LEN, "< Back");
-            break;
-        }
-    }
-
-    return s_lm_items;
-}
-
-bool layermenu_menu_item_is_back(uint8_t idx)
-{
-    return lm_row_at(idx) == LM_BACK;
-}
-
-/* True for rows a turn can change on this layer: the "--" rows of a drum layer
- * and the progression-locked chord rows are inert. */
-static bool lm_row_is_editable(uint8_t row)
-{
-    if (s_lm_kind != VT_MELODIC) {
-        switch (row) {
-        case LM_LEVEL:
-        case LM_KEYTRACK:
-            return true;
-        case LM_MUTE:  return vt_has_mute(s_lm_kind);
-        case LM_SOLO:  return vt_has_solo(s_lm_kind);
-        case LM_GATE:  return vt_has_gate(s_lm_kind);
-        case LM_GLIDE: return vt_has_glide(s_lm_kind);
-        default:       return false;
-        }
-    }
-    bool mel = (layermenu_active_melodic_layer() != 0xFF);
-    switch (row) {
-    case LM_PATCH_SCOPE:
-    case LM_GLIDE:
-    case LM_GROOVE:
-    case LM_FOLLOW:
-    case LM_FRAME:
-    case LM_KEYTRACK:
-        return mel;
-    case LM_CHORD:
-    case LM_ROOT:
-    case LM_TYPE:
-        return mel && !sequencer_core_progression_get_enabled();
-    case LM_STEPS:
-    case LM_SWING:
-    case LM_GATE:
-    case LM_TRACK:
-    case LM_LEVEL:
-    case LM_MUTE:
-    case LM_SOLO:
-        return true;
-    default:
-        return false;   /* ClrSolo is an action, dive rows and Back are
-                           navigation */
-    }
-}
-
-/* Click ladder: ClrSolo fires on press and stays out of edit mode, every other
- * editable row toggles editing. Returns the new editing state. */
-bool layermenu_menu_handle_click(uint8_t idx)
-{
-    uint8_t row = lm_row_at(idx);
-    if (row == LM_CLRSOLO) {
-        /* The row vanishes with the last solo; the cursor then lands on Back,
-         * which sits at the same index. */
-        sequencer_core_clear_all_solos();
-        return false;
-    }
-    if (!lm_row_is_editable(row)) return false;
-    return !seq_state.menu_editing;
-}
-
-/* Gate detents: 5% steps up to one step (mirroring the arp GATE control), then
- * whole steps, then Hold. Ascending, so SEQ_GATE_HOLD sorts last. */
-static const uint16_t lm_gate_ladder[] = {
+static const uint16_t ASCENDING_GATE_DETENTS_PCT[] = {
     10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100,
     200, 300, 400, 600, 800, SEQ_GATE_HOLD
 };
+#define GATE_DETENT_COUNT \
+    ((int)(sizeof(ASCENDING_GATE_DETENTS_PCT) / sizeof(ASCENDING_GATE_DETENTS_PCT[0])))
 
-/* Next gate on the ladder in the turn direction, clamped at both ends. A value
- * between detents moves to the nearest detent on the turn's side. */
-uint16_t ui_gate_ladder_step(uint16_t pct, int dir)
+uint8_t ui_swing_step(uint8_t swing_pct, int dir)
 {
-    int n = (int)(sizeof(lm_gate_ladder) / sizeof(lm_gate_ladder[0]));
-    if (dir == 0) return pct;
+    int max_delay_ticks = (int)SEQ_SWING_TICKS(SEQ_SWING_PCT_MAX);
+    int delay_ticks     = (int)SEQ_SWING_TICKS(swing_pct) + dir;
+    return SEQ_SWING_PCT_FOR_TICKS(SEQ_CLAMP_INT(delay_ticks, 0, max_delay_ticks));
+}
+
+void ui_swing_format(char *buf, size_t len, uint8_t swing_pct)
+{
+    uint32_t delay_ticks      = SEQ_SWING_TICKS(swing_pct);
+    uint32_t long_step_ticks  = SEQ_TICKS_PER_STEP + delay_ticks;
+    uint32_t step_pair_ticks  = 2u * SEQ_TICKS_PER_STEP;
+    unsigned long_step_pct    = (unsigned)((100u * long_step_ticks + SEQ_TICKS_PER_STEP - 1u)
+                                           / step_pair_ticks);
+    bool     is_triplet_swing = 3u * delay_ticks == SEQ_TICKS_PER_STEP;
+    snprintf(buf, len, is_triplet_swing ? "%uT" : "%u%%", long_step_pct);
+}
+
+uint16_t ui_gate_ladder_step(uint16_t gate_pct, int dir)
+{
+    const uint16_t *detents = ASCENDING_GATE_DETENTS_PCT;
+    if (dir == 0) return gate_pct;
     if (dir > 0) {
-        for (int i = 0; i < n; i++) if (lm_gate_ladder[i] > pct) return lm_gate_ladder[i];
-        return lm_gate_ladder[n - 1];
+        for (int i = 0; i < GATE_DETENT_COUNT; i++) {
+            if (detents[i] > gate_pct) return detents[i];
+        }
+        return detents[GATE_DETENT_COUNT - 1];
     }
-    for (int i = n - 1; i >= 0; i--) if (lm_gate_ladder[i] < pct) return lm_gate_ladder[i];
-    return lm_gate_ladder[0];
+    for (int i = GATE_DETENT_COUNT - 1; i >= 0; i--) {
+        if (detents[i] < gate_pct) return detents[i];
+    }
+    return detents[0];
 }
 
 void ui_gate_format(char *buf, size_t len, uint16_t gate_pct)
 {
-    if (gate_pct == SEQ_GATE_HOLD) snprintf(buf, len, "Hold");
-    else if (gate_pct > 100u)      snprintf(buf, len, "%u st", (unsigned)(gate_pct / 100u));
-    else                           snprintf(buf, len, "%u%%", (unsigned)gate_pct);
+    if (gate_pct == SEQ_GATE_HOLD)
+        snprintf(buf, len, "Hold");
+    else if (gate_pct > GATE_FULL_STEP_PCT)
+        snprintf(buf, len, "%u st", (unsigned)(gate_pct / GATE_FULL_STEP_PCT));
+    else
+        snprintf(buf, len, "%u%%", (unsigned)gate_pct);
+}
+
+void layermenu_menu_set_voice_target(voice_target_kind_t kind)
+{
+    s_target = kind;
+}
+
+voice_target_kind_t layermenu_menu_voice_target(void)
+{
+    return s_target;
+}
+
+static bool on_melodic_layer(void)
+{
+    return vt_active_melodic_layer() != NO_MELODIC_LAYER;
+}
+
+static bool on_pcm_drum_layer(void)
+{
+    uint8_t layer = ui_state.active_layer_idx;
+    return layer < ui_state.num_layers &&
+           ui_state.layers[layer].type == SEQ_LAYER_DRUM &&
+           sequencer_core_get_drum_engine() == SEQ_DRUM_PCM;
+}
+
+static bool on_wavetable_track(void)
+{
+    uint8_t layer = vt_active_melodic_layer();
+    if (layer == NO_MELODIC_LAYER) return false;
+    return sequencer_core_is_wavetable_patch(
+        sequencer_core_get_melodic_track_patch(layer, ui_state.selected_track));
+}
+
+static uint8_t active_layer_track_count(void)
+{
+    uint8_t layer = ui_state.active_layer_idx;
+    if (layer >= ui_state.num_layers) return SEQ_TRACKS_DEFAULT;
+    return ui_state.layers[layer].num_tracks;
+}
+
+static layer_chord_t get_layer_chord(uint8_t layer)
+{
+    layer_chord_t chord = { .enabled = false, .root = 0, .type = CHORD_MAJ };
+    sequencer_core_get_layer_chord(layer, &chord.enabled, &chord.root, &chord.type);
+    return chord;
+}
+
+static bool row_is_visible(layer_item_id_t row)
+{
+    switch (row) {
+    case LM_BACK:        return true;
+    case LM_LEVEL:       return s_target != VT_DRONE;
+    case LM_KEYTRACK:    return s_target != VT_DRONE && vt_has_filter(s_target);
+    case LM_MUTE:        return vt_has_mute(s_target);
+    case LM_SOLO:        return vt_has_solo(s_target);
+    case LM_CLEAR_SOLOS: return vt_has_solo(s_target) && sequencer_core_any_solo();
+    case LM_UNISON:      return vt_has_unison(s_target);
+    case LM_GATE:        return vt_has_gate(s_target);
+    case LM_GLIDE:       return vt_has_glide(s_target);
+    case LM_FRAME:       return s_target == VT_SELECTED_TRACK && on_wavetable_track();
+    case LM_PCM:         return s_target == VT_SELECTED_TRACK && on_pcm_drum_layer();
+    default:             return s_target == VT_SELECTED_TRACK;
+    }
+}
+
+static visible_rows_t get_visible_rows(void)
+{
+    visible_rows_t rows = { .count = 0 };
+    for (uint8_t row = 0; row < LM_COUNT; row++) {
+        if (row_is_visible((layer_item_id_t)row)) rows.ids[rows.count++] = row;
+    }
+    return rows;
+}
+
+static layer_item_id_t visible_row_at(uint8_t idx)
+{
+    visible_rows_t rows = get_visible_rows();
+    return (idx < rows.count) ? (layer_item_id_t)rows.ids[idx] : LM_COUNT;
+}
+
+uint8_t layermenu_menu_row_index(uint8_t id)
+{
+    visible_rows_t rows = get_visible_rows();
+    for (uint8_t i = 0; i < rows.count; i++) {
+        if (rows.ids[i] == id) return i;
+    }
+    return LAYERMENU_ROW_NOT_VISIBLE;
+}
+
+uint8_t layermenu_menu_item_count(void)
+{
+    return get_visible_rows().count;
+}
+
+void layermenu_menu_clamp_selected_track(void)
+{
+    if (s_target != VT_SELECTED_TRACK) return;
+    if (ui_state.selected_track >= active_layer_track_count()) ui_state.selected_track = 0;
+}
+
+void layermenu_menu_clamp_cursor(void)
+{
+    uint8_t last_row = (uint8_t)(layermenu_menu_item_count() - 1u);
+    if (ui_state.menu_cursor > last_row) ui_state.menu_cursor = last_row;
+}
+
+const char *layermenu_menu_title(void)
+{
+    const char *voice_title = vt_title(s_target);
+    if (voice_title) return voice_title;
+    static char s_title[28];
+    snprintf(s_title, sizeof(s_title), "LAYER  L%u/%u  T%u",
+             (unsigned)(ui_state.active_layer_idx + 1u),
+             (unsigned)ui_state.num_layers,
+             (unsigned)(ui_state.selected_track + 1u));
+    return s_title;
+}
+
+static bool row_needs_melodic_layer(layer_item_id_t row)
+{
+    switch (row) {
+    case LM_FOLLOW:
+    case LM_PATCH_SCOPE:
+    case LM_GLIDE:
+    case LM_GROOVE:
+    case LM_CHORD:
+    case LM_ROOT:
+    case LM_TYPE:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool row_applies(layer_item_id_t row)
+{
+    return s_target != VT_SELECTED_TRACK || !row_needs_melodic_layer(row) || on_melodic_layer();
+}
+
+static bool row_is_editable(layer_item_id_t row)
+{
+    if (!row_applies(row)) return false;
+    switch (row) {
+    case LM_CHORD:
+    case LM_ROOT:
+    case LM_TYPE:
+        return !sequencer_core_progression_get_enabled();
+    case LM_CLEAR_SOLOS:
+    case LM_UNISON:
+    case LM_PCM:
+    case LM_BACK:
+    case LM_COUNT:
+        return false;
+    default:
+        return true;
+    }
+}
+
+static int fraction_to_percent(float fraction)
+{
+    return (int)lroundf(fraction * 100.0f);
+}
+
+static float percent_to_fraction(int percent)
+{
+    return (float)percent / 100.0f;
+}
+
+static void format_text(char *value, const char *text)
+{
+    snprintf(value, MENU_VALUE_LEN, "%s", text);
+}
+
+static void format_on_off(char *value, bool on)
+{
+    format_text(value, on ? "ON" : "OFF");
+}
+
+static void format_number(char *value, unsigned number)
+{
+    snprintf(value, MENU_VALUE_LEN, "%u", number);
+}
+
+static void format_percent(char *value, unsigned percent)
+{
+    snprintf(value, MENU_VALUE_LEN, "%u%%", percent);
+}
+
+static void format_key_tracking(char *value)
+{
+    seq_filter_t filter = {0};
+    vt_get_filter(s_target, &filter);
+    format_percent(value, (unsigned)fraction_to_percent(filter.key_track));
+}
+
+static void format_wavetable_frame(char *value, uint8_t setting)
+{
+    if (setting == SEQ_WT_FRAME_UNSET) format_text(value, "Auto");
+    else                                  format_number(value, setting - SEQ_WT_FRAME_FIRST);
+}
+
+static void format_chord_row(char *value, layer_item_id_t row, uint8_t layer)
+{
+    if (sequencer_core_progression_get_enabled()) {
+        format_text(value, row == LM_CHORD ? "(prog)" : "--");
+        return;
+    }
+    layer_chord_t chord = get_layer_chord(layer);
+    if (row == LM_CHORD)     format_on_off(value, chord.enabled);
+    else if (row == LM_ROOT) format_text(value, chord_root_name(chord.root));
+    else                     format_text(value, chord_type_name(chord.type));
+}
+
+static void format_row_value(char *value, layer_item_id_t row)
+{
+    uint8_t layer = ui_state.active_layer_idx;
+    uint8_t track = ui_state.selected_track;
+
+    if (!row_applies(row)) {
+        format_text(value, "--");
+        return;
+    }
+    switch (row) {
+    case LM_TRACK:
+        format_number(value, track + 1u);
+        break;
+    case LM_LEVEL:
+        format_percent(value, (unsigned)fraction_to_percent(vt_get_level(s_target)));
+        break;
+    case LM_KEYTRACK:
+        format_key_tracking(value);
+        break;
+    case LM_FOLLOW:
+        format_text(value, FOLLOW_NAMES[sequencer_core_get_track_follow(layer, track)]);
+        break;
+    case LM_MUTE:
+        format_on_off(value, vt_get_mute(s_target));
+        break;
+    case LM_SOLO:
+        format_on_off(value, vt_get_solo(s_target));
+        break;
+    case LM_FRAME:
+        format_wavetable_frame(value, sequencer_core_get_track_wt_frame(layer, track));
+        break;
+    case LM_UNISON:
+    case LM_PCM:
+        format_text(value, ">");
+        break;
+    case LM_STEPS:
+        format_number(value, ui_state.layers[layer].num_steps);
+        break;
+    case LM_SWING:
+        ui_swing_format(value, MENU_VALUE_LEN, sequencer_core_get_layer_swing_pct(layer));
+        break;
+    case LM_PATCH_SCOPE:
+        format_text(value, sequencer_core_get_patch_scope(layer) == SEQ_PATCH_SCOPE_TRACK
+                               ? "TRACK" : "LAYER");
+        break;
+    case LM_GATE:
+        ui_gate_format(value, MENU_VALUE_LEN, vt_get_gate_pct(s_target));
+        break;
+    case LM_GLIDE:
+        snprintf(value, MENU_VALUE_LEN, "%ums", (unsigned)vt_get_glide_ms(s_target));
+        break;
+    case LM_GROOVE:
+        format_percent(value, sequencer_core_get_melodic_groove_pct(layer));
+        break;
+    case LM_CHORD:
+    case LM_ROOT:
+    case LM_TYPE:
+        format_chord_row(value, row, layer);
+        break;
+    case LM_CLEAR_SOLOS:
+    case LM_BACK:
+    default:
+        format_text(value, "");
+        break;
+    }
+}
+
+const menu_item_view_t *layermenu_menu_build_items(void)
+{
+    visible_rows_t rows = get_visible_rows();
+    for (uint8_t i = 0; i < rows.count; i++) {
+        layer_item_id_t row = (layer_item_id_t)rows.ids[i];
+        snprintf(s_items[i].label, MENU_LABEL_LEN, "%s", ROW_LABELS[row]);
+        format_row_value(s_items[i].value, row);
+    }
+    return s_items;
+}
+
+bool layermenu_menu_item_is_back(uint8_t idx)
+{
+    return visible_row_at(idx) == LM_BACK;
+}
+
+bool layermenu_menu_handle_click(uint8_t idx)
+{
+    layer_item_id_t row = visible_row_at(idx);
+    if (row == LM_CLEAR_SOLOS) sequencer_core_clear_all_solos();
+    return row_is_editable(row) && !ui_state.menu_editing;
+}
+
+static int step_percent(int percent, int dir)
+{
+    return SEQ_CLAMP_INT(percent + dir * PERCENT_PER_DETENT, 0, 100);
+}
+
+static void step_selected_track(int dir)
+{
+    int count = active_layer_track_count();
+    int track = (int)ui_state.selected_track + dir;
+    if (track < 0)           track += count;
+    else if (track >= count) track -= count;
+    ui_state.selected_track = (uint8_t)track;
+}
+
+static void step_level(int dir)
+{
+    int percent = step_percent(fraction_to_percent(vt_get_level(s_target)), dir);
+    vt_set_level(s_target, percent_to_fraction(percent));
+}
+
+static void step_key_tracking(int dir)
+{
+    seq_filter_t filter;
+    if (!vt_get_filter(s_target, &filter)) return;
+    sequencer_core_filter_seed_default(&filter);
+    filter.key_track =
+        percent_to_fraction(step_percent(fraction_to_percent(filter.key_track), dir));
+    vt_set_filter(s_target, &filter);
+}
+
+static void step_follow(uint8_t layer, uint8_t track, int dir)
+{
+    int follow = ui_wrap_index((int)sequencer_core_get_track_follow(layer, track) + dir,
+                               SEQ_FOLLOW_COUNT);
+    sequencer_core_set_track_follow(layer, track, (seq_follow_t)follow);
+}
+
+static void step_wavetable_frame(uint8_t layer, uint8_t track, int dir)
+{
+    uint8_t setting = (uint8_t)SEQ_CLAMP_INT(
+        (int)sequencer_core_get_track_wt_frame(layer, track) + dir,
+        SEQ_WT_FRAME_UNSET, SEQ_WT_FRAME_LAST);
+    if (sequencer_core_get_patch_scope(layer) == SEQ_PATCH_SCOPE_TRACK)
+        sequencer_core_set_track_wt_frame(layer, track, setting);
+    else
+        sequencer_core_set_layer_wt_frame(layer, setting);
+}
+
+static void toggle_step_count(uint8_t layer)
+{
+    bool is_long = ui_state.layers[layer].num_steps == SEQ_MAX_STEPS;
+    synth_ui_set_layer_steps(layer, is_long ? SEQ_STEPS_DEFAULT : SEQ_MAX_STEPS);
+}
+
+static void step_swing(uint8_t layer, int dir)
+{
+    sequencer_core_set_layer_swing_pct(
+        layer, ui_swing_step(sequencer_core_get_layer_swing_pct(layer), dir));
+}
+
+static void toggle_patch_scope(uint8_t layer)
+{
+    bool is_per_track = sequencer_core_get_patch_scope(layer) == SEQ_PATCH_SCOPE_TRACK;
+    sequencer_core_set_patch_scope(layer, is_per_track ? SEQ_PATCH_SCOPE_LAYER
+                                                       : SEQ_PATCH_SCOPE_TRACK);
+}
+
+static void step_gate(int dir)
+{
+    uint16_t gate_pct = vt_get_gate_pct(s_target);
+    if (s_target == VT_SELECTED_TRACK)
+        gate_pct = ui_gate_ladder_step(gate_pct, dir);
+    else
+        gate_pct = (uint16_t)SEQ_CLAMP_INT((int)gate_pct + dir * PERCENT_PER_DETENT,
+                                           SEQ_GATE_PCT_MIN, GATE_FULL_STEP_PCT);
+    vt_set_gate_pct(s_target, gate_pct);
+}
+
+static void step_glide(int dir)
+{
+    int glide_ms = (int)vt_get_glide_ms(s_target) + dir;
+    vt_set_glide_ms(s_target, (uint16_t)(glide_ms < 0 ? 0 : glide_ms));
+}
+
+static void step_groove(uint8_t layer, int dir)
+{
+    int percent = step_percent(sequencer_core_get_melodic_groove_pct(layer), dir);
+    sequencer_core_set_melodic_groove_pct(layer, (uint8_t)percent);
+}
+
+static void toggle_chord(uint8_t layer)
+{
+    layer_chord_t chord = get_layer_chord(layer);
+    if (chord.enabled) sequencer_core_clear_layer_chord(layer);
+    else               sequencer_core_set_layer_chord(layer, chord.root, chord.type);
+}
+
+static void step_chord_root(uint8_t layer, int dir)
+{
+    layer_chord_t chord = get_layer_chord(layer);
+    if (!chord.enabled) return;
+    uint8_t root = (uint8_t)ui_wrap_index(chord.root + dir, PITCH_CLASSES);
+    sequencer_core_set_layer_chord(layer, root, chord.type);
+}
+
+static void step_chord_type(uint8_t layer, int dir)
+{
+    layer_chord_t chord = get_layer_chord(layer);
+    if (!chord.enabled) return;
+    sequencer_core_set_layer_chord(layer, chord.root,
+                                   chord_type_next_multi_note(chord.type, dir));
 }
 
 void layermenu_menu_edit_value(uint8_t idx, int delta)
 {
-    int dir = (delta > 0) ? 1 : (delta < 0 ? -1 : 0);
-    if (dir == 0) return;
+    if (delta == 0) return;
+    int             dir = (delta > 0) ? 1 : -1;
+    layer_item_id_t row = visible_row_at(idx);
+    if (!row_is_editable(row)) return;
 
-    uint8_t row = lm_row_at(idx);
-    if (!lm_row_is_editable(row)) return;
-
-    uint8_t li  = seq_state.active_layer_idx;
-    uint8_t mel = layermenu_active_melodic_layer();
-    uint8_t tr  = seq_state.selected_track;
+    uint8_t layer = ui_state.active_layer_idx;
+    uint8_t track = ui_state.selected_track;
 
     switch (row) {
-    case LM_STEPS:
-        synth_ui_set_layer_steps(li, (seq_state.layers[li].num_steps == SEQ_MAX_STEPS)
-                                     ? SEQ_STEPS : SEQ_MAX_STEPS);
-        break;
-    case LM_SWING:
-        sequencer_core_set_layer_swing(
-            li, ui_swing_step(sequencer_core_get_layer_swing(li), dir));
-        break;
-    case LM_PATCH_SCOPE:
-        sequencer_core_set_patch_scope(
-            mel, sequencer_core_get_patch_scope(mel) == SEQ_PATCH_SCOPE_TRACK
-                     ? (uint8_t)SEQ_PATCH_SCOPE_LAYER : (uint8_t)SEQ_PATCH_SCOPE_TRACK);
-        break;
-    case LM_GATE:
-        if (s_lm_kind == VT_ARP || s_lm_kind == VT_DROP) {
-            /* 5%/detent within 10..100, as the arp screen's GATE control. */
-            int v = SEQ_CLAMP_INT((int)vt_get_gate_pct(s_lm_kind) + dir * 5, 10, 100);
-            vt_set_gate_pct(s_lm_kind, (uint16_t)v);
-        } else {
-            vt_set_gate_pct(s_lm_kind, ui_gate_ladder_step(vt_get_gate_pct(s_lm_kind), dir));
-        }
-        break;
-    case LM_GLIDE: {
-        /* 1ms/detent, matching the arp glide resolution; the provider clamps
-         * to the target's ceiling. */
-        int v = (int)vt_get_glide_ms(s_lm_kind) + dir * 1;
-        if (v < 0) v = 0;
-        vt_set_glide_ms(s_lm_kind, (uint16_t)v);
-        break;
-    }
-    case LM_GROOVE: {
-        /* 5%/detent, matching GATE. */
-        int v = SEQ_CLAMP_INT(
-            (int)sequencer_core_get_melodic_groove_pct(mel) + dir * 5, 0, 100);
-        sequencer_core_set_melodic_groove_pct(mel, (uint8_t)v);
-        break;
-    }
-    case LM_CHORD: {
-        bool mode = false; uint8_t root = 0; chord_type_t ct = CHORD_MAJ;
-        sequencer_core_get_layer_chord(mel, &mode, &root, &ct);
-        if (mode) sequencer_core_progression_clear_layer_chord(mel);
-        else      sequencer_core_progression_set_layer_chord(mel, root, ct);
-        break;
-    }
-    case LM_ROOT:
-    case LM_TYPE: {
-        bool mode = false; uint8_t root = 0; chord_type_t ct = CHORD_MAJ;
-        sequencer_core_get_layer_chord(mel, &mode, &root, &ct);
-        if (!mode) break;
-        if (row == LM_ROOT) {
-            int nr = ((int)root + dir) % 12;
-            if (nr < 0) nr += 12;
-            root = (uint8_t)nr;
-        } else {
-            /* Real chords only - CHORD_OFF is a drone affordance. */
-            ct = chord_type_next_real(ct, dir);
-        }
-        sequencer_core_progression_set_layer_chord(mel, root, ct);
-        break;
-    }
-    case LM_TRACK: {
-        int n  = (int)layermenu_num_tracks();
-        int nt = (int)seq_state.selected_track + dir;
-        if (nt < 0) nt += n; else if (nt >= n) nt -= n;
-        seq_state.selected_track = (uint8_t)nt;
-        break;
-    }
-    case LM_LEVEL: {
-        /* 5%/detent, matching GATE; the setter re-emits the track. */
-        int v = SEQ_CLAMP_INT(
-            (int)lroundf(vt_get_level(s_lm_kind) * 100.0f) + dir * 5, 0, 100);
-        vt_set_level(s_lm_kind, (float)v / 100.0f);
-        break;
-    }
-    case LM_KEYTRACK: {
-        /* 5%/detent. The setter authors the filter and fans out to the rows
-         * sharing the voice block. */
-        seq_filter_t f;
-        if (!vt_get_filter(s_lm_kind, &f)) break;
-        sequencer_core_filter_seed_default(&f);
-        int v = SEQ_CLAMP_INT((int)lroundf(f.key_track * 100.0f) + dir * 5, 0, 100);
-        f.key_track = (float)v / 100.0f;
-        vt_set_filter(s_lm_kind, &f);
-        break;
-    }
-    case LM_FOLLOW: {
-        int f = ((int)sequencer_core_get_track_follow(mel, tr) + dir) % SEQ_FOLLOW_COUNT;
-        if (f < 0) f += SEQ_FOLLOW_COUNT;
-        sequencer_core_set_track_follow(mel, tr, (seq_follow_t)f);
-        break;
-    }
-    case LM_MUTE:
-        vt_set_mute(s_lm_kind, !vt_get_mute(s_lm_kind));
-        break;
-    case LM_SOLO:
-        vt_set_solo(s_lm_kind, !vt_get_solo(s_lm_kind));
-        break;
-    case LM_FRAME: {
-        /* One frame per detent; Auto (0) sits below frame 0 (stored 1). */
-        uint8_t v = (uint8_t)SEQ_CLAMP_INT(
-            (int)sequencer_core_get_track_wt_frame(mel, tr) + dir, 0, 64);
-        if (sequencer_core_get_patch_scope(mel) == SEQ_PATCH_SCOPE_TRACK)
-            sequencer_core_set_track_wt_frame(mel, tr, v);
-        else
-            sequencer_core_set_layer_wt_frame(mel, v);
-        break;
-    }
-    default:
-        break;
+    case LM_TRACK:       step_selected_track(dir);                          break;
+    case LM_LEVEL:       step_level(dir);                                   break;
+    case LM_KEYTRACK:    step_key_tracking(dir);                            break;
+    case LM_FOLLOW:      step_follow(layer, track, dir);                    break;
+    case LM_MUTE:        vt_set_mute(s_target, !vt_get_mute(s_target));     break;
+    case LM_SOLO:        vt_set_solo(s_target, !vt_get_solo(s_target));     break;
+    case LM_FRAME:       step_wavetable_frame(layer, track, dir);           break;
+    case LM_STEPS:       toggle_step_count(layer);                          break;
+    case LM_SWING:       step_swing(layer, dir);                            break;
+    case LM_PATCH_SCOPE: toggle_patch_scope(layer);                         break;
+    case LM_GATE:        step_gate(dir);                                    break;
+    case LM_GLIDE:       step_glide(dir);                                   break;
+    case LM_GROOVE:      step_groove(layer, dir);                           break;
+    case LM_CHORD:       toggle_chord(layer);                               break;
+    case LM_ROOT:        step_chord_root(layer, dir);                       break;
+    case LM_TYPE:        step_chord_type(layer, dir);                       break;
+    default:                                                                break;
     }
 }

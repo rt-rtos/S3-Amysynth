@@ -24,7 +24,7 @@ flowchart TD
         S1 --> S3["due deltas play"]
         S3 --> N["amy_render() + amy_fill_buffer()<br/>all DSP, synchronous"]
         N --> PB["post-block render ticks<br/>sampler, loop bounce, drum cache"]
-        PB --> D["usb_audio_write_stereo()"]
+        PB --> D["usb_audio_write_from_render_task()"]
     end
     subgraph Core0["Core 0 (everything else)"]
         F["synth_ui_task (prio 5, 10 ms wake, 50 ms frame)<br/>arp/drop/drone/LFO/progression + OLED"]
@@ -63,10 +63,10 @@ inline.
 | `encoder_task` (`main/main.c`) | `encoder_task` | 8192 | 5 | 0 | Rotary-encoder poll at 50 Hz; routes detents by active view. |
 | `button_handler_task` (`main/main.c`) | `button_task` | 8192 | 5 | 0 | Blocks on the button event queue; runs the full button dispatch (see SEQUENCER-ARCHITECTURE.md, Button Mapping). |
 | `amy_ingest_task` (`components/synth_core/amy_helpers.c`) | `amy_ingest` | 8192 | 5 | 0 | AMY event pump: drains queued `amy_event`s into `amy_add_event()` off the render path, urgent decorated-step trig jobs first. |
-| `encoder_init_task` (`main/main.c`) | `encoder_init_task` | 2048 | 5 | 0 | One-shot bring-up: encoder hardware, status LED, post-init heap report; self-deletes. |
+| `deferred_startup_task` (`main/main.c`) | `encoder_init_task` | 2048 | 5 | 0 | One-shot bring-up: encoder hardware, status LED, post-init heap report; self-deletes. |
 | `usb_mic_task` (`components/usb_device_uac/`, vendored) | `usb_mic_task` | 4096 | **9** | 0 | Ring consumer; feeds the USB mic endpoint. |
 | `tusb_device_task` (`components/usb_device_uac/`, vendored) | `TinyUSB` | 4096 | **9** | 0 | TinyUSB device stack: enumeration, control transfers, endpoint servicing. |
-| `reader_task` (`components/project_xfer/project_xfer_uart.c`) | `uart0_rx` | 6144 | 3 | 0 | UART0 line reader: `P>` lines go to the project-transfer protocol (`project_xfer.h`), every other line to the serial harness (`CONFIG_DEV_SERIAL_HARNESS`; dropped when it is off). A received project file is handed to `synth_ui_task` for the flash write. |
+| `reader_task` (`components/project_xfer/project_xfer_uart.c`) | `uart0_rx` | 6144 | 3 | 0 | UART0 line reader: `P>` lines go to the project-transfer protocol (`project_xfer.c`), every other line to the serial harness (`CONFIG_DEV_SERIAL_HARNESS`; dropped when it is off). A received project file is handed to `synth_ui_task` for the flash write. |
 | `status_led` (`components/status_led/`) | `status_led` | 3072 | **2** | 0 | Onboard WS2812 showing Core-1 render load (see the component README). |
 | `app_main` (IDF main task, `main/main.c`) | `main` | 8192 | 1 | 0 | Boot glue, then the idle loop: a heartbeat log line and `diag_report_all()` every `diag_report_interval_ms()` (5 s unless a profiling option sets its own period). Never returns. |
 
@@ -87,7 +87,7 @@ flowchart TD
     subgraph C0["Core 0 - priority ladder, highest first"]
         T["esp_timer (22)<br/>button callback delivery"]
         U["TinyUSB + usb_mic_task (9)<br/>USB device stack and ring consumer"]
-        P["application pool (5)<br/>synth_ui_task, encoder_task,<br/>button_handler_task, amy_ingest_task,<br/>encoder_init_task (one-shot)"]
+        P["application pool (5)<br/>synth_ui_task, encoder_task,<br/>button_handler_task, amy_ingest_task,<br/>deferred_startup_task (one-shot)"]
         X["uart0_rx (3)<br/>project transfer + harness lines"]
         LED["status_led (2)"]
         M["IDF main task (1)"]
@@ -120,7 +120,7 @@ Two properties are deliberate and worth knowing before touching this code:
   therefore the sequencer tempo ran 2.56 % fast. The code now derives the alarm
   period from `gptimer_get_resolution()`'s answer, so a non-exact request
   becomes a visible error instead of a silent detune.
-- **Strict 1:1 pacing.** If `render_clock_wait()` reports more than one elapsed
+- **Strict 1:1 pacing.** If `render_clock_wait_elapsed_periods()` reports more than one elapsed
   tick (the previous block overran), the loop still renders exactly one block
   and only counts the overrun. There is no catch-up backlog, so AMY's block
   counter - and everything slaved to it, including sequencer tempo - stays
@@ -134,10 +134,10 @@ sequenceDiagram
     participant Ring as 64 KB SPSC ring (PSRAM)
 
     ISR->>Task: vTaskNotifyGiveFromISR
-    Task->>Task: render_clock_wait() returns
+    Task->>Task: render_clock_wait_elapsed_periods() returns
     Task->>AMY: amy_update()
     AMY-->>Task: one 256-sample block
-    Task->>Ring: usb_audio_write_stereo()
+    Task->>Ring: usb_audio_write_from_render_task()
 ```
 
 An opt-in alternative backend (`CONFIG_RENDER_CLOCK_I2S_ENABLE`) paces the same
@@ -166,7 +166,7 @@ sequenceDiagram
     loop while sample clock >= next tick time
         Seq->>Seq: fire due sequence entries<br/>(parse stored wire messages)
         Seq->>App: external sequencer hook
-        Note over App: sequencer_core_service_tick()<br/>ratchets, probability, cond-trig
+        Note over App: sequencer_core_on_render_tick()<br/>ratchets, probability, cond-trig
     end
     Ex->>Ex: play this block's due deltas
     Ex-->>Task: amy_render() -> block out
@@ -181,7 +181,7 @@ Consequences of this shape:
   stored as raw wire-message strings and parsed only when they fire; the fire
   path copies the message out under AMY's lock and parses outside it. Firing
   cost lands inside the 5333 us block budget, which is why the app-side tick
-  hook (`sequencer_core_service_tick()` - the per-step ratchet/probability
+  hook (`sequencer_core_on_render_tick()` - the per-step ratchet/probability
   engine) confines itself to cheap decisions and enqueues real work elsewhere.
 - **The scan is proportional to what is scheduled.** Occupied entries are
   threaded through the table as a linked list sorted by tag, so a tick walks
@@ -197,10 +197,10 @@ Work that has no task of its own and rides one of the tasks above:
 | Runs on | Cadence | Work |
 |---|---|---|
 | render task, inside `amy_fill_buffer()` (after each bus's FX, before the mixdown), under `amy_render_lock` (`amy_queue_lock` released) | per block, once per active bus | `bus_dyn_bus_hook()` (installed as AMY's `amy_external_bus_postprocess_hook`, `bus_dyn.h`): keeps each bus block and dispatches at the block's last bus (below). The bounce capture `clip_bounce_bus_hook()` runs from it: while a loop bounce runs, it adds every source bus into the capture accumulator (`custompatches/clip_bounce.h`). |
-| render task, sequencer tick service | per due tick | Sequencer steps, the arp, the ball drop, ratchet trigs, chord one-shots and clip starts all reach AMY as tagged sequencer events (tag ranges in `seq_core_config.h`) and fire here; then `sequencer_core_service_tick()`. |
-| render task, after `amy_update()` returns (lock released), before the ring write | per block | `sample_rec_render_tick()` (PCM sampler, no-op unless a recording is armed), `clip_bounce_render_tick()` (moves the accumulator into the clip buffer, runs the clip player's deferred unloads and drift guard; no-op while idle), `drum_cache_render_service()`, and with `CONFIG_FILTER_SCOPE` `filter_scope_render_tick()`. |
+| render task, sequencer tick service | per due tick | Sequencer steps, the arp, the ball drop, ratchet trigs, chord one-shots and clip starts all reach AMY as tagged sequencer events (tag ranges in `seq_core_config.h`) and fire here; then `sequencer_core_on_render_tick()`. |
+| render task, after `amy_update()` returns (lock released), before the ring write | per block | `sample_rec_after_amy_update()` (PCM sampler, no-op unless a recording is armed), `clip_bounce_after_amy_update()` (moves the accumulator into the clip buffer, runs the clip player's deferred unloads and drift guard; no-op while idle), `drum_cache_count_down_unloads_after_amy_update()`, and with `CONFIG_FILTER_SCOPE` `filter_scope_measure_after_amy_update()`. |
 | `synth_ui_task`, every wake | 10 ms | `transport_stop_service()` (stop fade, cut ramp); with `CONFIG_SYNTH_CUSTOM_WT`, one slice of the custom wavetable rebuild (`wt_builder_service()`). |
-| `synth_ui_task`, frame (`ui_services()`, then `ui_render()`) | 50 ms | Absent-OLED re-probe; coalesced arp re-emit; ball drop re-simulation and re-emit (`drop_core_service()`); drone rebuilds; the software LFO steppers; `lfo_bank_service()` (bar-line phase warps for the shared LFO synths, which sit above the app slot map at `LFO_SYNTH_BASE` in `synth_slots.h`, and freeing released ones once their hold has passed); progression rows; loop bounce commit; clip player; drum cache; mixer level sends; FX drain (`amy_fx_service()`); the Drums split state for the duck (`bus_dyn_service()`); deferred layer add/delete/row edits; the Projects queues; the bounce page; the radio service (`CONFIG_SYNTH_WIRELESS`); the output-level watchdog. |
+| `synth_ui_task`, frame (`service_every_frame()`, then `ui_render()`) | 50 ms | Absent-OLED re-probe; coalesced arp re-emit; ball drop re-simulation and re-emit (`drop_core_service()`); drone rebuilds; the software LFO steppers; `lfo_bank_service()` (bar-line phase warps for the shared LFO synths, which sit above the app slot map at `LFO_SYNTH_BASE` in `synth_slots.h`, and freeing released ones once their hold has passed); progression rows; loop bounce commit; clip player; drum cache; mixer level sends; FX drain (`amy_fx_end_due_tail_drains()`); the Drums split state for the duck (`bus_dyn_publish_drums_split()`); deferred layer add/delete/row edits; the Projects queues; the bounce page; the radio service (`CONFIG_SYNTH_WIRELESS`); the output-level watchdog. |
 
 Bus dynamics (`bus_dyn.h`) run in that hook. AMY renders every bus block
 first and then walks the buses from 0 up, each through its FX and then the
@@ -213,7 +213,7 @@ heard after their per-bus dynamics), then the master stage (the limiter,
 which with its lookahead on delays every bus block by 32 frames, so the
 output trails the bounce capture by 0.67 ms).
 The duck's trigger is AMY's note output on the source drum synth:
-`bus_dyn_cv_hook()` (AMY's `amy_external_cv_output_hook`) stores the hit in
+`bus_dyn_hit_velocity_cv_hook()` (AMY's `amy_external_cv_output_hook`) stores the hit in
 one atomic word on whichever task adds the note event - the render task for
 a sequencer step, `amy_ingest` for a one-shot played late - and the
 dispatcher takes it with an atomic exchange. Parameters cross from the UI
@@ -226,7 +226,7 @@ The Projects page's load and save requests and a project file received by
 (`ui_screen_projects.c`); a full queue is the busy signal.
 `projects_menu_service()` and `projects_import_service()` drain them on the
 frame, after the deferred layer edits, because `synth_ui_task` is the single
-applier of structural layer edits (`sequencer_core_set_layers_applier()`,
+applier of structural layer edits (`sequencer_core_set_layer_edit_task()`,
 `sequencer_core.h`). Project flash I/O therefore runs on the UI task.
 
 ## USB egress - lock-free SPSC ring

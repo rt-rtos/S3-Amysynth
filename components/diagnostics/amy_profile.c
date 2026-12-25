@@ -1,6 +1,6 @@
 #include "amy_profile.h"
 
-#if defined(CONFIG_AMY_PROFILE_COARSE) || defined(CONFIG_AMY_PROFILE_FULL)
+#if AMY_PROFILE_ENABLED
 
 #include <stdint.h>
 #include "amy.h"
@@ -9,19 +9,20 @@
 
 static const char *TAG = "amy_profile";
 
-// Coarse mode reads the timer ~8 times per block (4 START/STOP pairs); full mode
-// costs 2*sum(tag calls). Both are worth knowing in absolute terms before
-// reading a dump, hence the one-off calibration.
-void amy_profile_overhead_selftest(void)
+#define CALIBRATION_READS             20000
+#define COARSE_PROFILE_TAGS           4
+#define TIMER_READS_PER_TAG           2
+#define COARSE_TIMER_READS_PER_BLOCK  (COARSE_PROFILE_TAGS * TIMER_READS_PER_TAG)
+
+void amy_profile_log_timer_overhead(void)
 {
-    const int N = 20000;
     volatile int64_t sink = 0;
-    int64_t t0 = esp_timer_get_time();
-    for (int i = 0; i < N; ++i) sink ^= esp_timer_get_time();
-    int64_t t1 = esp_timer_get_time();
+    int64_t start_us = esp_timer_get_time();
+    for (int i = 0; i < CALIBRATION_READS; ++i) sink ^= esp_timer_get_time();
+    int64_t end_us = esp_timer_get_time();
     (void)sink;
-    double ns_per_read = ((double)(t1 - t0) * 1000.0) / (double)N;
-    double coarse_us_per_block = (ns_per_read * 8.0) / 1000.0;
+    double ns_per_read = ((double)(end_us - start_us) * 1000.0) / (double)CALIBRATION_READS;
+    double coarse_us_per_block = (ns_per_read * COARSE_TIMER_READS_PER_BLOCK) / 1000.0;
     const uint32_t block_us = (uint32_t)(((uint64_t)AMY_BLOCK_SIZE * 1000000ULL)
                                          / (uint64_t)AMY_SAMPLE_RATE);
     ESP_LOGW(TAG,

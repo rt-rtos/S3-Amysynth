@@ -1,20 +1,11 @@
-/* amy_fx.c - cached state for AMY's effect buses (EQ, echo, chorus, reverb,
- * distortion) plus the master output volume and the per-bus trims. Kept out of
- * synth_ui.c so the sequencer/arp/drone cores can call synth_ui_fx_reassert()
- * without depending on the UI headers (u8g2, display_*).
- *
- * One cache per bus; fx_bus.c decides which synths feed which bus. Inactive
- * buses are held muted (rule in amy_fx.h at the fx_push_* group). */
-
 #include "amy_fx.h"
 #include "fx_bus.h"
 #include "amy.h"
 #include "amy_helpers.h"
 #include "sdkconfig.h"
 #include "seq_clamp.h"
-#include "sequencer_core.h"   /* sequencer_core_get_bpm: synced echo */
+#include "sequencer_core.h"
 
-/* ── Default initialisation guards ─────────────────────────────────────── */
 #ifndef CONFIG_SEQ_FX_DEFAULT_ECHO
 #define CONFIG_SEQ_FX_DEFAULT_ECHO    0
 #endif
@@ -25,124 +16,120 @@
 #define CONFIG_SEQ_FX_DEFAULT_CHORUS  0
 #endif
 
-/* ── FX state ───────────────────────────────────────────────────────────── */
-
-void amy_fx_bus_defaults(uint8_t bus, fx_state_t *out)
+void amy_fx_bus_file_defaults(fx_state_t *defaults)
 {
-    (void)bus;   /* every bus falls back alike; FX_BUS_HOME differs only at boot */
-    *out = (fx_state_t){
-        .eq_low_db  = 0,
-        .eq_mid_db  = 0,
-        .eq_high_db = 0,
-        .echo_level   = 0,
-        .chorus_level = 0,
-        .reverb_level = 0,
-        /* Extended params start UNSET so AMY keeps its factory character until
-         * edited. Load-bearing: designated-init would zero these, and 0
-         * liveness/damping silently mangles the reverb. */
-        .echo_delay_ms   = FX_PARAM_UNSET,
-        .echo_feedback   = FX_PARAM_UNSET,
-        .echo_tone       = FX_PARAM_UNSET,
-        /* Echo starts in time with the pattern, on a dotted 8th. */
-        .echo_sync       = true,
-        .echo_div        = NOTE_DIV_1_8D,
-        .reverb_liveness = FX_PARAM_UNSET,
-        .reverb_damping  = FX_PARAM_UNSET,
-        .reverb_xover_hz = FX_PARAM_UNSET,
-        .chorus_rate     = FX_PARAM_UNSET,
-        .chorus_depth    = FX_PARAM_UNSET,
-        .chorus_delay    = FX_PARAM_UNSET,
-        /* Stage off, unity drive, transparent crusher (mirrors bus_reset()).
-         * Mix starts dry, diverging from the engine's wet default: at bus
-         * scope the wet amount is small and dialed in deliberately. */
-        .bus_dist_type   = 0,
-        .bus_dist_drive  = 1,
-        .bus_dist_bits   = 16,
-        .bus_dist_rate   = 1,
-        .bus_dist_mix    = 0,
-        .level           = 100,
+    *defaults = (fx_state_t){
+        .eq_low_db            = 0,
+        .eq_mid_db            = 0,
+        .eq_high_db           = 0,
+        .echo_level_pct       = 0,
+        .chorus_level_pct     = 0,
+        .reverb_level_pct     = 0,
+        .echo_delay_ms        = FX_PARAM_UNSET,
+        .echo_feedback_pct    = FX_PARAM_UNSET,
+        .echo_tone_pct        = FX_PARAM_UNSET,
+        .echo_sync            = true,
+        .echo_div             = NOTE_DIV_1_8D,
+        .reverb_liveness_pct  = FX_PARAM_UNSET,
+        .reverb_damping_pct   = FX_PARAM_UNSET,
+        .reverb_xover_hz      = FX_PARAM_UNSET,
+        .chorus_rate_centihz  = FX_PARAM_UNSET,
+        .chorus_depth_pct     = FX_PARAM_UNSET,
+        .chorus_delay_samples = FX_PARAM_UNSET,
+        .bus_dist_stage_mask  = 0,
+        .bus_dist_drive       = 1,
+        .bus_dist_bits        = 16,
+        .bus_dist_rate        = 1,
+        .bus_dist_mix_pct     = 0,
+        .level_pct            = 100,
     };
 }
 
-fx_state_t s_fx[FX_BUS_COUNT];
+#define MASTER_VOLUME_MAX 2.0f
 
-/* The shape pushed to any bus that is not currently carrying a group: a
- * non-home bus's defaults (amy_fx_init). */
-static fx_state_t s_fx_muted;
+#define AMY_MIXDOWN_BUS_GAIN            0.1f
+#define CLIPS_UNDO_SECOND_MIXDOWN_GAIN  (1.0f / AMY_MIXDOWN_BUS_GAIN)
+
+fx_state_t amy_fx_bus_state[FX_BUS_COUNT];
+bool amy_fx_patches_may_change_bus_fx = AMY_FX_PATCHES_MAY_CHANGE_BUS_FX_DEFAULT;
+
+static fx_state_t s_fx_all_off;
+static float s_master_volume = AMY_FX_MASTER_VOLUME_DEFAULT;
 
 void amy_fx_init(void)
 {
-    for (uint8_t bus = 0; bus < FX_BUS_COUNT; bus++) amy_fx_bus_defaults(bus, &s_fx[bus]);
-    amy_fx_bus_defaults(FX_BUS_COUNT - 1u, &s_fx_muted);
-    /* Bus 0 is where everything renders until a group is split off, so it
-     * carries the configured boot FX. */
-    s_fx[FX_BUS_HOME].echo_level   = CONFIG_SEQ_FX_DEFAULT_ECHO;
-    s_fx[FX_BUS_HOME].chorus_level = CONFIG_SEQ_FX_DEFAULT_CHORUS;
-    s_fx[FX_BUS_HOME].reverb_level = CONFIG_SEQ_FX_DEFAULT_REVERB;
+    for (uint8_t bus = 0; bus < FX_BUS_COUNT; bus++) amy_fx_bus_file_defaults(&amy_fx_bus_state[bus]);
+    amy_fx_bus_file_defaults(&s_fx_all_off);
+    amy_fx_bus_state[FX_BUS_MAIN].echo_level_pct   = CONFIG_SEQ_FX_DEFAULT_ECHO;
+    amy_fx_bus_state[FX_BUS_MAIN].chorus_level_pct = CONFIG_SEQ_FX_DEFAULT_CHORUS;
+    amy_fx_bus_state[FX_BUS_MAIN].reverb_level_pct = CONFIG_SEQ_FX_DEFAULT_REVERB;
 }
 
-bool s_fx_presets_alter_global = AMY_FX_PRESETS_ALTER_GLOBAL_DEFAULT;
-
-/* What the engine must be holding for this bus: its cache while the bus
- * carries a group, the silent shape otherwise. */
-static const fx_state_t *fx_engine_state(uint8_t bus)
+static const fx_state_t *state_or_all_off_if_inactive(uint8_t bus)
 {
-    return fx_bus_is_active(bus) ? &s_fx[bus] : &s_fx_muted;
+    return fx_bus_is_active(bus) ? &amy_fx_bus_state[bus] : &s_fx_all_off;
 }
 
-/* ── Master volume ──────────────────────────────────────────────────────── */
-/* Range 0..2.0, unity=1.0. Matches AMY's own init (amy_start sets
- * amy_global.volume[bus]=1.0f), so no push is needed at boot. */
-static float s_master_volume = AMY_FX_MASTER_VOLUME_DEFAULT;
+static float percent_to_unit(int percent)
+{
+    return (float)percent / 100.0f;
+}
 
-/* What amy_global.volume[bus] holds: master x trim, times the clip bus's
- * makeup (FX_BUS_CLIPS_MAKEUP). Direct write: an aligned float store, atomic
- * on Xtensa. UI task, never the render body. */
 static void push_volume(uint8_t bus)
 {
     if (bus >= amy_global.config.max_buses) return;
-    float v = s_master_volume * (float)s_fx[bus].level / 100.0f;
-    if (bus == FX_BUS_CLIPS) v *= FX_BUS_CLIPS_MAKEUP;
-    amy_global.volume[bus] = v;
+    float volume = s_master_volume * (float)amy_fx_bus_state[bus].level_pct / 100.0f;
+    if (bus == FX_BUS_CLIPS) volume *= CLIPS_UNDO_SECOND_MIXDOWN_GAIN;
+    amy_global.volume[bus] = volume;
 }
 
-/* amy_fill_buffer()'s bus gain step, computed from the same state: the bus
- * ends the block on its target, starting from where its last block left it
- * (AMY_UNSET before its first block: no ramp). */
-void amy_fx_mix_gain(uint8_t bus, int32_t *start, int32_t *step)
+void amy_fx_predict_mixdown_gain_ramp(uint8_t bus, int32_t *gain_before_first_frame,
+                                      int32_t *gain_step_per_frame)
 {
-    SAMPLE target = MUL4_SS(F2S(0.1f), F2S(amy_global.volume[bus]));
-    SAMPLE prev = amy_global.bus[bus]->volume_scale;
-    SAMPLE st = AMY_IS_UNSET(prev) ? 0 : (target - prev) / AMY_BLOCK_SIZE;
-    *step = st;
-    *start = target - AMY_BLOCK_SIZE * st;
+    SAMPLE target = MUL4_SS(F2S(AMY_MIXDOWN_BUS_GAIN), F2S(amy_global.volume[bus]));
+    SAMPLE previous = amy_global.bus[bus]->volume_scale;
+    SAMPLE step = AMY_IS_UNSET(previous) ? 0 : (target - previous) / AMY_BLOCK_SIZE;
+    *gain_step_per_frame = step;
+    *gain_before_first_frame = target - AMY_BLOCK_SIZE * step;
 }
 
-/* ── FX push helpers ────────────────────────────────────────────────────── */
-void fx_push_eq(uint8_t bus)
+void amy_fx_push_eq(uint8_t bus)
 {
-    const fx_state_t *f = fx_engine_state(bus);
+    const fx_state_t *f = state_or_all_off_if_inactive(bus);
     amy_event *e = amy_helpers_event_begin();
     e->bus  = bus;
-    e->eq_l = (float)f->eq_low_db;   /* AMY interprets these as dB */
+    e->eq_l = (float)f->eq_low_db;
     e->eq_m = (float)f->eq_mid_db;
     e->eq_h = (float)f->eq_high_db;
     amy_helpers_event_send(e);
 }
 
+#define AMY_ECHO_LINE_SAMPLES    65536u
+#define SAMPLES_PER_MS           (AMY_SAMPLE_RATE / 1000u)
+_Static_assert(ECHO_DEFAULT_MAX_DELAY_MS * SAMPLES_PER_MS > AMY_ECHO_LINE_SAMPLES / 2u &&
+               ECHO_DEFAULT_MAX_DELAY_MS * SAMPLES_PER_MS <= AMY_ECHO_LINE_SAMPLES,
+               "AMY rounds ECHO_DEFAULT_MAX_DELAY_MS up to a power of two of samples");
+_Static_assert(FX_ECHO_MAX_MS * SAMPLES_PER_MS < AMY_ECHO_LINE_SAMPLES,
+               "AMY silently shortens an echo that does not fit its delay line");
+
+static float synced_echo_time_ms(note_div_t division)
+{
+    uint16_t bpm = sequencer_core_get_bpm();
+    return (bpm > 0) ? note_div_ms(division, (float)bpm) : (float)FX_ECHO_MAX_MS;
+}
+
+static float free_echo_time_ms(int16_t delay_ms)
+{
+    return (delay_ms == FX_PARAM_UNSET) ? ECHO_DEFAULT_DELAY_MS : (float)delay_ms;
+}
+
 float amy_fx_echo_time_ms(uint8_t bus)
 {
     if (bus >= FX_BUS_COUNT) return ECHO_DEFAULT_DELAY_MS;
-    const fx_state_t *f = &s_fx[bus];
-    float ms;
-    if (f->echo_sync && f->echo_div < NOTE_DIV_STD_COUNT) {
-        uint16_t bpm = sequencer_core_get_bpm();
-        ms = (bpm > 0) ? note_div_ms((note_div_t)f->echo_div, (float)bpm)
-                       : (float)FX_ECHO_MAX_MS;
-    } else {
-        ms = (f->echo_delay_ms == FX_PARAM_UNSET) ? ECHO_DEFAULT_DELAY_MS
-                                                  : (float)f->echo_delay_ms;
-    }
+    const fx_state_t *f = &amy_fx_bus_state[bus];
+    bool synced = f->echo_sync && f->echo_div < NOTE_DIV_STD_COUNT;
+    float ms = synced ? synced_echo_time_ms((note_div_t)f->echo_div)
+                      : free_echo_time_ms(f->echo_delay_ms);
     if (ms < 0.0f) ms = 0.0f;
     if (ms > (float)FX_ECHO_MAX_MS) ms = (float)FX_ECHO_MAX_MS;
     return ms;
@@ -151,195 +138,179 @@ float amy_fx_echo_time_ms(uint8_t bus)
 void amy_fx_on_tempo_change(void)
 {
     for (uint8_t bus = 0; bus < FX_BUS_COUNT; bus++) {
-        if (s_fx[bus].echo_sync && fx_bus_is_active(bus)) fx_push_echo(bus);
+        if (amy_fx_bus_state[bus].echo_sync && fx_bus_is_active(bus)) amy_fx_push_echo(bus);
     }
 }
 
-/* ── FX drain ───────────────────────────────────────────────────────────── */
-/* Contract in amy_fx.h. Level 0 would freeze the delay lines with their
- * contents (AMY skips the effect), so a draining bus keeps the effect running
- * at an inaudible wet level with its feedback path cut until the lines are
- * empty. The caches are never touched. */
-#define FX_DRAIN_LEVEL      1e-4f
-#define FX_DRAIN_REVERB_MS  300u   /* reverb empties within this once liveness is 0 */
-#define FX_DRAIN_BLOCK_MS   6u     /* one render block, rounded up */
+#define DRAIN_WET_LEVEL         1e-4f
+#define REVERB_DRAIN_MS         300u
+#define RENDER_BLOCK_CEIL_MS    ((AMY_BLOCK_SIZE * 1000u + AMY_SAMPLE_RATE - 1u) / AMY_SAMPLE_RATE)
+_Static_assert(DRAIN_WET_LEVEL > 0.0f, "AMY stops an effect at level 0 with its delay lines still full");
 
-static bool     s_drain[FX_BUS_COUNT];
-static uint32_t s_drain_deadline[FX_BUS_COUNT];
-/* A drained value reached the engine: on restore, a param the cache holds
- * unset goes back to AMY's default explicitly instead of staying at 0. */
-static bool     s_drain_echo_sent[FX_BUS_COUNT];
-static bool     s_drain_reverb_sent[FX_BUS_COUNT];
+static bool     s_draining[FX_BUS_COUNT];
+static uint32_t s_drain_end_ms[FX_BUS_COUNT];
+static bool     s_echo_feedback_zeroed[FX_BUS_COUNT];
+static bool     s_reverb_liveness_zeroed[FX_BUS_COUNT];
 
-static void push_echo(uint8_t bus, bool restore)
+static bool is_draining(uint8_t bus)
 {
-    const fx_state_t *f = fx_engine_state(bus);
-    bool drained = bus < FX_BUS_COUNT && s_drain[bus] && f->echo_level > 0u;
+    return bus < FX_BUS_COUNT && s_draining[bus];
+}
+
+static void push_echo(uint8_t bus, bool reset_unset_feedback)
+{
+    const fx_state_t *f = state_or_all_off_if_inactive(bus);
+    bool drain = is_draining(bus) && f->echo_level_pct > 0u;
     amy_event *e = amy_helpers_event_begin();
-    e->bus        = bus;
-    e->echo_level = drained ? FX_DRAIN_LEVEL : (float)f->echo_level / 100.0f;
-    /* The time is always sent: after a synced push, AMY no longer holds
-     * the factory 500 ms an unset Free time displays. */
+    e->bus           = bus;
+    e->echo_level    = drain ? DRAIN_WET_LEVEL : percent_to_unit(f->echo_level_pct);
     e->echo_delay_ms = amy_fx_echo_time_ms(bus);
-    /* Only send the other sub-params once set; unset ones stay AMY_UNSET so
-     * config_echo keeps the bus's current value. */
-    if (drained)
-        e->echo_feedback   = 0.0f;
-    else if (f->echo_feedback != FX_PARAM_UNSET)
-        e->echo_feedback   = (float)f->echo_feedback / 100.0f;
-    else if (restore)
-        e->echo_feedback   = (float)ECHO_DEFAULT_FEEDBACK;
-    if (f->echo_tone != FX_PARAM_UNSET)
-        e->echo_filter_coef = (float)f->echo_tone / 100.0f;
-    if (drained) s_drain_echo_sent[bus] = true;
+    if (drain)
+        e->echo_feedback = 0.0f;
+    else if (f->echo_feedback_pct != FX_PARAM_UNSET)
+        e->echo_feedback = percent_to_unit(f->echo_feedback_pct);
+    else if (reset_unset_feedback)
+        e->echo_feedback = (float)ECHO_DEFAULT_FEEDBACK;
+    if (f->echo_tone_pct != FX_PARAM_UNSET)
+        e->echo_filter_coef = percent_to_unit(f->echo_tone_pct);
+    if (drain) s_echo_feedback_zeroed[bus] = true;
     amy_helpers_event_send(e);
 }
 
-void fx_push_echo(uint8_t bus)
+void amy_fx_push_echo(uint8_t bus)
 {
     push_echo(bus, false);
 }
 
-void fx_push_chorus(uint8_t bus)
+#define CENTIHZ_PER_HZ 100.0f
+
+void amy_fx_push_chorus(uint8_t bus)
 {
-    const fx_state_t *f = fx_engine_state(bus);
+    const fx_state_t *f = state_or_all_off_if_inactive(bus);
     amy_event *e = amy_helpers_event_begin();
     e->bus          = bus;
-    e->chorus_level = (float)f->chorus_level / 100.0f;
-    if (f->chorus_rate != FX_PARAM_UNSET)
-        e->chorus_lfo_freq = (float)f->chorus_rate / 100.0f;   /* centi-Hz -> Hz */
-    if (f->chorus_depth != FX_PARAM_UNSET)
-        e->chorus_depth    = (float)f->chorus_depth / 100.0f;
-    if (f->chorus_delay != FX_PARAM_UNSET)
-        e->chorus_max_delay = (float)f->chorus_delay;
+    e->chorus_level = percent_to_unit(f->chorus_level_pct);
+    if (f->chorus_rate_centihz != FX_PARAM_UNSET)
+        e->chorus_lfo_freq = (float)f->chorus_rate_centihz / CENTIHZ_PER_HZ;
+    if (f->chorus_depth_pct != FX_PARAM_UNSET)
+        e->chorus_depth    = percent_to_unit(f->chorus_depth_pct);
+    if (f->chorus_delay_samples != FX_PARAM_UNSET)
+        e->chorus_max_delay = (float)f->chorus_delay_samples;
     amy_helpers_event_send(e);
 }
 
-static void push_reverb(uint8_t bus, bool restore)
+static void push_reverb(uint8_t bus, bool reset_unset_liveness)
 {
-    const fx_state_t *f = fx_engine_state(bus);
-    bool drained = bus < FX_BUS_COUNT && s_drain[bus] && f->reverb_level > 0u;
+    const fx_state_t *f = state_or_all_off_if_inactive(bus);
+    bool drain = is_draining(bus) && f->reverb_level_pct > 0u;
     amy_event *e = amy_helpers_event_begin();
     e->bus          = bus;
-    e->reverb_level = drained ? FX_DRAIN_LEVEL : (float)f->reverb_level / 100.0f;
-    if (drained)
+    e->reverb_level = drain ? DRAIN_WET_LEVEL : percent_to_unit(f->reverb_level_pct);
+    if (drain)
         e->reverb_liveness = 0.0f;
-    else if (f->reverb_liveness != FX_PARAM_UNSET)
-        e->reverb_liveness = (float)f->reverb_liveness / 100.0f;
-    else if (restore)
+    else if (f->reverb_liveness_pct != FX_PARAM_UNSET)
+        e->reverb_liveness = percent_to_unit(f->reverb_liveness_pct);
+    else if (reset_unset_liveness)
         e->reverb_liveness = REVERB_DEFAULT_LIVENESS;
-    if (f->reverb_damping != FX_PARAM_UNSET)
-        e->reverb_damping  = (float)f->reverb_damping / 100.0f;
+    if (f->reverb_damping_pct != FX_PARAM_UNSET)
+        e->reverb_damping  = percent_to_unit(f->reverb_damping_pct);
     if (f->reverb_xover_hz != FX_PARAM_UNSET)
         e->reverb_xover_hz = (float)f->reverb_xover_hz;
-    if (drained) s_drain_reverb_sent[bus] = true;
+    if (drain) s_reverb_liveness_zeroed[bus] = true;
     amy_helpers_event_send(e);
 }
 
-void fx_push_reverb(uint8_t bus)
+void amy_fx_push_reverb(uint8_t bus)
 {
     push_reverb(bus, false);
 }
 
-void amy_fx_drain_begin(uint8_t bus)
+void amy_fx_begin_tail_drain(uint8_t bus)
 {
     if (bus >= FX_BUS_COUNT) return;
-    uint32_t ms = (uint32_t)amy_fx_echo_time_ms(bus);
-    if (ms < FX_DRAIN_REVERB_MS) ms = FX_DRAIN_REVERB_MS;
-    s_drain[bus]          = true;
-    s_drain_deadline[bus] = amy_sysclock() + ms + FX_DRAIN_BLOCK_MS;
-    fx_push_echo(bus);
-    fx_push_reverb(bus);
+    uint32_t drain_ms = (uint32_t)amy_fx_echo_time_ms(bus);
+    if (drain_ms < REVERB_DRAIN_MS) drain_ms = REVERB_DRAIN_MS;
+    s_draining[bus]     = true;
+    s_drain_end_ms[bus] = amy_sysclock() + drain_ms + RENDER_BLOCK_CEIL_MS;
+    amy_fx_push_echo(bus);
+    amy_fx_push_reverb(bus);
 }
 
-void amy_fx_service(void)
+void amy_fx_end_due_tail_drains(void)
 {
-    uint32_t now = amy_sysclock();
+    uint32_t now_ms = amy_sysclock();
     for (uint8_t bus = 0; bus < FX_BUS_COUNT; bus++) {
-        if (!s_drain[bus] || !AMY_TIME_GEQ(now, s_drain_deadline[bus])) continue;
-        s_drain[bus] = false;
-        push_echo(bus, s_drain_echo_sent[bus]);
-        push_reverb(bus, s_drain_reverb_sent[bus]);
-        s_drain_echo_sent[bus]   = false;
-        s_drain_reverb_sent[bus] = false;
+        if (!s_draining[bus] || !AMY_TIME_GEQ(now_ms, s_drain_end_ms[bus])) continue;
+        s_draining[bus] = false;
+        push_echo(bus, s_echo_feedback_zeroed[bus]);
+        push_reverb(bus, s_reverb_liveness_zeroed[bus]);
+        s_echo_feedback_zeroed[bus]   = false;
+        s_reverb_liveness_zeroed[bus] = false;
     }
 }
 
-void fx_push_dist(uint8_t bus)
+void amy_fx_push_dist(uint8_t bus)
 {
-    /* One set of dist fields serves both scopes; the event decides which.
-     * Naming no osc puts them at bus scope, and the named bus is the one they
-     * land on. Naming a synth would instead fan them out over its voices. */
-    const fx_state_t *f = fx_engine_state(bus);
+    const fx_state_t *f = state_or_all_off_if_inactive(bus);
     amy_event *e = amy_helpers_event_begin();
     e->bus = bus;
-    /* bus_dist_type is a stage mask; author all three enables explicitly
-     * so a mask change turns dropped stages off. */
-    e->dist_clip  = !!(f->bus_dist_type & 1u);
-    e->dist_fold  = !!(f->bus_dist_type & 2u);
-    e->dist_crush = !!(f->bus_dist_type & 4u);
+    e->dist_clip  = !!(f->bus_dist_stage_mask & FX_DIST_STAGE_CLIP);
+    e->dist_fold  = !!(f->bus_dist_stage_mask & FX_DIST_STAGE_FOLD);
+    e->dist_crush = !!(f->bus_dist_stage_mask & FX_DIST_STAGE_CRUSH);
     e->dist_bits  = (uint8_t)f->bus_dist_bits;
     e->dist_rate  = (uint16_t)f->bus_dist_rate;
-    /* A bus sum has no per-note modulation sources, so only the CONST coef
-     * of each rail reaches it: drive linear 1..16, mix linear 0..1. */
     e->dist_drive_coefs[COEF_CONST] = (float)f->bus_dist_drive;
-    e->dist_mix_coefs[COEF_CONST]   = (float)f->bus_dist_mix / 100.0f;
+    e->dist_mix_coefs[COEF_CONST]   = percent_to_unit(f->bus_dist_mix_pct);
     amy_helpers_event_send(e);
 }
 
-void fx_bus_sync(uint8_t bus)
+static void push_fx_that_patches_change(uint8_t bus)
 {
-    fx_push_eq(bus);
-    fx_push_chorus(bus);
-    fx_push_echo(bus);
-    fx_push_reverb(bus);
-    fx_push_dist(bus);
-    /* AMY boots every bus at 1.0; the clip bus's makeup has to be in place
-     * before its first clip sounds. */
+    amy_fx_push_eq(bus);
+    amy_fx_push_chorus(bus);
+    amy_fx_push_echo(bus);
+    amy_fx_push_reverb(bus);
+}
+
+void amy_fx_push_bus(uint8_t bus)
+{
+    push_fx_that_patches_change(bus);
+    amy_fx_push_dist(bus);
     push_volume(bus);
 }
 
-/* ── Public API ─────────────────────────────────────────────────────────── */
-
-/* Move a group's existing synths onto whatever bus the routing table now names.
- * Slots with no instrument behind them are skipped: a bare synth event would
- * otherwise create one. The event names the bus explicitly, so the ingress
- * routing hook leaves it alone. */
-static void fx_retag_group(fx_group_t g)
+static void move_group_synths_to_current_bus(fx_group_t g)
 {
-    uint8_t slots[8];
-    uint8_t n   = fx_group_slots(g, slots);
-    uint8_t bus = fx_bus_of_group(g);
-    for (uint8_t i = 0; i < n; i++) {
-        if (!instrument_number_exists(slots[i], NULL)) continue;
+    uint8_t synths[FX_GROUP_FIXED_SYNTHS_MAX];
+    uint8_t synth_count = fx_group_fixed_synths(g, synths);
+    uint8_t bus = fx_group_current_bus(g);
+    for (uint8_t i = 0; i < synth_count; i++) {
+        if (!instrument_number_exists(synths[i], NULL)) continue;
         amy_event *e = amy_helpers_event_begin();
-        e->synth = slots[i];
+        e->synth = synths[i];
         e->bus   = bus;
-        amy_helpers_config_send(e);
+        amy_helpers_event_send_unscheduled(e);
     }
 }
 
 void amy_fx_set_bus_split(fx_group_t g, bool on)
 {
-    if (!fx_bus_set_split(g, on)) return;
-    fx_retag_group(g);
-    /* Sync the group's OWN bus either way: splitting arms its cached FX,
-     * folding back mutes it. Bus 0 keeps whatever the user dialed in. */
-    fx_bus_sync(fx_group_own_bus(g));
+    if (!fx_group_store_split(g, on)) return;
+    move_group_synths_to_current_bus(g);
+    amy_fx_push_bus(fx_group_own_bus(g));
 }
 
-/* Re-tag the movable groups and sync the buses, the clips' own included or
- * left alone. */
-static void apply_routing(bool clips)
+static void apply_routing(bool include_clips)
 {
-    static const fx_group_t movable[] = {
+    static const fx_group_t groups_with_own_bus[] = {
         FX_GROUP_DRUMS, FX_GROUP_DRONES, FX_GROUP_CLIPS
     };
-    for (unsigned i = 0; i < sizeof movable / sizeof movable[0]; i++) {
-        if (clips || movable[i] != FX_GROUP_CLIPS) fx_retag_group(movable[i]);
+    for (unsigned i = 0; i < sizeof groups_with_own_bus / sizeof groups_with_own_bus[0]; i++) {
+        fx_group_t g = groups_with_own_bus[i];
+        if (include_clips || g != FX_GROUP_CLIPS) move_group_synths_to_current_bus(g);
     }
-    for (uint8_t b = 0; b < FX_BUS_COUNT; b++) {
-        if (clips || b != fx_group_own_bus(FX_GROUP_CLIPS)) fx_bus_sync(b);
+    for (uint8_t bus = 0; bus < FX_BUS_COUNT; bus++) {
+        if (include_clips || bus != FX_BUS_CLIPS) amy_fx_push_bus(bus);
     }
 }
 
@@ -348,41 +319,27 @@ void amy_fx_apply_routing(void)
     apply_routing(true);
 }
 
-void amy_fx_apply_source_routing(void)
+void amy_fx_apply_bounced_sources_routing(void)
 {
     apply_routing(false);
 }
 
-/* Why and when: see synth_ui_fx_reassert() in amy_fx.h. These events are
- * queued AFTER the patch's own FX deltas, so they win, and both drain in the
- * same render quantum - no audible blip. Safe from the sequencer/arp/drone
- * task contexts: each fx_push_* goes through the amy_helpers seam. */
-void synth_ui_fx_reassert(uint8_t slot)
+void amy_fx_restore_bus_of_synth(uint8_t synth)
 {
-    if (s_fx_presets_alter_global) return;
-    uint8_t bus = fx_bus_for_synth(slot);
-    fx_push_eq(bus);
-    fx_push_chorus(bus);
-    fx_push_echo(bus);
-    fx_push_reverb(bus);
+    if (amy_fx_patches_may_change_bus_fx) return;
+    push_fx_that_patches_change(fx_bus_for_synth(synth));
 }
 
-void synth_ui_fx_reassert_all(void)
+void amy_fx_restore_all_buses(void)
 {
-    if (s_fx_presets_alter_global) return;
-    for (uint8_t b = 0; b < FX_BUS_COUNT; b++) {
-        fx_push_eq(b);
-        fx_push_chorus(b);
-        fx_push_echo(b);
-        fx_push_reverb(b);
-    }
+    if (amy_fx_patches_may_change_bus_fx) return;
+    for (uint8_t bus = 0; bus < FX_BUS_COUNT; bus++) push_fx_that_patches_change(bus);
 }
 
-void amy_fx_set_master_volume(float v)
+void amy_fx_set_master_volume(float volume)
 {
-    v = SEQ_CLAMP_F32(v, 0.0f, 2.0f);
-    s_master_volume = v;
-    for (uint8_t b = 0; b < FX_BUS_COUNT; b++) push_volume(b);
+    s_master_volume = SEQ_CLAMP_F32(volume, 0.0f, MASTER_VOLUME_MAX);
+    for (uint8_t bus = 0; bus < FX_BUS_COUNT; bus++) push_volume(bus);
 }
 
 float amy_fx_get_master_volume(void)
@@ -390,9 +347,9 @@ float amy_fx_get_master_volume(void)
     return s_master_volume;
 }
 
-void amy_fx_set_bus_level(uint8_t bus, uint8_t pct)
+void amy_fx_set_bus_level(uint8_t bus, uint8_t percent)
 {
     if (bus >= FX_BUS_COUNT) return;
-    s_fx[bus].level = (uint8_t)SEQ_CLAMP_INT((int)pct, 0, 200);
+    amy_fx_bus_state[bus].level_pct = (uint8_t)SEQ_CLAMP_INT((int)percent, 0, FX_BUS_LEVEL_MAX_PCT);
     push_volume(bus);
 }
