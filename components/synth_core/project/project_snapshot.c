@@ -1936,7 +1936,7 @@ typedef struct {
     seq_layer_t        layers[SEQ_MAX_LAYERS];
 } staged_session_t;
 
-static void staged_session_defaults(staged_session_t *staged)
+static void reset_staged_session(staged_session_t *staged)
 {
     memset(staged, 0, sizeof *staged);
     glob_defaults(&staged->glob);
@@ -2046,7 +2046,7 @@ static bool only_first_layer_is_drums(const staged_session_t *staged)
 
 static bool parse_session(const uint8_t *payload, size_t len, staged_session_t *staged)
 {
-    staged_session_defaults(staged);
+    reset_staged_session(staged);
 
     tlv_reader_t r;
     tlv_reader_init(&r, payload, len);
