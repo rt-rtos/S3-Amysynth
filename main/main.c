@@ -77,7 +77,7 @@ static const char *TAG = "main";
 #define AMY_OWN_RENDER_TASKS_OFF 0
 #define AMY_OVERLOAD_RESET_OFF 0.0f
 
-#define RAM_READ_EVERY_BLOCK (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
+#define RAM_SMALL_AND_HOT (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
 #define RAM_LARGE_OR_COLD (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 
 static i2c_u8g2_handle_t s_display;
@@ -377,10 +377,10 @@ static void start_amy_engine(void)
     amy_cfg.amy_external_bus_postprocess_hook = bus_dyn_bus_hook;
     amy_cfg.amy_external_cv_output_hook = bus_dyn_hit_velocity_cv_hook;
 
-    amy_cfg.ram_caps_events = RAM_READ_EVERY_BLOCK;
-    amy_cfg.ram_caps_synth = RAM_READ_EVERY_BLOCK;
-    amy_cfg.ram_caps_block = RAM_READ_EVERY_BLOCK;
-    amy_cfg.ram_caps_fbl = RAM_READ_EVERY_BLOCK;
+    amy_cfg.ram_caps_events = RAM_SMALL_AND_HOT;
+    amy_cfg.ram_caps_synth = RAM_SMALL_AND_HOT;
+    amy_cfg.ram_caps_block = RAM_SMALL_AND_HOT;
+    amy_cfg.ram_caps_fbl = RAM_SMALL_AND_HOT;
     amy_cfg.ram_caps_oscs = RAM_LARGE_OR_COLD;
     amy_cfg.ram_caps_sequencer = RAM_LARGE_OR_COLD;
     amy_cfg.ram_caps_delay = RAM_LARGE_OR_COLD;
