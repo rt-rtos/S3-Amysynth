@@ -23,7 +23,7 @@ global BPM.
 |---|---|
 | `custompatches/drone_core.c` / `include/custompatches/drone_core.h` | The engine: state, AMY synth config, note scheduling, tempo-locked service. |
 | `../synth_ui/ui_screen_drone.c` | The screen's input handling and view building. |
-| `../../display/display_drone.{c,h}` | The screen renderer (scrollable label:value list, with the PATTERN row's step mask). |
+| `../../display/screens/display_drone.{c,h}` | The screen renderer (scrollable label:value list, with the PATTERN row's step mask). |
 | `custompatches/drone_common.{c,h}` | Note emitter, chord voicing and truncation. |
 | `main/main.c` | Sets `amy_cfg.max_synths` from `AMY_SYNTH_COUNT` (the slot map plus the shared LFO synths). |
 | `main/input_dispatch.c` | Routes drone-screen input. |

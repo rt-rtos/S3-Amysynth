@@ -54,8 +54,8 @@ encoder / buttons ─▶ synth_ui/ ─▶ arp_core.c ─▶ sequencer_core/ ─�
 | Voice layer | `components/synth_core/voice_config.c` | Shared with the melodic rows and drone: builds raw-wave voices and wires the LFO (a shared LFO synth under `CONFIG_SEQ_LFO_SHARED`, else the native AMY carrier). |
 | AMY bridge | `components/synth_core/sequencer_core/` | `sequencer_core_arp_*` helpers: configure the arp synth, emit/clear arp tags through the shared event buffer + mutex. Owns the arp tag window. |
 | UI / input | `components/synth_core/synth_ui/ui_screen_arp.c` | Arp screen cursor/edit state, builds the flat `arp_view_t`, dispatches encoder/button to `arp_*` setters, coalesces refreshes (`arp_core_service`). |
-| Display | `components/display/display_arp.c` | Pure render of `arp_view_t` → U8g2. No arp logic. |
-| View type | `components/display/display_arp.h` | `arp_view_t` flat struct + cursor index defines. |
+| Display | `components/display/screens/display_arp.c` | Pure render of `arp_view_t` → U8g2. No arp logic. |
+| View type | `components/display/screens/display_arp.h` | `arp_view_t` flat struct + cursor index defines. |
 
 **Design rule:** the arp is independent of the sequencer's layers. It never
 reads or writes the layer array. The only things it shares are the global

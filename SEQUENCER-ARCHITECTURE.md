@@ -19,7 +19,7 @@ main/   ──button events──▶  synth_ui/  ──state changes──▶  s
 |---|---|---|
 | UI / input | `components/synth_core/synth_ui/` | Encoder + button dispatch, per-screen input handlers, cursor navigation, layer cycling, OLED refresh (UI task: 10 ms slices, 50 ms frame) |
 | Audio core | `components/synth_core/sequencer_core/` | Owns all AMY scheduling; edits to grid, note, BPM immediately call `amy_add_event()` |
-| Display | `components/display/display_seq.c` (and siblings) | Pure render functions; read flat view structs and drive U8g2 |
+| Display | `components/display/screens/display_seq.c` (and siblings) | Pure render functions; read flat view structs and drive U8g2 |
 | Types / state | `sequencer_core/seq_model.h` | Shared data structures (`seq_layer_t` and friends) |
 
 The engine side is split by concern rather than living in one file:

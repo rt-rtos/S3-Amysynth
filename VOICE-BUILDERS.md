@@ -211,7 +211,7 @@ which is saved with the project.
 | `components/synth_core/custompatches/fm_graph.c`, `include/custompatches/fm_graph.h` | Routing masks, cycle check, and the compiler from a custom topology to an AMY algorithm row |
 | `components/synth_core/custompatches/fm_presets.c` | The four fixed FM presets |
 | `components/synth_core/synth_ui/ui_screen_fm.c` | The screen: cursors, edits, link mode, view building |
-| `components/display/display_fm.c` | The chart, panel and envelope plot |
+| `components/display/screens/display_fm.c` | The chart, panel and envelope plot |
 | `components/synth_core/project/project_snapshot.c` | The `FMCU` section: the `fm_voice_t` without the operator mute |
 
 Each note of patch 276 is one AMY voice of seven oscillators: osc 0 is the
@@ -382,7 +382,7 @@ AMY:
 | `components/synth_core/custompatches/wt_synth.c`, `include/custompatches/wt_synth.h` | The spectrum model: parameters in, 64 frames out. Pure math, no AMY or RTOS calls |
 | `components/synth_core/custompatches/wt_builder.c`, `include/custompatches/wt_builder.h` | Owns the parameters, the buffers and the rebuild; the table's AMY preset |
 | `components/synth_core/synth_ui/ui_screen_wt.c` | The screen: cursor, edits, buttons, view building |
-| `components/display/display_wt.c` | The keyframe tabs, parameter cells and full-width waveform |
+| `components/display/screens/display_wt.c` | The keyframe tabs, parameter cells and full-width waveform |
 | `components/synth_core/custompatches/wavetable_bank.c` | Maps patch 288 to the builder's preset and names it |
 | `components/synth_core/project/project_snapshot.c` | The `WTCU` section: the sixteen parameter bytes |
 

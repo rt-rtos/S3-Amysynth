@@ -38,11 +38,12 @@ only draws the flat view structs it is handed)
 
 ## Files
 
+### `screens/`
+
+One renderer per view, chosen by `ui_view_resolve.c`.
+
 | File | Role |
 | --- | --- |
-| `priv_i2c_u8g2.{c,h}` | I2C + U8g2 HAL: bus/device setup, init, power, `u8g2_t*` accessor, absent-panel recovery (`i2c_u8g2_*` symbols) |
-| `display_flush.{c,h}` | differential panel flush: shadow buffer, `display_flush()` / `display_flush_invalidate()` |
-| `display_flush_runs.c`, `priv_display_flush.h` | changed-tile run finder behind `display_flush()`; pure C, no ESP-IDF or U8g2 dependency |
 | `display_seq.{c,h}` | sequencer grid renderer + the shared UI state struct |
 | `display_arp.{c,h}` | arp screen renderer + its flat view struct |
 | `display_drone.{c,h}` | drone parameter-list renderer for both drone screens (a row can carry an 8-step pattern glyph) |
@@ -50,26 +51,51 @@ only draws the flat view structs it is handed)
 | `display_fm.{c,h}` | FM Custom screen: the operator chart and panel, the frequency/envelope page and its envelope plot |
 | `display_wt.{c,h}` | custom wavetable screen: keyframe tabs, parameter cells, waveform, scan ruler and harmonic bars |
 | `display_dev.{c,h}` | DEV screen renderer (`CONFIG_SYNTH_DEV_MENU`): a generic label:value list |
-| `display_env.{c,h}` | envelope editor context bar and curve-type code around the `graph_popup` plot |
-| `display_badge.{c,h}` | top-row badge (BLE glyph or a short text plate such as REC), placed on blank top-row pixels |
 | `display_menu.{c,h}` | menu overlay renderer (scrollable label:value list for every menu page, the FX pages included) |
 | `display_prog.{c,h}` | chord-progression screen renderer |
 | `display_mixer.{c,h}` | mixer screen renderer: rows of name, level bar, mute cell and two 4-char quick cells from a flat view struct, each row underlined out to its last cell; the selected quick cell outlined, or filled while editing |
-| `display_text.{c,h}` | shared value-to-text formatters (`display_hz_label`: a frequency in four characters) |
-| `display_draw.{c,h}` | shared drawing primitives (`display_draw_frame_dotted`: the dotted "unavailable" outline) |
-| `priv_display_widgets.h` | panel layout constants, centred banner, inverted text and row marker |
-| `priv_param_popup.h` | title and label:value rows of the step and segment popups |
 | `display_stepedit.{c,h}` | per-step probability / ratchet / conditional-trig popup |
 | `display_ratchet.{c,h}` | ratchet grid over the Step Trig popup: title band and a tick lane of the step's hits |
-| `display_ticklane.{c,h}` | tick-lane widget: columns by signed rows with marks, dimmed marks and a column cursor, from its own view struct |
 | `display_dropseg.{c,h}` | ball drop segment popup (pitch offset, velocity) |
+
+### `overlays/`
+
+Drawn on top of whichever screen is showing: the editors and the badge and hint strip.
+
+| File | Role |
+| --- | --- |
+| `display_env.{c,h}` | envelope editor context bar and curve-type code around the `graph_popup` plot |
+| `display_badge.{c,h}` | top-row badge (BLE glyph or a short text plate such as REC), placed on blank top-row pixels |
 | `display_hint.{c,h}` | bottom hint-strip compositor (rows 57–63) |
 | `display_lfo.{c,h}` | LFO editor overlay renderer |
 | `display_dist.{c,h}` | DIST editor overlay renderer |
 | `graph_popup.{c,h}` | reusable graph/curve editor widget (ADSR) |
 | `filter_graph.{c,h}` | per-synth filter frequency-response renderer |
+
+### `common/`
+
+Pieces the renderers share.
+
+| File | Role |
+| --- | --- |
+| `display_text.{c,h}` | shared value-to-text formatters (`display_hz_label`: a frequency in four characters) |
+| `display_draw.{c,h}` | shared drawing primitives (`display_draw_frame_dotted`: the dotted "unavailable" outline) |
+| `priv_display_widgets.h` | panel layout constants, centred banner, inverted text and row marker |
+| `priv_param_popup.h` | title and label:value rows of the step and segment popups |
+| `display_ticklane.{c,h}` | tick-lane widget: columns by signed rows with marks, dimmed marks and a column cursor, from its own view struct |
 | `patch_names.{c,h}` | AMY patch number → name tables for the browser |
-| `Kconfig` | display menuconfig options |
+
+### `panel/`
+
+The I2C transport and the frame flush; the only code here that touches hardware.
+
+| File | Role |
+| --- | --- |
+| `priv_i2c_u8g2.{c,h}` | I2C + U8g2 HAL: bus/device setup, init, power, `u8g2_t*` accessor, absent-panel recovery (`i2c_u8g2_*` symbols) |
+| `display_flush.{c,h}` | differential panel flush: shadow buffer, `display_flush()` / `display_flush_invalidate()` |
+| `display_flush_runs.c`, `priv_display_flush.h` | changed-tile run finder behind `display_flush()`; pure C, no ESP-IDF or U8g2 dependency |
+
+At the top level: `Kconfig`, the display menuconfig options.
 
 ## Design
 
