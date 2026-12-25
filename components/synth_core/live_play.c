@@ -13,6 +13,7 @@
 #include "seq_clamp.h"
 #include "custompatches/fm_voice.h"
 #include "esp_log.h"
+#include <stdatomic.h>
 #include <math.h>
 #include <string.h>
 
@@ -291,7 +292,7 @@ static void live_push_params_lost_in_configure(void)
 #define NOTES_PER_WORD   32u
 #define NOTE_WORD_COUNT  (MIDI_NOTE_COUNT / NOTES_PER_WORD)
 
-typedef struct { volatile uint32_t words[NOTE_WORD_COUNT]; } note_set_t;
+typedef struct { _Atomic uint32_t words[NOTE_WORD_COUNT]; } note_set_t;
 
 static note_set_t    s_held_notes_ble_ui;
 static note_set_t    s_pedal_sustained_notes_ble_ui;
@@ -299,19 +300,17 @@ static volatile bool s_pedal_down_ble_ui;
 
 static void note_set_add(note_set_t *set, uint8_t note)
 {
-    set->words[note / NOTES_PER_WORD] |= 1u << (note % NOTES_PER_WORD);
+    atomic_fetch_or(&set->words[note / NOTES_PER_WORD], 1u << (note % NOTES_PER_WORD));
 }
 
 static void note_set_remove(note_set_t *set, uint8_t note)
 {
-    set->words[note / NOTES_PER_WORD] &= ~(1u << (note % NOTES_PER_WORD));
+    atomic_fetch_and(&set->words[note / NOTES_PER_WORD], ~(1u << (note % NOTES_PER_WORD)));
 }
 
 static uint32_t note_set_take_word(note_set_t *set, uint8_t word)
 {
-    uint32_t notes = set->words[word];
-    set->words[word] = 0;
-    return notes;
+    return atomic_exchange(&set->words[word], 0);
 }
 
 static void live_send_note(uint8_t note, float velocity)

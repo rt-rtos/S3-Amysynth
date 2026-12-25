@@ -69,7 +69,7 @@ static const char *TAG_TASK = "synth_ui";
 
 static u8g2_t *s_u8g2 = NULL;
 
-volatile bool ui_force_redraw = true;
+_Atomic bool ui_force_redraw = true;
 
 static struct {
     volatile bool    delete_pending;
@@ -319,7 +319,7 @@ static void ui_render(void)
     uint32_t signature = desc->build_and_hash(&view_data);
     signature ^= overlay_signature();
 
-    const bool full_redraw = ui_force_redraw || view != s_drawn_view;
+    const bool full_redraw = atomic_exchange(&ui_force_redraw, false) || view != s_drawn_view;
     if (!full_redraw && signature == s_drawn_signature) return;
 
     desc->draw_to_buffer(s_u8g2, &view_data);
@@ -331,7 +331,6 @@ static void ui_render(void)
     display_flush(s_u8g2);
     s_drawn_signature = signature;
     s_drawn_view      = view;
-    ui_force_redraw   = false;
 }
 
 static bool playhead_moved_since_render(void)

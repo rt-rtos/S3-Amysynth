@@ -1,4 +1,5 @@
 #pragma once
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -24,7 +25,7 @@ extern synth_ui_state_t *ui_state_ptr;
 #define ui_state (*ui_state_ptr)
 void synth_ui_state_init(void);
 
-extern volatile bool     ui_force_redraw;
+extern _Atomic bool     ui_force_redraw;
 extern uint8_t           ui_adsr_layer;
 extern uint8_t           ui_adsr_track;
 extern bool              ui_filter_editor_open;

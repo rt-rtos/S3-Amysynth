@@ -76,7 +76,7 @@ static const char *TAG = "main";
 #define DEFERRED_STARTUP_TASK_STACK_BYTES 2048
 #define DEFERRED_STARTUP_DELAY_MS 1000
 
-#define BUTTON_QUEUE_DEPTH 16
+#define BUTTON_QUEUE_DEPTH 32
 
 #define AMY_OWN_RENDER_TASKS_OFF 0
 #define AMY_OVERLOAD_RESET_OFF 0.0f
@@ -92,9 +92,10 @@ static volatile uint32_t s_seq_tick_hook_count = 0;
 static volatile uint32_t s_render_block_count = 0;
 
 typedef struct {
+    long           encoder_steps;
     my_button_id_t id;
     button_event_t event;
-} button_msg_t;
+} input_msg_t;
 
 static void main_sequencer_tick_hook(uint32_t tick_count)
 {
@@ -172,10 +173,11 @@ static void amy_usb_render_task(void *arg) {
 static void button_handler_task(void *pvParameters)
 {
     (void)pvParameters;
-    button_msg_t msg;
+    input_msg_t msg;
     for (;;) {
         if (xQueueReceive(s_button_queue, &msg, portMAX_DELAY) == pdTRUE) {
-            input_dispatch_button(msg.id, msg.event);
+            if (msg.encoder_steps != 0) input_dispatch_encoder_steps(msg.encoder_steps);
+            else                        input_dispatch_button(msg.id, msg.event);
         }
     }
 }
@@ -185,11 +187,15 @@ static bool has_button_task(void)
     return s_button_queue != NULL;
 }
 
+static void queue_in_order_or_drop(const input_msg_t *msg)
+{
+    const TickType_t no_wait = 0;
+    (void)xQueueSend(s_button_queue, msg, no_wait);
+}
+
 static void queue_button_event_in_order_or_drop(my_button_id_t button, button_event_t event)
 {
-    const button_msg_t msg = { .id = button, .event = event };
-    const TickType_t no_wait = 0;
-    (void)xQueueSend(s_button_queue, &msg, no_wait);
+    queue_in_order_or_drop(&(input_msg_t){ .id = button, .event = event });
 }
 
 static void harness_inject_button_hook(int button_id, harness_btn_act_t act)
@@ -210,7 +216,7 @@ static void harness_inject_button_hook(int button_id, harness_btn_act_t act)
 
 static void harness_inject_encoder_hook(long steps)
 {
-    input_dispatch_encoder_steps(steps);
+    if (has_button_task()) queue_in_order_or_drop(&(input_msg_t){ .encoder_steps = steps });
 }
 
 static bool is_dispatched_event(button_event_t event)
@@ -468,7 +474,7 @@ static void start_render_task(void)
 
 static void start_button_task(void)
 {
-    s_button_queue = xQueueCreate(BUTTON_QUEUE_DEPTH, sizeof(button_msg_t));
+    s_button_queue = xQueueCreate(BUTTON_QUEUE_DEPTH, sizeof(input_msg_t));
     if (s_button_queue == NULL) {
         ESP_LOGW(TAG, "Button queue creation failed; callbacks will run inline");
         return;
