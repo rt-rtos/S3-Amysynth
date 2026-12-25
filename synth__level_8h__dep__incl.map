@@ -1,0 +1,17 @@
+<map id="components/synth_core/include/synth_level.h" name="components/synth_core/include/synth_level.h">
+<area shape="rect" id="Node000001" title=" " alt="" coords="657,5,835,45"/>
+<area shape="rect" id="Node000002" href="$arp__core_8c.html" title=" " alt="" coords="5,93,183,133"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="644,40,436,63,194,96,183,98,182,92,194,91,436,58,644,34"/>
+<area shape="rect" id="Node000003" href="$mixer_8c.html" title=" " alt="" coords="207,93,384,133"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="644,49,385,98,384,93,643,43"/>
+<area shape="rect" id="Node000004" href="$seq__core__lfo_8c.html" title=" " alt="" coords="408,93,633,133"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="685,53,571,96,569,91,683,48"/>
+<area shape="rect" id="Node000005" href="$synth__level_8c.html" title=" " alt="" coords="657,93,835,133"/>
+<area shape="poly" id="edge4_Node000001_Node000005" title=" " alt="" coords="749,59,749,93,743,93,743,59"/>
+<area shape="rect" id="Node000006" href="$synth__ui__task_8c.html" title=" " alt="" coords="859,93,1046,133"/>
+<area shape="poly" id="edge5_Node000001_Node000006" title=" " alt="" coords="805,48,908,91,906,96,803,53"/>
+<area shape="rect" id="Node000007" href="$transport__stop_8c.html" title=" " alt="" coords="1071,93,1248,133"/>
+<area shape="poly" id="edge6_Node000001_Node000007" title=" " alt="" coords="849,45,1071,91,1070,96,847,50"/>
+<area shape="rect" id="Node000008" href="$voice__config_8c.html" title=" " alt="" coords="1272,93,1449,133"/>
+<area shape="poly" id="edge7_Node000001_Node000008" title=" " alt="" coords="849,36,1041,59,1261,91,1272,93,1271,98,1260,96,1040,65,848,41"/>
+</map>

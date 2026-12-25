@@ -1,0 +1,38 @@
+var quantizer_8c =
+[
+    [ "nearest_note_t", "structnearest__note__t.html", "structnearest__note__t" ],
+    [ "tone_penalty_t", "structtone__penalty__t.html", "structtone__penalty__t" ],
+    [ "tone_option_t", "structtone__option__t.html", "structtone__option__t" ],
+    [ "voicing_choices_t", "structvoicing__choices__t.html", "structvoicing__choices__t" ],
+    [ "END", "quantizer_8c.html#a29fd18bed01c4d836c7ebfe73a125c3f", null ],
+    [ "HIGHEST_CHORD_OCTAVE", "quantizer_8c.html#a17100e091721fdfb4da6b6b0f624d0f9", null ],
+    [ "LOWEST_CHORD_OCTAVE", "quantizer_8c.html#a77f9c413ea1ec324072d4a1f19548d0b", null ],
+    [ "MIDI_NOTE_MAX", "quantizer_8c.html#ad773bbffd09cc8a2309ceb7e9e69bab9", null ],
+    [ "SAME_NOTE_PENALTY", "quantizer_8c.html#ab3a0fa3895852e8fed02e3b1eb3350a8", null ],
+    [ "chord_tone_role_t", "quantizer_8c.html#afd79652254fc6e7c15451c077f88a95a", [
+      [ "ROLE_ROOT", "quantizer_8c.html#afd79652254fc6e7c15451c077f88a95aaaad2928df914218ac6bc269fd007dbb6", null ],
+      [ "ROLE_THIRD_OR_SUSPENSION", "quantizer_8c.html#afd79652254fc6e7c15451c077f88a95aa9f5bf436be399d4e70a5dc3f2385aef0", null ],
+      [ "ROLE_PERFECT_FIFTH", "quantizer_8c.html#afd79652254fc6e7c15451c077f88a95aa1618b295b9201185b5b061f7ab6ed8a5", null ],
+      [ "ROLE_ALTERED_FIFTH", "quantizer_8c.html#afd79652254fc6e7c15451c077f88a95aadd3edbcb719307c11abcc1594df53165", null ],
+      [ "ROLE_SIXTH_OR_SEVENTH", "quantizer_8c.html#afd79652254fc6e7c15451c077f88a95aac1eb547fd7e9499dbdfb241c401a534a", null ],
+      [ "ROLE_EXTENSION", "quantizer_8c.html#afd79652254fc6e7c15451c077f88a95aa47a7748adf90e03c39c0f0b2629a32eb", null ]
+    ] ],
+    [ "advance_to_next_voicing", "quantizer_8c.html#afb17bd12ae7905860a75401b063d6a94", null ],
+    [ "chord_tone_role", "quantizer_8c.html#a59b2e91e04ed87cb4d097de7b81e2f48", null ],
+    [ "collect_tone_options", "quantizer_8c.html#a9a23e759498eb1daaced4258043cdb20", null ],
+    [ "collect_tone_penalties", "quantizer_8c.html#a14d22c117a9bf62c3b03713c86fa507c", null ],
+    [ "floor_div", "quantizer_8c.html#ac5198014399395d4c8e5389024b0807e", null ],
+    [ "keep_nearest_lower_on_tie", "quantizer_8c.html#a3d771ec2e548d71d1d3dfb88edc678ad", null ],
+    [ "lower_row_has_note", "quantizer_8c.html#a6a93c72506f7acd3c02d47147ced0bc5", null ],
+    [ "nearest_octave_of_tone", "quantizer_8c.html#a73d5fd971d830b3c187342565e9971d7", null ],
+    [ "quantizer_chord_intervals", "quantizer_8c.html#ab584a035712841fdfacc92e1b8c0a47b", null ],
+    [ "quantizer_chord_tone_count", "quantizer_8c.html#a4710a38667a00ed7ab615e2ed1167dd8", null ],
+    [ "quantizer_get_scale", "quantizer_8c.html#af8a849d4fa121dec3d2c2882fbe97e00", null ],
+    [ "quantizer_snap_to_chord", "quantizer_8c.html#ae09a37a51b75412e267e28fe908c6396", null ],
+    [ "quantizer_snap_to_scale", "quantizer_8c.html#aa55f113109a8e3320cb68f63a90dbc2a", null ],
+    [ "quantizer_voice_chord", "quantizer_8c.html#aeb7462e693ed1210fb66dabe23050daa", null ],
+    [ "voicing_cost", "quantizer_8c.html#a4af3c440547a717977d0b461118d9c2e", null ],
+    [ "s_chord_intervals", "quantizer_8c.html#acea09bc0daf5f63610e3951353bf9e65", null ],
+    [ "s_role_penalties", "quantizer_8c.html#a6d341613c5b86487121b694bb39c95ed", null ],
+    [ "s_scales", "quantizer_8c.html#a7f1b01a8d959d95c7b308cee4a4eafcd", null ]
+];

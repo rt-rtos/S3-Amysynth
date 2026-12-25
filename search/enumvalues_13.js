@@ -1,0 +1,23 @@
+var searchData=
+[
+  ['tail_5fosc_0',['TAIL_OSC',['../bass__presets_8c.html#aae05225933a42f81e7c4a9fb286596f9ac5a76f711b6a6ee24fb3759628bedbc0',1,'bass_presets.c']]],
+  ['tempo_1',['TEMPO',['../amy_8h.html#a41000f175dc0115080e2a682cc06dbe9af5f1389dbbffd9825cdd4de2123d796a',1,'amy.h']]],
+  ['text_5fbottom_5fto_5ftop_2',['TEXT_BOTTOM_TO_TOP',['../display__ratchet_8c.html#aba01db17f4a2bfbc3db60dc172972a25add807624e48119f35212ca635c54ddc2',1,'display_ratchet.c']]],
+  ['text_5fleft_5fto_5fright_3',['TEXT_LEFT_TO_RIGHT',['../display__ratchet_8c.html#aba01db17f4a2bfbc3db60dc172972a25a0b3e4cefe555c162c3b82a7f6fb0ac95',1,'display_ratchet.c']]],
+  ['transport_5ffade_5flink_5frows_4',['TRANSPORT_FADE_LINK_ROWS',['../ui__screen__mixer_8c.html#ad63240694c6dc2a28c24bfc2db90ad7aa5638e3242dc75471b86b36488fab8b2e',1,'ui_screen_mixer.c']]],
+  ['trig_5fjob_5ffire_5fstep_5',['TRIG_JOB_FIRE_STEP',['../seq__trig__pump_8c.html#ac9420823bfeba78fce625fc105e3b01da26d3d7c8f30f2ac17d2bd6e25539010a',1,'seq_trig_pump.c']]],
+  ['trig_5fjob_5fkill_5fsequenced_5fvoices_6',['TRIG_JOB_KILL_SEQUENCED_VOICES',['../seq__trig__pump_8c.html#ac9420823bfeba78fce625fc105e3b01da89b5dc8e9270d3d7201a40f065b3c765',1,'seq_trig_pump.c']]],
+  ['tstop_5fcut_7',['TSTOP_CUT',['../transport__stop_8h.html#ae8f40e34426da2967f03da9462b6c2f2a0327eed7ab1f2a6d6f50ade4808e288b',1,'transport_stop.h']]],
+  ['tstop_5fcut_5fat_5fquarter_5fnote_8',['TSTOP_CUT_AT_QUARTER_NOTE',['../transport__stop_8h.html#ae8f40e34426da2967f03da9462b6c2f2a8eb6b5c076734a5d9196e9a6f1ee550f',1,'transport_stop.h']]],
+  ['tstop_5ffade_9',['TSTOP_FADE',['../transport__stop_8h.html#ae8f40e34426da2967f03da9462b6c2f2a264d0d8c839c04427776ce369f1d1e7a',1,'transport_stop.h']]],
+  ['tstop_5ffade_5f1_5fbar_10',['TSTOP_FADE_1_BAR',['../transport__stop_8h.html#a9fe1a5ea17c8719a4ef54c6b04c60730aad535c41d0fe04414dbd78ff14b9bf23',1,'transport_stop.h']]],
+  ['tstop_5ffade_5f2_5fbars_11',['TSTOP_FADE_2_BARS',['../transport__stop_8h.html#a9fe1a5ea17c8719a4ef54c6b04c60730a595d35e039bf24f505ab0981700f9d1d',1,'transport_stop.h']]],
+  ['tstop_5ffade_5f4_5fbars_12',['TSTOP_FADE_4_BARS',['../transport__stop_8h.html#a9fe1a5ea17c8719a4ef54c6b04c60730ae1bcaf5470015b12569e8f52d33b53aa',1,'transport_stop.h']]],
+  ['tstop_5ffade_5fcount_13',['TSTOP_FADE_COUNT',['../transport__stop_8h.html#a9fe1a5ea17c8719a4ef54c6b04c60730a85bff0acb53e3d783133bbe2b1958ddf',1,'transport_stop.h']]],
+  ['tstop_5ffade_5fquarter_5fnote_14',['TSTOP_FADE_QUARTER_NOTE',['../transport__stop_8h.html#a9fe1a5ea17c8719a4ef54c6b04c60730ac84c49e80cb58d26fd632b8632fa9b92',1,'transport_stop.h']]],
+  ['tstop_5flet_5fring_15',['TSTOP_LET_RING',['../transport__stop_8h.html#ae8f40e34426da2967f03da9462b6c2f2af3129855d8d7378f33932c37a2256939',1,'transport_stop.h']]],
+  ['tstop_5fmode_5fcount_16',['TSTOP_MODE_COUNT',['../transport__stop_8h.html#ae8f40e34426da2967f03da9462b6c2f2a1823233cfced52b5e50e2a9aa5b2d2ba',1,'transport_stop.h']]],
+  ['turn_5fedits_5fcell_17',['TURN_EDITS_CELL',['../ui__screen__mixer_8c.html#a1e8242959224495bf2cef4d7f75ab6afad38b5883b62ef623718226591846fb89',1,'ui_screen_mixer.c']]],
+  ['turn_5fscrolls_5frows_18',['TURN_SCROLLS_ROWS',['../ui__screen__mixer_8c.html#a1e8242959224495bf2cef4d7f75ab6afad4df833a5ff32d9f0b4fd024d4dd3ec2',1,'ui_screen_mixer.c']]],
+  ['turn_5fselects_5fcell_19',['TURN_SELECTS_CELL',['../ui__screen__mixer_8c.html#a1e8242959224495bf2cef4d7f75ab6afa97fc98ad8b62b5f03a81360fea30d7f6',1,'ui_screen_mixer.c']]]
+];

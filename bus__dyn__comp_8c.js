@@ -1,0 +1,36 @@
+var bus__dyn__comp_8c =
+[
+    [ "compressor_t", "structcompressor__t.html", "structcompressor__t" ],
+    [ "KEY_FILTER_STEPS", "bus__dyn__comp_8c.html#abadab12f4a18c70360a41376e53cd3dd", null ],
+    [ "KEY_HIGHPASS_FIRST_HZ", "bus__dyn__comp_8c.html#a75b89a1ea6651d6f011a6fdd9db3286f", null ],
+    [ "KEY_HIGHPASS_LAST_HZ", "bus__dyn__comp_8c.html#a76032a30d76c56adf9a22071cb64fff5", null ],
+    [ "KEY_LOWPASS_FIRST_HZ", "bus__dyn__comp_8c.html#ad0abce0012a7a5124130ff46a1e146d4", null ],
+    [ "KEY_LOWPASS_LAST_HZ", "bus__dyn__comp_8c.html#aef2095c3544f0ef130a79457d40c713c", null ],
+    [ "LOG2_RADIANS_PER_SAMPLE", "bus__dyn__comp_8c.html#a22045aae3ccae5462ae03137ad2604d4", null ],
+    [ "LOG2_S823", "bus__dyn__comp_8c.html#a0ac079ddfb4e6d5e804ad64a641e14d7", null ],
+    [ "LOG2_TO_X10DB_Q16", "bus__dyn__comp_8c.html#a7957d2bbbc34baa200c4c34aa99fd1ea", null ],
+    [ "TWO_PI", "bus__dyn__comp_8c.html#a3b947f4b635461030ff2d87833e5049e", null ],
+    [ "key_filter_t", "bus__dyn__comp_8c.html#a2cdbffb05d58b99e7a2992ab5d3217c9", [
+      [ "KEY_LOWPASS", "bus__dyn__comp_8c.html#a2cdbffb05d58b99e7a2992ab5d3217c9a552283fe8a5963bbc24109fcda483a6c", null ],
+      [ "KEY_UNFILTERED", "bus__dyn__comp_8c.html#a2cdbffb05d58b99e7a2992ab5d3217c9a5ecc5770cd9930c41139660168f467da", null ],
+      [ "KEY_HIGHPASS", "bus__dyn__comp_8c.html#a2cdbffb05d58b99e7a2992ab5d3217c9a471ba3b0ee08237e7b1ce144c5f3c5fc", null ]
+    ] ],
+    [ "bus_dyn_comp_gain_reduction_x10db", "bus__dyn__comp_8c.html#aee48eeec80bc90743d137a5ceff5d0ef", null ],
+    [ "compressor_refresh", "bus__dyn__comp_8c.html#a421de2e05b4da441cbcf2d1dbe28bca0", null ],
+    [ "derive_gain_curve", "bus__dyn__comp_8c.html#ab1e3ca330a877ffd04b8158f10e2d744", null ],
+    [ "dyn_comp_apply", "bus__dyn__comp_8c.html#a599d62fc3ef6f069104580205167207b", null ],
+    [ "dyn_comp_measure_keys_before_gains", "bus__dyn__comp_8c.html#adebd67f5aedbcbe8ff10d8d6e0148777", null ],
+    [ "filtered_key_peak", "bus__dyn__comp_8c.html#a461cb15f4147f4094cd2e15666aca321", null ],
+    [ "gain_curve", "bus__dyn__comp_8c.html#af0d4832d3e5bcb33ec7f4498c729785b", null ],
+    [ "interpolate", "bus__dyn__comp_8c.html#a936e343459731b09eb4947f46be3b51e", null ],
+    [ "key_cutoff", "bus__dyn__comp_8c.html#afd7d9bb740c462c8610862c2c9950ed7", null ],
+    [ "key_filter_for", "bus__dyn__comp_8c.html#a18285b6e0ed1ca7911631c5145ffb78a", null ],
+    [ "next_gain", "bus__dyn__comp_8c.html#aa97ffa26d532484f9382624de66aad74", null ],
+    [ "publish_gain_reduction", "bus__dyn__comp_8c.html#aa0cc5c76562ae02b909bac8a0d5d71e1", null ],
+    [ "ramp_to_gain", "bus__dyn__comp_8c.html#abaaf07d2167409ba86732143cad3a9ae", null ],
+    [ "reduction_in_x10db", "bus__dyn__comp_8c.html#adb9455f9a8cb82ee383a937b4eb10936", null ],
+    [ "reload_settings", "bus__dyn__comp_8c.html#a78f19306ac4ff1a504c3a6ca008977f3", null ],
+    [ "restart_on_switch", "bus__dyn__comp_8c.html#a05a1e1be0943e07c8d63f6ef04d18a33", null ],
+    [ "s_compressors", "bus__dyn__comp_8c.html#a0f9848148dbe1df0d210b485f168429e", null ],
+    [ "s_gain_reduction_x10db", "bus__dyn__comp_8c.html#a5fa1639487c3e4df156ed39137debf22", null ]
+];

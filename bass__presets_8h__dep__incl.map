@@ -1,0 +1,39 @@
+<map id="components/synth_core/include/custompatches/bass_presets.h" name="components/synth_core/include/custompatches/bass_presets.h">
+<area shape="rect" id="Node000001" title=" " alt="" coords="1390,5,1567,60"/>
+<area shape="rect" id="Node000002" href="$bass__presets_8c.html" title=" " alt="" coords="1141,115,1366,155"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="1409,68,1297,118,1295,113,1407,63"/>
+<area shape="rect" id="Node000003" href="$drone__core_8c.html" title=" " alt="" coords="1390,108,1567,163"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="1481,74,1481,108,1476,108,1476,74"/>
+<area shape="rect" id="Node000004" href="$seq__core__internal_8h.html" title=" " alt="" coords="1591,108,1782,163"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="1546,63,1634,106,1631,110,1544,68"/>
+<area shape="rect" id="Node000005" href="$seq__chords_8c.html" title=" " alt="" coords="5,218,221,258"/>
+<area shape="poly" id="edge4_Node000004_Node000005" title=" " alt="" coords="1578,165,1374,187,1200,196,1047,196,904,191,761,187,609,186,436,193,234,213,190,221,189,215,233,208,436,188,608,181,761,181,904,186,1047,191,1200,191,1373,182,1577,160"/>
+<area shape="rect" id="Node000006" href="$seq__core__dist_8c.html" title=" " alt="" coords="246,211,437,265"/>
+<area shape="poly" id="edge5_Node000004_Node000006" title=" " alt="" coords="1578,165,1406,184,1260,192,1131,192,1011,189,891,185,763,186,618,194,448,213,438,215,437,210,448,208,618,189,762,181,891,180,1011,183,1131,187,1260,186,1406,179,1577,160"/>
+<area shape="rect" id="Node000007" href="$seq__core__dump_8c.html" title=" " alt="" coords="461,211,651,265"/>
+<area shape="poly" id="edge6_Node000004_Node000007" title=" " alt="" coords="1578,165,1439,181,1320,189,1118,189,917,189,800,197,663,213,652,215,651,210,662,208,800,191,917,184,1118,183,1320,183,1438,176,1577,160"/>
+<area shape="rect" id="Node000008" href="$seq__core__editors_8c.html" title=" " alt="" coords="675,211,866,265"/>
+<area shape="poly" id="edge7_Node000004_Node000008" title=" " alt="" coords="1578,165,1471,179,1380,186,1225,189,1072,192,982,200,878,213,867,215,866,210,877,208,982,194,1071,187,1225,184,1380,180,1471,173,1577,160"/>
+<area shape="rect" id="Node000009" href="$seq__core__engine_8c.html" title=" " alt="" coords="890,211,1081,265"/>
+<area shape="poly" id="edge8_Node000004_Node000009" title=" " alt="" coords="1577,165,1440,183,1333,189,1226,196,1092,213,1082,215,1081,210,1092,208,1226,190,1332,184,1440,177,1577,160"/>
+<area shape="rect" id="Node000010" href="$seq__core__env_8c.html" title=" " alt="" coords="1105,218,1335,258"/>
+<area shape="poly" id="edge9_Node000004_Node000010" title=" " alt="" coords="1578,165,1312,221,1311,215,1577,160"/>
+<area shape="rect" id="Node000011" href="$seq__core__filter_8c.html" title=" " alt="" coords="1359,211,1550,265"/>
+<area shape="poly" id="edge10_Node000004_Node000011" title=" " alt="" coords="1615,170,1516,213,1514,208,1613,166"/>
+<area shape="rect" id="Node000012" href="$seq__core__lfo_8c.html" title=" " alt="" coords="1574,218,1799,258"/>
+<area shape="poly" id="edge11_Node000004_Node000012" title=" " alt="" coords="1689,177,1689,218,1684,218,1684,177"/>
+<area shape="rect" id="Node000013" href="$seq__core__progression_8c.html" title=" " alt="" coords="1823,211,2014,265"/>
+<area shape="poly" id="edge12_Node000004_Node000013" title=" " alt="" coords="1760,166,1859,208,1857,213,1758,170"/>
+<area shape="rect" id="Node000014" href="$seq__core__snapshot_8c.html" title=" " alt="" coords="2038,211,2229,265"/>
+<area shape="poly" id="edge13_Node000004_Node000014" title=" " alt="" coords="1796,157,2027,208,2039,211,2037,216,2026,213,1795,162"/>
+<area shape="rect" id="Node000015" href="$seq__core__state_8c.html" title=" " alt="" coords="2253,211,2443,265"/>
+<area shape="poly" id="edge14_Node000004_Node000015" title=" " alt="" coords="1796,145,2003,170,2242,208,2253,210,2252,215,2241,213,2003,176,1795,150"/>
+<area shape="rect" id="Node000016" href="$seq__core__synth_8c.html" title=" " alt="" coords="2467,211,2658,265"/>
+<area shape="poly" id="edge15_Node000004_Node000016" title=" " alt="" coords="1796,140,2095,162,2276,182,2456,208,2467,210,2466,215,2456,213,2275,187,2095,168,1796,145"/>
+<area shape="rect" id="Node000017" href="$seq__core__tempo_8c.html" title=" " alt="" coords="2682,211,2873,265"/>
+<area shape="poly" id="edge16_Node000004_Node000017" title=" " alt="" coords="1796,136,1966,143,2184,155,2427,177,2671,208,2682,210,2681,215,2670,213,2426,182,2183,161,1965,148,1796,142"/>
+<area shape="rect" id="Node000018" href="$seq__core__trig_8c.html" title=" " alt="" coords="2897,211,3087,265"/>
+<area shape="poly" id="edge17_Node000004_Node000018" title=" " alt="" coords="1796,134,1999,138,2270,149,2577,171,2733,188,2886,208,2897,210,2896,215,2885,213,2732,193,2576,177,2270,155,1999,143,1796,140"/>
+<area shape="rect" id="Node000019" href="$seq__trig__pump_8c.html" title=" " alt="" coords="3112,211,3296,265"/>
+<area shape="poly" id="edge18_Node000004_Node000019" title=" " alt="" coords="1796,137,2461,162,2831,182,2984,195,3100,208,3112,210,3111,215,3100,213,2983,200,2830,188,2461,167,1796,142"/>
+</map>

@@ -1,0 +1,57 @@
+var fm__voice_8h =
+[
+    [ "fm_op_env_t", "structfm__op__env__t.html", "structfm__op__env__t" ],
+    [ "fm_voice_t", "structfm__voice__t.html", "structfm__voice__t" ],
+    [ "FM_A4_HZ", "fm__voice_8h.html#a5946d3cb8d745218311a951103dac114", null ],
+    [ "FM_ALGO_CUSTOM", "fm__voice_8h.html#ac29145a29b46e6bc177a0c7fa319d93d", null ],
+    [ "FM_ALGO_FIRST", "fm__voice_8h.html#ad36e87a220d84e86c1d463b45db8d608", null ],
+    [ "FM_ALGO_OF_PRESETS", "fm__voice_8h.html#ac8d13016eca6a0665374399e2ade2785", null ],
+    [ "FM_CONTROL_OSC", "fm__voice_8h.html#a0157f869698e3fe65a912429b8c35dc2", null ],
+    [ "FM_EG_LEVEL_MAX", "fm__voice_8h.html#afc5ae8350eb84ec9d4d44f74b608527f", null ],
+    [ "FM_EG_LEVELS_PER_DOUBLING", "fm__voice_8h.html#aa7e478dc8786a6304d1cf6603a9d6b0f", null ],
+    [ "FM_EG_RATE_MAX", "fm__voice_8h.html#a5cb0d4e81982eb552aa140fd96c57c9a", null ],
+    [ "FM_OSCS_PER_VOICE", "fm__voice_8h.html#a481980982128bd6977408ac5b5ae468d", null ],
+    [ "FM_PUSH_OP", "fm__voice_8h.html#a72f156781c4aa461332ef0030cf62c44", null ],
+    [ "FM_PUSH_OP_UNSETTING_RATIO", "fm__voice_8h.html#a788498e90ff28f7631607596ce3e4f13", null ],
+    [ "fm_field_t", "fm__voice_8h.html#aa2edeb86cb345c5e5128c8cf6390f957", [
+      [ "FM_FIELD_FREQ_COARSE", "fm__voice_8h.html#aa2edeb86cb345c5e5128c8cf6390f957a9aa8a2227d796fe817e4fc9e5dfd064b", null ],
+      [ "FM_FIELD_FREQ_FINE", "fm__voice_8h.html#aa2edeb86cb345c5e5128c8cf6390f957ac9ca3419a703b9c6fe1d0fa4c96dde87", null ],
+      [ "FM_FIELD_LEVEL", "fm__voice_8h.html#aa2edeb86cb345c5e5128c8cf6390f957ace98ee6f26efbe385ee57a5a44c57538", null ],
+      [ "FM_FIELD_EG_R1", "fm__voice_8h.html#aa2edeb86cb345c5e5128c8cf6390f957a9cdccbee08e508a2f39f905f53a63947", null ],
+      [ "FM_FIELD_EG_R2", "fm__voice_8h.html#aa2edeb86cb345c5e5128c8cf6390f957ae936dbd61e48c15a113c137b230f812f", null ],
+      [ "FM_FIELD_EG_R3", "fm__voice_8h.html#aa2edeb86cb345c5e5128c8cf6390f957a17b0bd8e0b69fb431901cbc456270c0f", null ],
+      [ "FM_FIELD_EG_R4", "fm__voice_8h.html#aa2edeb86cb345c5e5128c8cf6390f957ae6fa25b2e9fec02500bf349c76de37c3", null ],
+      [ "FM_FIELD_EG_L1", "fm__voice_8h.html#aa2edeb86cb345c5e5128c8cf6390f957add671f09cac990a07af35da7684ad8de", null ],
+      [ "FM_FIELD_EG_L2", "fm__voice_8h.html#aa2edeb86cb345c5e5128c8cf6390f957a3db0dfcb2ccc77a2b6cd2417e7709e81", null ],
+      [ "FM_FIELD_EG_L3", "fm__voice_8h.html#aa2edeb86cb345c5e5128c8cf6390f957a9cbd026095715819d026002ecf5f0b6d", null ],
+      [ "FM_FIELD_EG_L4", "fm__voice_8h.html#aa2edeb86cb345c5e5128c8cf6390f957a5b7e323790622027033c7fb1685d9c47", null ],
+      [ "FM_FIELD_FEEDBACK", "fm__voice_8h.html#aa2edeb86cb345c5e5128c8cf6390f957ab9e8571a94d0260ea84782b608dd5944", null ],
+      [ "FM_FIELD_COUNT", "fm__voice_8h.html#aa2edeb86cb345c5e5128c8cf6390f957a102682e8d5ddc4324d3370f95f8aab9b", null ]
+    ] ],
+    [ "fm_push_scope_t", "fm__voice_8h.html#acd38650980f6219e4c0f778f3d50a4b8", [
+      [ "FM_PUSH_FIRST_OP", "fm__voice_8h.html#acd38650980f6219e4c0f778f3d50a4b8a34d326c78096ff52a297cd055002f1cb", null ],
+      [ "FM_PUSH_FIRST_OP_UNSETTING_RATIO", "fm__voice_8h.html#acd38650980f6219e4c0f778f3d50a4b8a7dae2dbf178bd49fb55a5db9db444841", null ],
+      [ "FM_PUSH_ROUTING", "fm__voice_8h.html#acd38650980f6219e4c0f778f3d50a4b8af52ef1f950f9a3fac7f2bb93554ecabf", null ],
+      [ "FM_PUSH_ALL_WITHOUT_UNSETTING_RATIOS", "fm__voice_8h.html#acd38650980f6219e4c0f778f3d50a4b8a094fb14aa6214330c8fcc4e7b4336faa", null ]
+    ] ],
+    [ "fm_route_result_t", "fm__voice_8h.html#af423fa6e9dc039e55fed807ca83bff1e", [
+      [ "FM_ROUTE_OK", "fm__voice_8h.html#af423fa6e9dc039e55fed807ca83bff1ea48d2fd5747fa7a7283a556f0d9b7c810", null ],
+      [ "FM_ROUTE_INVALID", "fm__voice_8h.html#af423fa6e9dc039e55fed807ca83bff1ea43e5049761f2461ce0ea895fde50d218", null ],
+      [ "FM_ROUTE_LOOP", "fm__voice_8h.html#af423fa6e9dc039e55fed807ca83bff1ea6fdf5692c6d755e506f3dc80324bdf4d", null ],
+      [ "FM_ROUTE_NO_BUS", "fm__voice_8h.html#af423fa6e9dc039e55fed807ca83bff1ea2b1007d9e1e676f4fe81d1c2de590bd7", null ]
+    ] ],
+    [ "fm_eg_level_to_amp", "fm__voice_8h.html#acf0398a9b92a7e2d78d625d31b8c8ae6", null ],
+    [ "fm_voice_configure_track", "fm__voice_8h.html#ab168d77c532e3d81f3b321caf3fdc015", null ],
+    [ "fm_voice_default", "fm__voice_8h.html#a5c28746a9fbdb64a3e0198efeb3f21c7", null ],
+    [ "fm_voice_env_times_ms", "fm__voice_8h.html#a113117c2cee0a785e17760cffd70ff58", null ],
+    [ "fm_voice_graph", "fm__voice_8h.html#a663e5b9f798b0358f849d78b3ffd1481", null ],
+    [ "fm_voice_op_is_fixed", "fm__voice_8h.html#a91e57a8441d867256bcaac4e7dfd6de0", null ],
+    [ "fm_voice_push", "fm__voice_8h.html#abf6a2a2c559dea082b20312fb23bd4ea", null ],
+    [ "fm_voice_sanitize", "fm__voice_8h.html#a9cfb63136f718235b622ab578b2002d6", null ],
+    [ "fm_voice_set_fb_op", "fm__voice_8h.html#aa3bec9ce99e99f8b49a04a74cf67e452", null ],
+    [ "fm_voice_set_op_targets", "fm__voice_8h.html#a764a615dcb209a84dfef4f2523b6421b", null ],
+    [ "fm_voice_step", "fm__voice_8h.html#a87c9542391f37d54ef15fec75e569c2d", null ],
+    [ "fm_voice_step_algorithm", "fm__voice_8h.html#ac17354bfee1ebd670a0a2c668630a371", null ],
+    [ "fm_voice_toggle_fixed", "fm__voice_8h.html#af62552444bba564011dc4eb9774ff333", null ],
+    [ "fm_custom_voice", "fm__voice_8h.html#a2d5c85c37e392b1af0a5eccc6d659e08", null ]
+];

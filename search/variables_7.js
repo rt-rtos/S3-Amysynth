@@ -1,0 +1,28 @@
+var searchData=
+[
+  ['g_5fdyn_5fui_5fto_5frender_0',['g_dyn_ui_to_render',['../bus__dyn_8c.html#a28ef0080b2bbfbf25b47093b96c5524d',1,'g_dyn_ui_to_render:&#160;bus_dyn.c'],['../bus__dyn__internal_8h.html#a28ef0080b2bbfbf25b47093b96c5524d',1,'g_dyn_ui_to_render:&#160;bus_dyn.c']]],
+  ['gain_1',['gain',['../structcompressor__t.html#a20fdf051c9df9f73671c293d10959df3',1,'compressor_t']]],
+  ['gain_5flog2_2',['gain_log2',['../structdyn__env__t.html#a40bc2d0eed71643c8becf4cb8f7bc7a8',1,'dyn_env_t']]],
+  ['gain_5fper_5fover_3',['gain_per_over',['../structcompressor__t.html#a6d97f6d37a81b9aadd8edcffcf851e6a',1,'compressor_t']]],
+  ['gamma9001_5fpcm_4',['gamma9001_pcm',['../amy_8h.html#a824c40e224ea67baf63e3f98cd0563d1',1,'gamma9001_pcm:&#160;pcm.c'],['../pcm_8c.html#a824c40e224ea67baf63e3f98cd0563d1',1,'gamma9001_pcm:&#160;pcm.c']]],
+  ['gate_5fcv_5',['gate_cv',['../structnote__output__t.html#af3df298b7f56a659b411f0583d70ebab',1,'note_output_t']]],
+  ['gate_5ffraction_6',['gate_fraction',['../structdrone__params__t.html#a1ea6a8c6fc09d5d881dfa587e0163950',1,'drone_params_t::gate_fraction'],['../structdrone__state__t.html#a743f6a264634b71bbe2006868551e15e',1,'drone_state_t::gate_fraction']]],
+  ['gate_5fpct_7',['gate_pct',['../structarp__view__t.html#a78593dbe76d279c2a2d3e15ed0232353',1,'arp_view_t::gate_pct'],['../structarp__state__t.html#a3003686597c92211a992b9abbd0968bd',1,'arp_state_t::gate_pct'],['../structdrop__voice__t.html#ad13202df7dd84c1bc25f4500b992cd92',1,'drop_voice_t::gate_pct'],['../structarp__params__t.html#aa66d5014e67e56fa0268d778d31f2561',1,'arp_params_t::gate_pct'],['../structdrop__voice__params__t.html#af71c021ea67be0ddaa005efb272042ef',1,'drop_voice_params_t::gate_pct'],['../structseq__layer__t.html#a2470d48f52a71378a97ee8fcebbd8022',1,'seq_layer_t::gate_pct']]],
+  ['gate_5frunning_8',['gate_running',['../structdrone__state__t.html#a9a5e00e0c6b5bdf19d8198349c6303b3',1,'drone_state_t']]],
+  ['gate_5fsent_5funtil_5fms_5fat_5fsend_5ftempo_9',['gate_sent_until_ms_at_send_tempo',['../structdrone__state__t.html#ab98e8c2f88f38f63bd5ed06fdab29c70',1,'drone_state_t']]],
+  ['gate_5fsent_5funtil_5ftick_10',['gate_sent_until_tick',['../structdrone__state__t.html#aaff9a3d9bdb695858ba25174fe05f791',1,'drone_state_t']]],
+  ['gate_5fvolts_11',['gate_volts',['../structnote__output__t.html#a432601161bdf912c52646a679b74996d',1,'note_output_t']]],
+  ['generation_12',['generation',['../drop__core_8c.html#a240945185669680bcfcd13289bd5376a',1,'generation:&#160;drop_core.c'],['../ui__screen__wt_8c.html#a240945185669680bcfcd13289bd5376a',1,'generation:&#160;ui_screen_wt.c']]],
+  ['glide_5fms_13',['glide_ms',['../structlive__play__params__t.html#a1c3941ada052ee6d26894f4813190e4a',1,'live_play_params_t']]],
+  ['glitch_5ffilter_5fns_14',['glitch_filter_ns',['../structrotary__encoder__config__t.html#a69b312f4ecadeff1fae5f5d44e1fdb08',1,'rotary_encoder_config_t']]],
+  ['glob_15',['glob',['../structstaged__session__t.html#af83a810d750383575bc8c7299113be2d',1,'staged_session_t']]],
+  ['go_5fback_16',['go_back',['../structmenu__page__t.html#a875f6cde9814272fa3c10822c45d6d0e',1,'menu_page_t']]],
+  ['grab_5fmidi_5fnotes_17',['grab_midi_notes',['../structinstrument__info.html#ac2e85599c8246b6ee5157108171d469b',1,'instrument_info::grab_midi_notes'],['../structamy__event.html#afad67f92f7b4ae3e941f34f473084787',1,'amy_event::grab_midi_notes']]],
+  ['grain_18',['grain',['../structpcm__stretch__t.html#a62425ff3cd53356e0a78ffede0327e6e',1,'pcm_stretch_t']]],
+  ['graph_19',['graph',['../structfm__view__t.html#ac270750184e5d8bb227cf13890cf7075',1,'fm_view_t']]],
+  ['grid_20',['grid',['../structseq__layer__t.html#ac5eb4e313e67801dac7a82619f59d679',1,'seq_layer_t']]],
+  ['grid_5ftick_21',['grid_tick',['../structtrig__job__t.html#a9c4ae57f5456c60af7f0e3d02034cefb',1,'trig_job_t']]],
+  ['groove_5fpct_22',['groove_pct',['../structseq__layer__t.html#a8d7d421ec3f3131c8597a1d65e17318f',1,'seq_layer_t']]],
+  ['group_5fcenter_5fposition_23',['group_center_position',['../structunison__grid__t.html#a7c35c7954a5fd26cd775b9cb0336159c',1,'unison_grid_t']]],
+  ['groups_5fon_5fown_5fbus_5fmask_24',['groups_on_own_bus_mask',['../structstaged__glob__t.html#af5d6609aa8c1540af882e155a473a034',1,'staged_glob_t']]]
+];

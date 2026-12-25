@@ -1,0 +1,26 @@
+var structfx__state__t =
+[
+    [ "bus_dist_bits", "structfx__state__t.html#a8e68f27fba1d4674750da1f632979c85", null ],
+    [ "bus_dist_drive", "structfx__state__t.html#a565dc5c711816df7ea360903d3d58a9a", null ],
+    [ "bus_dist_mix_pct", "structfx__state__t.html#add01e42271fe2aa2435e665b8a3afcf0", null ],
+    [ "bus_dist_rate", "structfx__state__t.html#ab8eaf2696167d9201b238d6c5589418f", null ],
+    [ "bus_dist_stage_mask", "structfx__state__t.html#af1ecb05954357349df2603e4b7c8ce6e", null ],
+    [ "chorus_delay_samples", "structfx__state__t.html#aa800dd89a470cb6f72c02aaef6c25d22", null ],
+    [ "chorus_depth_pct", "structfx__state__t.html#ad294883f2c98536c40edd828212f2591", null ],
+    [ "chorus_level_pct", "structfx__state__t.html#a8bdac676886ba2e0051832c61f408e9d", null ],
+    [ "chorus_rate_centihz", "structfx__state__t.html#a68321369674a6fe90d93c69fe6a85223", null ],
+    [ "echo_delay_ms", "structfx__state__t.html#a5020a09431656a4c40e4d77097e87c95", null ],
+    [ "echo_div", "structfx__state__t.html#a175210a3635ef5a7af38f084da637a40", null ],
+    [ "echo_feedback_pct", "structfx__state__t.html#a190b4500c9c270670e60288ea2684d28", null ],
+    [ "echo_level_pct", "structfx__state__t.html#a7db42c2c52ad111ad8a0992ea045ad5d", null ],
+    [ "echo_sync", "structfx__state__t.html#ab1999f3840345a553011c5fcb03e2ca8", null ],
+    [ "echo_tone_pct", "structfx__state__t.html#a8384bbc5f9c72435011c0bae23413227", null ],
+    [ "eq_high_db", "structfx__state__t.html#afdb95e4d601b508eb3ca9f85a050d23d", null ],
+    [ "eq_low_db", "structfx__state__t.html#aa09686ba087d538036ddab099f43ea20", null ],
+    [ "eq_mid_db", "structfx__state__t.html#a36b6a12934514ab1de5b5b7a976e070b", null ],
+    [ "level_pct", "structfx__state__t.html#a75ba04d40a50b1db15ec16b672ca9ea7", null ],
+    [ "reverb_damping_pct", "structfx__state__t.html#af3d3ca09bffd5de5b7b2dbe10c7de678", null ],
+    [ "reverb_level_pct", "structfx__state__t.html#a6e79a503b457910c261122109dbb8d76", null ],
+    [ "reverb_liveness_pct", "structfx__state__t.html#a63e33a5773a3ffe5f05202067efa4054", null ],
+    [ "reverb_xover_hz", "structfx__state__t.html#a07b4881a0138b9b6d60ba369215ef84d", null ]
+];

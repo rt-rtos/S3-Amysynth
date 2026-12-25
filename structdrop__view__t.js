@@ -1,0 +1,28 @@
+var structdrop__view__t =
+[
+    [ "ball_count", "structdrop__view__t.html#aead2608a137f5a6d1a601e650def58b9", null ],
+    [ "balls", "structdrop__view__t.html#a978b768f3485120c478217993087fdd0", null ],
+    [ "banner", "structdrop__view__t.html#a64905dfaffd49458cca37499c05e3376", null ],
+    [ "bounce_q8", "structdrop__view__t.html#a1df0324af9912917cd66a440b9cf5c15", null ],
+    [ "cursor", "structdrop__view__t.html#a1c2d1e9eb8f8fdeb9efa391e8d8b9d1b", null ],
+    [ "degrees_per_row", "structdrop__view__t.html#a5967d4034753f3d22e088c2edee4947c", null ],
+    [ "editing", "structdrop__view__t.html#a1b40a8461582a2dbeec8e9c5e5ae14e5", null ],
+    [ "enabled", "structdrop__view__t.html#a81ca40000a46a577cd8d53081d785bfa", null ],
+    [ "focus", "structdrop__view__t.html#abe2201ba269383088d08c45b73858c2f", null ],
+    [ "jackpot", "structdrop__view__t.html#a7c955a8214bf6db6736a1a37e6fd3bdf", null ],
+    [ "loop_bars", "structdrop__view__t.html#a6fadade418ce8d0acf2b577f58860955", null ],
+    [ "muted", "structdrop__view__t.html#a64a5e91c85cea7bbd6979f9b826cc9b3", null ],
+    [ "patch", "structdrop__view__t.html#a259a26969dc2c0693826c044c79585a2", null ],
+    [ "patch_name", "structdrop__view__t.html#a68dab50d037dda44df3fafcc7d639be8", null ],
+    [ "patch_select", "structdrop__view__t.html#a5e0ee6db3256c70da773f02bb4c7755a", null ],
+    [ "rate_str", "structdrop__view__t.html#a5e2a42999b83724499953bbe2d242df2", null ],
+    [ "root_name", "structdrop__view__t.html#a9ee6f2100d43a9fe6ff6b15aa07d0d14", null ],
+    [ "scale_str", "structdrop__view__t.html#a187a6604f6a04cee4a5d8ef6f5d998e2", null ],
+    [ "seed16", "structdrop__view__t.html#a4133008455501d566ddf2f28a6305982", null ],
+    [ "seed_frozen", "structdrop__view__t.html#a6692ca51af6cd37d88292a9eaf474b29", null ],
+    [ "seg_count", "structdrop__view__t.html#a48fe8269da3af3ad980142908a30445a", null ],
+    [ "segs", "structdrop__view__t.html#a12f11e7a507f7d556cc1fd27d2d4395e", null ],
+    [ "spawn_col", "structdrop__view__t.html#a16f1b8805eaae1c1827b6fb30a710a2e", null ],
+    [ "x", "structdrop__view__t.html#a8bb1e4d79872b97190357a05003031fb", null ],
+    [ "y", "structdrop__view__t.html#a26f6cffc908647c8f4c0cf621b332669", null ]
+];

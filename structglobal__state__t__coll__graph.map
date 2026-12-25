@@ -1,0 +1,32 @@
+<map id="global_state_t" name="global_state_t">
+<area shape="rect" id="Node000001" title=" " alt="" coords="1084,109,1199,134"/>
+<area shape="rect" id="Node000002" href="$structamy__config__t.html" title=" " alt="" coords="841,21,951,46"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="946,48,1106,106,1104,111,944,53"/>
+<area shape="rect" id="Node000003" href="$structdelta.html" title=" " alt="" coords="869,109,923,134"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="937,119,1084,119,1084,124,937,124"/>
+<area shape="poly" id="edge4_Node000003_Node000003" title=" " alt="" coords="873,94,880,85,896,82,909,84,918,91,920,100,916,110,911,108,914,100,913,94,907,89,896,87,883,90,877,97"/>
+<area shape="rect" id="Node000004" href="$uniondelta_1_1d.html" title=" " alt="" coords="620,42,691,67"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="705,57,760,67,818,81,873,106,871,111,816,87,759,72,704,63"/>
+<area shape="rect" id="Node000005" href="$structbus__state__t.html" title=" " alt="" coords="847,225,945,250"/>
+<area shape="poly" id="edge5_Node000001_Node000005" title=" " alt="" coords="936,216,1112,132,1115,136,938,221"/>
+<area shape="rect" id="Node000006" href="$structeq__state__t.html" title=" " alt="" coords="610,91,701,117"/>
+<area shape="poly" id="edge6_Node000005_Node000006" title=" " alt="" coords="715,108,767,121,819,144,842,163,862,184,890,223,885,226,858,188,838,167,816,149,765,126,713,113"/>
+<area shape="rect" id="Node000007" href="$structreverb__state__t.html" title=" " alt="" coords="597,141,713,166"/>
+<area shape="poly" id="edge7_Node000005_Node000007" title=" " alt="" coords="727,159,773,169,818,184,853,203,881,222,878,227,850,207,816,189,772,174,726,165"/>
+<area shape="rect" id="Node000008" href="$structreverb__params__t.html" title=" " alt="" coords="284,142,416,167"/>
+<area shape="poly" id="edge8_Node000007_Node000008" title=" " alt="" coords="430,152,597,151,597,156,430,157"/>
+<area shape="rect" id="Node000009" href="$structdelay__line__t.html" title=" " alt="" coords="5,193,107,218"/>
+<area shape="poly" id="edge9_Node000008_Node000009" title=" " alt="" coords="117,187,130,184,284,160,284,165,131,189,118,192"/>
+<area shape="rect" id="Node000010" href="$structchorus__config__t.html" title=" " alt="" coords="440,193,563,218"/>
+<area shape="poly" id="edge11_Node000010_Node000009" title=" " alt="" coords="120,204,131,204,440,203,440,209,131,209,120,209"/>
+<area shape="rect" id="Node000011" href="$structecho__config__t.html" title=" " alt="" coords="446,251,557,277"/>
+<area shape="poly" id="edge13_Node000011_Node000009" title=" " alt="" coords="107,219,131,225,217,240,303,250,446,259,445,265,302,255,216,245,130,231,106,225"/>
+<area shape="poly" id="edge10_Node000005_Node000010" title=" " alt="" coords="577,206,818,224,848,228,847,233,817,229,576,212"/>
+<area shape="poly" id="edge12_Node000005_Node000011" title=" " alt="" coords="570,257,724,247,847,238,847,243,724,252,571,262"/>
+<area shape="rect" id="Node000012" href="$structdist__config__t.html" title=" " alt="" coords="603,317,707,342"/>
+<area shape="poly" id="edge14_Node000005_Node000012" title=" " alt="" coords="721,323,769,315,816,299,853,275,881,249,885,252,856,279,818,304,770,320,721,328"/>
+<area shape="rect" id="Node000013" href="$structdist__state__t.html" title=" " alt="" coords="606,366,705,391"/>
+<area shape="poly" id="edge15_Node000005_Node000013" title=" " alt="" coords="718,373,768,362,793,353,816,340,840,320,861,294,887,249,891,251,865,297,844,323,819,345,795,358,769,367,719,378"/>
+<area shape="rect" id="Node000014" href="$structfx__lowcut__state__t.html" title=" " alt="" coords="587,415,724,441"/>
+<area shape="poly" id="edge16_Node000005_Node000014" title=" " alt="" coords="737,420,778,408,816,387,846,355,867,316,881,278,889,250,895,251,887,280,872,318,850,358,819,391,780,413,738,425"/>
+</map>

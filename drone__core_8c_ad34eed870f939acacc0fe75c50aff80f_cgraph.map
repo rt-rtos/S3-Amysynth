@@ -1,0 +1,32 @@
+<map id="drone_voice_layout" name="drone_voice_layout">
+<area shape="rect" id="Node000001" title=" " alt="" coords="5,153,155,178"/>
+<area shape="rect" id="Node000002" href="$drone__core_8c.html#ae0732f4e71793ab64965e4d84ea7769d" title=" " alt="" coords="203,88,376,128"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="126,150,202,129,204,134,128,155"/>
+<area shape="rect" id="Node000009" href="$seq__core__synth_8c.html#a98604180552dfe7af081f1642b9cf7b2" title=" " alt="" coords="206,177,373,217"/>
+<area shape="poly" id="edge8_Node000001_Node000009" title=" " alt="" coords="155,174,193,180,192,185,154,179"/>
+<area shape="rect" id="Node000003" href="$seq__core__synth_8c.html#a2db9f2ef28cfc2ec7210493f2546e660" title=" " alt="" coords="424,63,599,103"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="376,95,410,92,411,97,376,101"/>
+<area shape="rect" id="Node000004" href="$sequencer__core_8h.html#a4cab59091f0f62fb3568a644d3e79401" title=" " alt="" coords="647,5,824,45"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="589,60,643,46,644,51,591,65"/>
+<area shape="rect" id="Node000005" href="$sequencer__core_8h.html#a8501381ca8fc695002483d2f012edc76" title=" " alt="" coords="872,79,1056,119"/>
+<area shape="poly" id="edge4_Node000003_Node000005" title=" " alt="" coords="599,83,858,92,858,98,599,88"/>
+<area shape="rect" id="Node000007" href="$voice__config_8c.html#ac90e8f680364a1629c173704ad537fe7" title=" " alt="" coords="650,120,821,160"/>
+<area shape="poly" id="edge6_Node000003_Node000007" title=" " alt="" coords="591,100,644,114,643,119,589,105"/>
+<area shape="rect" id="Node000006" href="$sequencer__core_8h.html#aa90515ee9e11e328f3a300fa764a8d30" title=" " alt="" coords="1104,79,1321,119"/>
+<area shape="poly" id="edge5_Node000005_Node000006" title=" " alt="" coords="1056,96,1090,96,1090,101,1056,101"/>
+<area shape="rect" id="Node000008" href="$voice__config_8c.html#a4b1997f6b49cebc34e03c39b9d405e27" title=" " alt="" coords="886,171,1042,197"/>
+<area shape="poly" id="edge7_Node000007_Node000008" title=" " alt="" coords="821,154,885,166,884,171,820,159"/>
+<area shape="poly" id="edge17_Node000009_Node000007" title=" " alt="" coords="365,175,424,163,533,149,636,141,636,147,534,155,424,168,366,180"/>
+<area shape="rect" id="Node000010" href="$sequencer__core_8h.html#a6981d1521a91710910c4a3a690faaec2" title=" " alt="" coords="434,292,589,332"/>
+<area shape="poly" id="edge9_Node000009_Node000010" title=" " alt="" coords="325,215,425,271,452,284,450,289,423,276,323,220"/>
+<area shape="rect" id="Node000011" href="$sequencer__core_8h.html#a01404bfb356019994c8271833005ccb2" title=" " alt="" coords="658,235,813,275"/>
+<area shape="poly" id="edge14_Node000009_Node000011" title=" " alt="" coords="366,215,424,227,539,241,644,248,644,254,538,246,424,232,365,220"/>
+<area shape="rect" id="Node000013" href="$voice__config_8c.html#a6873aa6dd4d7896a86a4a4f62a018a0c" title=" " alt="" coords="430,177,593,217"/>
+<area shape="poly" id="edge15_Node000009_Node000013" title=" " alt="" coords="373,195,416,195,416,200,373,200"/>
+<area shape="poly" id="edge10_Node000010_Node000011" title=" " alt="" coords="588,290,644,275,645,280,590,295"/>
+<area shape="rect" id="Node000012" href="$sequencer__core_8h.html#a2499dc780c64027dffaf5a6ba80b25b5" title=" " alt="" coords="875,249,1053,289"/>
+<area shape="poly" id="edge13_Node000010_Node000012" title=" " alt="" coords="589,304,824,284,861,280,861,285,824,289,589,309"/>
+<area shape="poly" id="edge12_Node000011_Node000005" title=" " alt="" coords="763,232,870,156,919,124,922,128,874,161,766,237"/>
+<area shape="poly" id="edge11_Node000011_Node000012" title=" " alt="" coords="813,257,861,260,861,265,813,262"/>
+<area shape="poly" id="edge16_Node000013_Node000008" title=" " alt="" coords="593,192,872,184,872,189,593,198"/>
+</map>

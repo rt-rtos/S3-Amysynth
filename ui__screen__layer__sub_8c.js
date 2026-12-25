@@ -1,0 +1,45 @@
+var ui__screen__layer__sub_8c =
+[
+    [ "PCM_MODE_COUNT", "ui__screen__layer__sub_8c.html#aa405e9cc21770cf9fa0626e594e0e3ad", null ],
+    [ "PCM_MODE_ENGINE_DEFAULT", "ui__screen__layer__sub_8c.html#ac24252253abcc2c02ce7f6f77c1100b2", null ],
+    [ "pcm_row_t", "ui__screen__layer__sub_8c.html#a2667afd4447f2df6158d1a99a902b503", [
+      [ "PCM_ROW_MODE", "ui__screen__layer__sub_8c.html#a2667afd4447f2df6158d1a99a902b503a92aae0f5c6b1b4764f214ec816e159ed", null ],
+      [ "PCM_ROW_BACK", "ui__screen__layer__sub_8c.html#a2667afd4447f2df6158d1a99a902b503ae7f12740d8c5d43536be93da2ff3809c", null ],
+      [ "PCM_NUM_ROWS", "ui__screen__layer__sub_8c.html#a2667afd4447f2df6158d1a99a902b503a3784ebe735add9e5674794b3836c5731", null ]
+    ] ],
+    [ "unison_row_t", "ui__screen__layer__sub_8c.html#a5714f09dc0e8dd751c280fd760576686", [
+      [ "UNISON_ROW_ENABLE", "ui__screen__layer__sub_8c.html#a5714f09dc0e8dd751c280fd760576686a8366d2b467615512773c2055396186fc", null ],
+      [ "UNISON_ROW_COPIES", "ui__screen__layer__sub_8c.html#a5714f09dc0e8dd751c280fd760576686ab445e40362c3fef4eb8de687b7658d84", null ],
+      [ "UNISON_ROW_DETUNE", "ui__screen__layer__sub_8c.html#a5714f09dc0e8dd751c280fd760576686a5afd0ac5a160cf50c0e07aad839fc8f3", null ],
+      [ "UNISON_ROW_STACK", "ui__screen__layer__sub_8c.html#a5714f09dc0e8dd751c280fd760576686ac31927f6f1e04d20e47637c52035d488", null ],
+      [ "UNISON_ROW_SHIFT", "ui__screen__layer__sub_8c.html#a5714f09dc0e8dd751c280fd760576686a24855c1e4288bbc843ad3fec72ce599a", null ],
+      [ "UNISON_ROW_SPREAD", "ui__screen__layer__sub_8c.html#a5714f09dc0e8dd751c280fd760576686a287fff097dbd08ce7cc214626058f641", null ],
+      [ "UNISON_ROW_BLEND", "ui__screen__layer__sub_8c.html#a5714f09dc0e8dd751c280fd760576686adff9dda9ea36613a95d32e47dab31b64", null ],
+      [ "UNISON_ROW_FRAME", "ui__screen__layer__sub_8c.html#a5714f09dc0e8dd751c280fd760576686aa9899fa0233587f697ef50d2a977232a", null ],
+      [ "UNISON_ROW_STEREO", "ui__screen__layer__sub_8c.html#a5714f09dc0e8dd751c280fd760576686ab60fa43d38743e46ef16242afb4d8689", null ],
+      [ "UNISON_ROW_PHASE", "ui__screen__layer__sub_8c.html#a5714f09dc0e8dd751c280fd760576686ab5a95eabcc0c4e2402ea9335376f0ea2", null ],
+      [ "UNISON_ROW_BACK", "ui__screen__layer__sub_8c.html#a5714f09dc0e8dd751c280fd760576686a86b851fd744d222b8b65d6bb5945bdab", null ],
+      [ "UNISON_NUM_ROWS", "ui__screen__layer__sub_8c.html#a5714f09dc0e8dd751c280fd760576686a330b2d594d1a2b1ac30b0eef078421eb", null ]
+    ] ],
+    [ "format_unison_value", "ui__screen__layer__sub_8c.html#a2b61f317ed96ce3189d769323525132a", null ],
+    [ "layer_pcm_menu_build_items", "ui__screen__layer__sub_8c.html#a01ebc1e089696d19a43056970a6f6847", null ],
+    [ "layer_pcm_menu_edit_value", "ui__screen__layer__sub_8c.html#af2e662160ae2de10e25efa3401fe989f", null ],
+    [ "layer_pcm_menu_handle_click", "ui__screen__layer__sub_8c.html#ad7bcd4d28f77c965123489ba61298941", null ],
+    [ "layer_pcm_menu_item_count", "ui__screen__layer__sub_8c.html#a88602bcd12bce9d06cf299388fa4631e", null ],
+    [ "layer_pcm_menu_item_is_back", "ui__screen__layer__sub_8c.html#ab7e32dba0df63ed57b4c9a9667e1b22a", null ],
+    [ "layer_pcm_menu_title", "ui__screen__layer__sub_8c.html#a4ce8b57a0f938047f8bd5f05dda4af51", null ],
+    [ "layer_uni_menu_build_items", "ui__screen__layer__sub_8c.html#a54c705b684a94bcc762c8de0793742ab", null ],
+    [ "layer_uni_menu_edit_value", "ui__screen__layer__sub_8c.html#a70865afd4ab80531e8b9f159c0461033", null ],
+    [ "layer_uni_menu_handle_click", "ui__screen__layer__sub_8c.html#a99fa1e2f30955d11237f39de6f418a00", null ],
+    [ "layer_uni_menu_item_count", "ui__screen__layer__sub_8c.html#a83e838d968ae6381dd92363a8a44adcf", null ],
+    [ "layer_uni_menu_item_is_back", "ui__screen__layer__sub_8c.html#ac601b78e639fde40f936862e9863c41f", null ],
+    [ "layer_uni_menu_title", "ui__screen__layer__sub_8c.html#aca43a4b81ddbba24825fb49ab6a7fe2e", null ],
+    [ "set_copies_per_stack_note", "ui__screen__layer__sub_8c.html#aa6633e928d3dafe90624af24d472ff65", null ],
+    [ "step_clamped", "ui__screen__layer__sub_8c.html#a1b8d9f999bcba6de4f9f3df6f65ff5d2", null ],
+    [ "unison_row_applies", "ui__screen__layer__sub_8c.html#af7fbc0e044e2f6c0cd24368f6f529219", null ],
+    [ "PCM_MODE_NAMES", "ui__screen__layer__sub_8c.html#a88ff13016fadadb1ca783b496e7971d7", null ],
+    [ "s_pcm_items", "ui__screen__layer__sub_8c.html#a65d01a969a8656f1851e7d290dd8f0fe", null ],
+    [ "s_unison_items", "ui__screen__layer__sub_8c.html#a477c368bb457fbe978bb5eeaee1b8cec", null ],
+    [ "UNISON_ROW_LABELS", "ui__screen__layer__sub_8c.html#ab3bdfdf311cf455fb60fbc0b9ad32dd5", null ],
+    [ "UNISON_STACK_NAMES", "ui__screen__layer__sub_8c.html#a9c42d61ef103ced8d48b0e3cad07ee1e", null ]
+];

@@ -1,0 +1,32 @@
+<map id="components/synth_core/synth_ui/ui_mixer_quick.h" name="components/synth_core/synth_ui/ui_mixer_quick.h">
+<area shape="rect" id="Node000001" title=" " alt="" coords="452,5,647,45"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="431,313,513,339"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="550,46,537,119,519,193,496,266,484,301,479,299,491,264,514,192,532,118,544,45"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="266,387,337,412"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="575,43,600,67,626,99,646,136,652,157,655,178,655,254,652,277,645,298,634,317,620,333,583,359,538,377,489,390,438,397,350,402,350,397,438,392,488,384,536,372,581,354,617,329,630,314,640,296,647,276,649,254,649,178,647,158,641,138,622,102,596,71,571,47"/>
+<area shape="rect" id="Node000004" href="$ctl__param_8h.html" title=" " alt="" coords="424,93,523,119"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="533,47,496,85,492,81,529,44"/>
+<area shape="rect" id="Node000005" href="$mixer_8h.html" title=" " alt="" coords="273,167,343,192"/>
+<area shape="poly" id="edge20_Node000001_Node000005" title=" " alt="" coords="505,48,460,69,413,96,369,128,332,159,328,155,366,124,410,91,457,65,503,43"/>
+<area shape="poly" id="edge4_Node000004_Node000002" title=" " alt="" coords="476,119,477,265,476,300,471,300,472,265,471,119"/>
+<area shape="poly" id="edge5_Node000004_Node000003" title=" " alt="" coords="484,117,509,157,536,215,544,248,547,280,542,312,527,340,516,351,498,360,453,375,351,395,350,389,451,370,496,355,513,346,523,337,537,310,542,280,539,249,531,217,504,160,479,120"/>
+<area shape="poly" id="edge6_Node000004_Node000005" title=" " alt="" coords="448,121,348,164,346,159,446,116"/>
+<area shape="rect" id="Node000006" href="$seq__model_8h.html" title=" " alt="" coords="162,240,267,265"/>
+<area shape="poly" id="edge18_Node000004_Node000006" title=" " alt="" coords="461,121,415,156,356,194,307,218,261,238,259,233,305,213,353,190,412,151,458,117"/>
+<area shape="rect" id="Node000010" href="$param__range_8h.html" title=" " alt="" coords="343,240,463,265"/>
+<area shape="poly" id="edge19_Node000004_Node000010" title=" " alt="" coords="470,120,417,229,412,226,465,118"/>
+<area shape="poly" id="edge7_Node000005_Node000002" title=" " alt="" coords="311,192,315,227,322,247,333,264,347,274,369,286,423,306,421,311,367,290,344,279,329,267,317,249,310,228,305,193"/>
+<area shape="poly" id="edge8_Node000005_Node000003" title=" " alt="" coords="273,188,184,205,133,219,85,236,44,256,17,280,10,293,8,306,12,321,22,337,37,349,59,359,120,375,189,386,252,392,252,398,189,391,119,380,57,364,34,353,18,340,7,323,3,306,5,291,13,276,41,252,83,231,132,214,183,200,272,183"/>
+<area shape="poly" id="edge9_Node000005_Node000006" title=" " alt="" coords="295,194,242,234,239,229,291,190"/>
+<area shape="poly" id="edge17_Node000005_Node000010" title=" " alt="" coords="325,190,378,229,375,234,322,194"/>
+<area shape="poly" id="edge14_Node000006_Node000002" title=" " alt="" coords="257,263,418,307,417,312,255,268"/>
+<area shape="poly" id="edge15_Node000006_Node000003" title=" " alt="" coords="224,264,289,373,285,376,219,267"/>
+<area shape="rect" id="Node000007" href="$chord__types_8h.html" title=" " alt="" coords="293,313,406,339"/>
+<area shape="poly" id="edge10_Node000006_Node000007" title=" " alt="" coords="237,263,316,304,314,309,235,268"/>
+<area shape="rect" id="Node000008" href="$note__div_8h.html" title=" " alt="" coords="33,313,122,339"/>
+<area shape="poly" id="edge12_Node000006_Node000008" title=" " alt="" coords="194,268,113,309,111,305,191,263"/>
+<area shape="rect" id="Node000009" title=" " alt="" coords="146,313,217,339"/>
+<area shape="poly" id="edge16_Node000006_Node000009" title=" " alt="" coords="211,267,195,302,190,300,207,265"/>
+<area shape="poly" id="edge11_Node000007_Node000003" title=" " alt="" coords="344,341,319,377,314,374,339,338"/>
+<area shape="poly" id="edge13_Node000008_Node000003" title=" " alt="" coords="114,336,254,380,252,385,112,341"/>
+</map>

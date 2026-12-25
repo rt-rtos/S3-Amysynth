@@ -1,0 +1,28 @@
+var searchData=
+[
+  ['1_20mic_20ep_20in_20fifo_20depth_20as_20a_20kconfig_20tunable_0',['1. MIC EP-IN FIFO depth as a Kconfig tunable',['../md_UAC-EDITS.html#autotoc_md209',1,'']]],
+  ['10_2014_20—_20upstream_20sync_20v1_202_20163_20v1_202_20200_1',['2026-10-14 — Upstream sync v1.2.163 -&gt; v1.2.200',['../md_AMY-EDITS.html#autotoc_md185',1,'']]],
+  ['10_2016_20—_20sequencer_20clear_20and_20alloc_20cost_2',['2026-10-16 — Sequencer clear and alloc cost',['../md_AMY-EDITS.html#autotoc_md184',1,'']]],
+  ['10_2016_20—_20sequencer_3a_20helper_20null_20wire_20guard_20tick_20re_20check_3',['2026-10-16 — Sequencer: helper, NULL-wire guard, tick re-check',['../md_AMY-EDITS.html#autotoc_md183',1,'']]],
+  ['10_2020_20—_20unison_20cluster_3a_20upstream_20pr_20shape_4',['2026-10-20 — Unison cluster: upstream PR shape',['../md_AMY-EDITS.html#autotoc_md182',1,'']]],
+  ['10_2023_20—_20unison_20frame_20spread_5',['2026-10-23 — Unison frame spread',['../md_AMY-EDITS.html#autotoc_md181',1,'']]],
+  ['10_2023_20—_20wavetable_20pitch_20ladder_6',['2026-10-23 — Wavetable pitch ladder',['../md_AMY-EDITS.html#autotoc_md180',1,'']]],
+  ['10_2024_20—_20no_20esp_20output_20halving_7',['2026-10-24 — No ESP output halving',['../md_AMY-EDITS.html#autotoc_md179',1,'']]],
+  ['104_8',['2026-07-28 — Upstream sync v1.2.31 -&gt; v1.2.104',['../md_AMY-EDITS.html#autotoc_md194',1,'']]],
+  ['104_20v1_202_20121_9',['2026-08-07 — Upstream sync v1.2.104 -&gt; v1.2.121',['../md_AMY-EDITS.html#autotoc_md192',1,'']]],
+  ['11_20—_20ram_5fcaps_5foscs_20config_20knob_20psram_20osc_20state_20arena_10',['2026-08-11 — ram_caps_oscs config knob (PSRAM osc-state arena)',['../md_AMY-EDITS.html#autotoc_md190',1,'']]],
+  ['12_2008_20—_20upstream_20sync_20v1_202_20200_20v1_202_20222_11',['2026-12-08 — Upstream sync v1.2.200 -&gt; v1.2.222',['../md_AMY-EDITS.html#autotoc_md178',1,'']]],
+  ['121_12',['2026-08-07 — Upstream sync v1.2.104 -&gt; v1.2.121',['../md_AMY-EDITS.html#autotoc_md192',1,'']]],
+  ['14_20—_20upstream_20sync_20v1_202_20163_20v1_202_20200_13',['2026-10-14 — Upstream sync v1.2.163 -&gt; v1.2.200',['../md_AMY-EDITS.html#autotoc_md185',1,'']]],
+  ['145_20v1_202_20160_14',['2026-08-28 — Upstream sync v1.2.145 -&gt; v1.2.160',['../md_AMY-EDITS.html#autotoc_md187',1,'']]],
+  ['16_20—_20sequencer_20clear_20and_20alloc_20cost_15',['2026-10-16 — Sequencer clear and alloc cost',['../md_AMY-EDITS.html#autotoc_md184',1,'']]],
+  ['16_20—_20sequencer_3a_20helper_20null_20wire_20guard_20tick_20re_20check_16',['2026-10-16 — Sequencer: helper, NULL-wire guard, tick re-check',['../md_AMY-EDITS.html#autotoc_md183',1,'']]],
+  ['160_17',['2026-08-28 — Upstream sync v1.2.145 -&gt; v1.2.160',['../md_AMY-EDITS.html#autotoc_md187',1,'']]],
+  ['160_20v1_202_20163_18',['2026-09-05 — Upstream sync v1.2.160 -&gt; v1.2.163',['../md_AMY-EDITS.html#autotoc_md186',1,'']]],
+  ['163_19',['2026-09-05 — Upstream sync v1.2.160 -&gt; v1.2.163',['../md_AMY-EDITS.html#autotoc_md186',1,'']]],
+  ['163_20v1_202_20200_20',['2026-10-14 — Upstream sync v1.2.163 -&gt; v1.2.200',['../md_AMY-EDITS.html#autotoc_md185',1,'']]],
+  ['17_21',['2026-06-17',['../md_AMY-EDITS.html#autotoc_md201',1,'']]],
+  ['18_22',['2026-06-18',['../md_AMY-EDITS.html#autotoc_md200',1,'']]],
+  ['18_20asmdiff_20probe_23',['oscillators.c — render-path arithmetic (2026-09-18 asmdiff probe)',['../md_AMY-EDITS.html#autotoc_md144',1,'']]],
+  ['19_24',['2026-06-19',['../md_AMY-EDITS.html#autotoc_md199',1,'']]]
+];

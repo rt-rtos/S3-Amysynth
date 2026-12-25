@@ -1,0 +1,23 @@
+var searchData=
+[
+  ['i2c_5fhalf_5fperiod_5fat_5f100khz_5fus_0',['I2C_HALF_PERIOD_AT_100KHZ_US',['../priv__i2c__u8g2_8c.html#a9d911e299db0bebd3ec572ef9274b784',1,'priv_i2c_u8g2.c']]],
+  ['i2p_1',['I2P',['../amy__fixedpoint_8h.html#acf15daa68ee57e13b9b0dde28f2e2df2',1,'amy_fixedpoint.h']]],
+  ['i2s_5f32bit_2',['I2S_32BIT',['../i2s_8c.html#a1dfba44773c6ac1c2c091ab4b67738e1',1,'i2s.c']]],
+  ['i2s_5fbytes_5fper_5fsample_3',['I2S_BYTES_PER_SAMPLE',['../i2s_8c.html#a06000fdbf142a138ca2a903bdadcb546',1,'i2s.c']]],
+  ['ignored_5fcv_5fchannel_4',['IGNORED_CV_CHANNEL',['../bus__dyn_8c.html#ad2e6e59fcbddce60b61c8da7c1288714',1,'bus_dyn.c']]],
+  ['in_5firam_5fdespite_5flto_5',['IN_IRAM_DESPITE_LTO',['../bus__dyn__kernels_8c.html#aa092cbd50cd4cfab8f6472c3eb4862b0',1,'bus_dyn_kernels.c']]],
+  ['initial_5fdamping_6',['INITIAL_DAMPING',['../delay_8c.html#a6b895f2556b20ecfb87fb8e3f8cfac5b',1,'delay.c']]],
+  ['initial_5fliveness_7',['INITIAL_LIVENESS',['../delay_8c.html#a0df514b9b019d95acb35f9230c3d8857',1,'delay.c']]],
+  ['initial_5fxover_5fhz_8',['INITIAL_XOVER_HZ',['../delay_8c.html#a587013162b2e0aa9fc313e5e193f1663',1,'delay.c']]],
+  ['input_5ftask_5fpriority_9',['INPUT_TASK_PRIORITY',['../main_8c.html#aada6c2739ffd7966cee7bc08b00684e3',1,'main.c']]],
+  ['input_5ftask_5fstack_5fbytes_10',['INPUT_TASK_STACK_BYTES',['../main_8c.html#ac4d5cd0892d66b314b7864d804e845da',1,'main.c']]],
+  ['instant_5fmax_5fx10ms_11',['INSTANT_MAX_X10MS',['../bus__dyn__env_8c.html#af4ebfcd7381bf94a4e92ebd8e60b8b8c',1,'bus_dyn_env.c']]],
+  ['instrument_5fram_5fcaps_12',['INSTRUMENT_RAM_CAPS',['../instrument_8c.html#a224f33579b5f42973ff7ea499da4b857',1,'instrument.c']]],
+  ['int_5fof_5fp_13',['INT_OF_P',['../amy__fixedpoint_8h.html#a531006a12937cb2dffe9267f8c1e7e56',1,'amy_fixedpoint.h']]],
+  ['int_5fof_5fs_14',['INT_OF_S',['../amy__fixedpoint_8h.html#aad672d7ad9af1943a3fd422dbfce42c4',1,'amy_fixedpoint.h']]],
+  ['interp_5fcubic_15',['INTERP_CUBIC',['../oscillators_8c.html#af0bb67821dcc91ef237afad40f13a2c5',1,'oscillators.c']]],
+  ['interp_5flinear_16',['INTERP_LINEAR',['../oscillators_8c.html#a1d86866e45d3a98fc2e510bfb5e6e547',1,'oscillators.c']]],
+  ['interp_5fpartials_17',['INTERP_PARTIALS',['../amy_8h.html#a6eb07dff4a0c28601946525057b78329',1,'amy.h']]],
+  ['intr_5fpriority_5fauto_18',['INTR_PRIORITY_AUTO',['../render__clock_8c.html#af92d6a843e9d34cf66769bb8d55f71a0',1,'render_clock.c']]],
+  ['io_5fcore_19',['IO_CORE',['../main_8c.html#af1a9f005d7563a884d00e873d8eaf4df',1,'main.c']]]
+];

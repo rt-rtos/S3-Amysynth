@@ -1,0 +1,24 @@
+var searchData=
+[
+  ['valid_0',['valid',['../clip__bounce_8c.html#a28e3c179a86f337095088b3ca02a2b2a',1,'valid:&#160;clip_bounce.c'],['../seq__core__progression_8c.html#a28e3c179a86f337095088b3ca02a2b2a',1,'valid:&#160;seq_core_progression.c'],['../ui__screen__wt_8c.html#a28e3c179a86f337095088b3ca02a2b2a',1,'valid:&#160;ui_screen_wt.c'],['../structnext__chord__change__t.html#a589c3b78e707d63bfecb163c4b4a4c78',1,'next_chord_change_t::valid']]],
+  ['value_1',['value',['../structticklane__view__t.html#a3dd24f6e3bba54ab8219bf75c84cb1ba',1,'ticklane_view_t::value'],['../structmidi__cmd__yield__state.html#ab3d1192212f37d6adf944a250af9bf3d',1,'midi_cmd_yield_state::value'],['../structdev__row__view__t.html#a51f90c6bf5667fb0aeab3e9916cee971',1,'dev_row_view_t::value'],['../structdrone__row__view__t.html#a9d58edf074ca98042f5be49ed9afc51f',1,'drone_row_view_t::value'],['../structmenu__item__view__t.html#acc94910e5673478860b48d54445110ca',1,'menu_item_view_t::value']]],
+  ['value_5fmax_2',['value_max',['../structticklane__view__t.html#a2a4284a0a0a8c8b61451860dba5ddd6a',1,'ticklane_view_t']]],
+  ['value_5fmin_3',['value_min',['../structticklane__view__t.html#a94c869715f2d0794b49a5f10079e7c43',1,'ticklane_view_t']]],
+  ['variation_4',['variation',['../structprog__gen__params__t.html#a77a86be93aaa8b5b82e529ad8154dc6f',1,'prog_gen_params_t']]],
+  ['vel_5fadj_5',['vel_adj',['../structdropseg__view__t.html#aa45bab28ebb78de627f0337a0e213a76',1,'dropseg_view_t::vel_adj'],['../structstepedit__view__t.html#a6e3bae1a10e6aaba9ad21a0019433b91',1,'stepedit_view_t::vel_adj']]],
+  ['vel_5fadj_5fpct_6',['vel_adj_pct',['../structdrop__seg__t.html#ac39cab6dcd27ac12f74b1a8abb059c7f',1,'drop_seg_t']]],
+  ['vel_5fcv_7',['vel_cv',['../structnote__output__t.html#a4f088ac1ddf424b600e01ffd4dc685df',1,'note_output_t']]],
+  ['velocities_8',['velocities',['../structinterp__partials__voice__t.html#a1df4bebe42e87e0f099245e62b3ae890',1,'interp_partials_voice_t']]],
+  ['velocity_9',['velocity',['../structdrop__ball__t.html#acfbd6118375220930536798e9d8ad135',1,'drop_ball_t::velocity'],['../structsynthinfo.html#afaf6923be9533f20ae265250531dcc0c',1,'synthinfo::velocity'],['../structamy__event.html#a048abed0c584de6392116c72b24ca89d',1,'amy_event::velocity']]],
+  ['version_10',['version',['../structsection__format__t.html#afb39afe4ed89c7bfd56e8cef5d5f195c',1,'section_format_t']]],
+  ['voice_11',['voice',['../structdrop__state__t.html#a2d973c9113882204f0020b49eeab4023',1,'drop_state_t::voice'],['../structdrop__params__t.html#a855116fbe91b9e0a1c4d27d82acace80',1,'drop_params_t::voice']]],
+  ['voice_5flabel_12',['voice_label',['../structdist__view__t.html#a2a84ea139c0e8f3e97afe05d6456dd13',1,'dist_view_t::voice_label'],['../structlfo__view__t.html#aea4ae7a586ea9999e95321ac99ae2613',1,'lfo_view_t::voice_label']]],
+  ['voice_5flevel_13',['voice_level',['../instrument_8c.html#a3743bf19ba26392a8c13a3869a8f45f5',1,'instrument.c']]],
+  ['voice_5flevel_5fsize_14',['voice_level_size',['../instrument_8c.html#ad65fa998e768ca0f9bf97e4f91a9e097',1,'instrument.c']]],
+  ['voice_5fto_5fbase_5fosc_15',['voice_to_base_osc',['../patches_8c.html#a82e0b1408df33447d84bafd8010e7078',1,'patches.c']]],
+  ['volume_16',['volume',['../structglobal__state__t.html#a1f4c1333ad19653b27e7c32196685b1d',1,'global_state_t::volume'],['../structamy__event.html#a8ca750065b93b71c9a5addaf27aaf7be',1,'amy_event::volume']]],
+  ['volume_5fscale_17',['volume_scale',['../structbus__state__t.html#a47090f7b9c639faf74246ec4d76999b3',1,'bus_state_t']]],
+  ['volume_5fstep_18',['volume_step',['../structbus__state__t.html#a6f88693d371a27948db002dd52f988fd',1,'bus_state_t']]],
+  ['vp_19',['vp',['../structarp__state__t.html#a5e2a8b4aee8047bbe62b7cf109d1d97d',1,'arp_state_t::vp'],['../structdrone__state__t.html#accd379974f5107b30a2acb18dbb44987',1,'drone_state_t::vp'],['../structdrop__voice__t.html#abe3c19e60e758314c4c2c8514cf4187b',1,'drop_voice_t::vp'],['../structarp__params__t.html#a137c6602b291badf1c0cfb2a89422209',1,'arp_params_t::vp'],['../structdrone__params__t.html#a950a436a6009a0874178d7a2e57139aa',1,'drone_params_t::vp'],['../structdrop__voice__params__t.html#afc380fcbc2989afc41f8e2ff547c578d',1,'drop_voice_params_t::vp'],['../structlive__play__params__t.html#a6a1d79beb8bac8515575f0c7798519f4',1,'live_play_params_t::vp']]],
+  ['vp_5fsource_20',['vp_source',['../structseq__layer__t.html#ae42e3127e207741e991908da071c6d82',1,'seq_layer_t']]]
+];

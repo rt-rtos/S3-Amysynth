@@ -1,0 +1,19 @@
+<map id="drop_params_t" name="drop_params_t">
+<area shape="rect" id="Node000001" title=" " alt="" coords="139,284,258,309"/>
+<area shape="rect" id="Node000002" href="$structdrop__seg__t.html" title=" " alt="" coords="120,196,213,221"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="178,233,197,283,192,284,173,235"/>
+<area shape="rect" id="Node000003" href="$structdrop__voice__params__t.html" title=" " alt="" coords="238,196,399,221"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="293,232,217,286,213,282,290,227"/>
+<area shape="rect" id="Node000004" href="$structvoice__params__t.html" title=" " alt="" coords="159,108,284,133"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="246,140,307,193,303,197,243,144"/>
+<area shape="rect" id="Node000005" href="$structseq__env__t.html" title=" " alt="" coords="5,5,93,31"/>
+<area shape="poly" id="edge4_Node000004_Node000005" title=" " alt="" coords="80,36,155,82,200,106,197,110,152,86,77,41"/>
+<area shape="rect" id="Node000006" href="$structseq__filter__t.html" title=" " alt="" coords="118,5,213,31"/>
+<area shape="poly" id="edge5_Node000004_Node000006" title=" " alt="" coords="181,42,217,107,213,109,176,44"/>
+<area shape="rect" id="Node000007" href="$structseq__lfo__t.html" title=" " alt="" coords="237,5,318,31"/>
+<area shape="poly" id="edge6_Node000004_Node000007" title=" " alt="" coords="266,44,230,109,225,107,262,42"/>
+<area shape="rect" id="Node000008" href="$structseq__dist__t.html" title=" " alt="" coords="343,5,431,31"/>
+<area shape="poly" id="edge7_Node000004_Node000008" title=" " alt="" coords="360,41,288,86,245,110,242,106,285,82,357,36"/>
+<area shape="rect" id="Node000009" href="$structvoice__unison__t.html" title=" " alt="" coords="309,108,427,133"/>
+<area shape="poly" id="edge8_Node000003_Node000009" title=" " alt="" coords="357,147,328,197,323,194,352,144"/>
+</map>

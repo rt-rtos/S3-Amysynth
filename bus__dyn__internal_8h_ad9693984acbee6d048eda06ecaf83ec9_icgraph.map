@@ -1,0 +1,25 @@
+<map id="dyn_gain_ramp_attenuating" name="dyn_gain_ramp_attenuating">
+<area shape="rect" id="Node000001" title=" " alt="" coords="1104,55,1308,80"/>
+<area shape="rect" id="Node000002" href="$bus__dyn__duck_8c.html#a6da88b22b069a442338e975afab9f872" title=" " alt="" coords="935,5,1056,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="1137,54,1050,33,1051,28,1139,49"/>
+<area shape="rect" id="Node000008" href="$bus__dyn__lim_8c.html#a6fe0cbe61e8307895229e45eb2c08f9f" title=" " alt="" coords="935,55,1056,80"/>
+<area shape="poly" id="edge7_Node000001_Node000008" title=" " alt="" coords="1090,70,1057,70,1057,65,1090,65"/>
+<area shape="rect" id="Node000010" href="$bus__dyn__comp_8c.html#abaaf07d2167409ba86732143cad3a9ae" title=" " alt="" coords="940,104,1051,129"/>
+<area shape="poly" id="edge10_Node000001_Node000010" title=" " alt="" coords="1139,86,1051,107,1050,101,1137,81"/>
+<area shape="rect" id="Node000003" href="$bus__dyn__duck_8c.html#a1a60d498ad0b795f6eaf897fdbc3d50f" title=" " alt="" coords="754,5,881,31"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="921,21,881,21,881,15,921,15"/>
+<area shape="rect" id="Node000004" href="$bus__dyn_8c.html#af0ef0fff2eaaa0783a66f7234abd40ca" title=" " alt="" coords="520,55,700,80"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="751,36,665,57,664,52,749,31"/>
+<area shape="rect" id="Node000005" href="$bus__dyn_8c.html#a96377b20963a19379f7d56b1e3a4435a" title=" " alt="" coords="327,55,472,80"/>
+<area shape="poly" id="edge4_Node000004_Node000005" title=" " alt="" coords="506,70,472,70,472,65,506,65"/>
+<area shape="rect" id="Node000006" href="$main_8c.html#a269fa63c79c039e9a144e18bd9cc3d06" title=" " alt="" coords="140,55,279,80"/>
+<area shape="poly" id="edge5_Node000005_Node000006" title=" " alt="" coords="313,70,279,70,279,65,313,65"/>
+<area shape="rect" id="Node000007" href="$main_8c.html#a630544a7f0a2cc40d8a7fefab7e2fe70" title=" " alt="" coords="5,55,92,80"/>
+<area shape="poly" id="edge6_Node000006_Node000007" title=" " alt="" coords="126,70,92,70,92,65,126,65"/>
+<area shape="rect" id="Node000009" href="$bus__dyn__lim_8c.html#a6848a089b1deb5bf94a47485d5b59085" title=" " alt="" coords="748,55,887,80"/>
+<area shape="poly" id="edge8_Node000008_Node000009" title=" " alt="" coords="921,70,887,70,887,65,921,65"/>
+<area shape="poly" id="edge9_Node000009_Node000004" title=" " alt="" coords="734,70,700,70,700,65,734,65"/>
+<area shape="rect" id="Node000011" href="$bus__dyn__comp_8c.html#a599d62fc3ef6f069104580205167207b" title=" " alt="" coords="751,104,883,129"/>
+<area shape="poly" id="edge11_Node000010_Node000011" title=" " alt="" coords="926,119,884,119,884,114,926,114"/>
+<area shape="poly" id="edge12_Node000011_Node000004" title=" " alt="" coords="749,103,664,83,665,77,751,98"/>
+</map>
